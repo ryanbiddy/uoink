@@ -61,5 +61,5 @@ Your library stays in place. Upgrading from 3.18.0 applies migrations 0040 and 0
 | --- | --- | --- |
 | `Uoink-Setup-3.18.1.exe` | 577,852,339 B | `731b9820c8e6730bdc9f1110210e262d1cc0b471daa641633c3fb30ae722cde2` |
 | `uoink-3.18.1.mcpb` | 124,958 B | `a5ec52ffcde62944911715067148f4b7088b80681cf955ab76e82613310ef8f1` |
-| `Uoink-3.18.1-macos-arm64.dmg` | TBD | TBD |
-| `uoink-3.18.1-macos.mcpb` | TBD | TBD |
+| `Uoink-3.18.1-macos-arm64.dmg` | 542,872,413 B | `0dcf85bf67eb9a55ceac63d997ee771e1b3e64d956820128bb25ba6adc74836c` |
+| `uoink-3.18.1-macos.mcpb` | 121,407 B | `88fb8f9b55b1d8851f98a9f2b2706518aa55e7aebab447c630ac91a53f907769` |
