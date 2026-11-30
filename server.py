@@ -27838,6 +27838,7 @@ class Handler(BaseHTTPRequestHandler):
             "ok": True,
             "queued": True,
             "pending_id": pending_id,
+            **({} if inserted else {"already_queued": True}),
             "retry_after": retry_after,
             "reason": "live_stream",
             **(moments.add(_get_index(), *moment, pending_id=pending_id) if moment else {}),
