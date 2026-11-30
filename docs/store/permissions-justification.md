@@ -17,7 +17,7 @@ Writes the capture the user requested to the clipboard, including its text and s
 
 Shows the result of a user-requested capture or copy, including failures and an unavailable helper. Notifications do not contain advertising. Queued jobs do not trigger desktop notifications.
 
-[if shipped] A finished save can show a notification with two buttons, "Copy for Claude" and "Copy for ChatGPT". Pressing one copies that capture to the clipboard (using the clipboardWrite permission below) and, only if the user chose that in the "After a save" setting, opens Claude or ChatGPT in a new tab. Nothing is pasted or submitted for the user. The buttons use the same notifications permission and send no data anywhere. Delete this paragraph if the buttons are cut.
+A finished save can show a notification with two buttons, "Copy for Claude" and "Copy for ChatGPT". Pressing one copies that capture to the clipboard (using the clipboardWrite permission below) and, only if the user chose that in the "After a save" setting, opens Claude or ChatGPT in a new tab. Nothing is pasted or submitted for the user. The buttons use the same notifications permission and send no data anywhere. Delete this paragraph if the buttons are cut.
 
 ## storage
 

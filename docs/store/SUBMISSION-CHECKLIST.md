@@ -32,7 +32,7 @@ The account, fee, upload and submission are the owner's actions. Start with
 - [ ] Upload at least one current shot, in the order `SCREENSHOTS.md` lists.
 - [ ] Verify `hi@uoink.app` receives mail and the support URL works.
 - [ ] Fill out all fields and choose Public or Unlisted distribution.
-- [ ] Keep or delete each "[if shipped]" line in `listing.md` and `permissions-justification.md`.
+- [ ] The detailed description has no keyword lists (no runs of browser, product or site names).
 - [ ] Paste the reviewer test instructions. Leave usage sharing off for testing.
 - [ ] Submit for review with deferred publication until the helper is ready.
 
