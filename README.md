@@ -76,9 +76,10 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 | Source | What Uoink keeps |
 |---|---|
 | **YouTube** | Timestamped transcript, screenshots, top comments, channel details, full metadata |
-| **Podcasts** | Feeds you follow, with new episodes transcribed on your computer if you turn that on |
+| **Podcasts** | Feeds you follow and Apple Podcasts episode links, with new episodes transcribed on your computer if you turn that on |
 | **X posts and videos** | Post text, video transcript, author credit and thread context. Long posts and X Articles save in full from the open tab |
 | **Reddit** | The thread and its top comments |
+| **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
 | **Whole shows** | A YouTube channel, playlist or podcast feed, up to 5,000 episodes, with the time and disk space shown first |
 
