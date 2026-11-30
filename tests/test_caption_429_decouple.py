@@ -94,7 +94,10 @@ def extraction(monkeypatch, tmp_path, public_dns):
 
     state.asr = Mock(side_effect=fake_asr)
     state.comments = Mock()
-    state.index = Mock(spec=["enqueue_pending", "set_pending_error", "get_yoink", "list_capture_sources"])
+    state.index = Mock(spec=["enqueue_pending", "enqueue_pending_once", "get_pending",
+                             "set_pending_error", "get_yoink", "list_capture_sources"])
+    state.index.enqueue_pending_once.side_effect = (
+        lambda *a, **kw: (state.index.enqueue_pending(*a, **kw), True))
     state.index.get_yoink.return_value = None
     state.index.list_capture_sources.return_value = []
     monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path)
