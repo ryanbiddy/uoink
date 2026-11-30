@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 
 PackageIdentifier: ReplayRyan.Uoink
-PackageVersion: 3.18.0
+PackageVersion: 3.18.1
 MinimumOSVersion: 10.0.17763.0
 InstallerType: inno
 Scope: user
@@ -12,11 +12,11 @@ InstallModes:
 UpgradeBehavior: install
 Commands:
   - uoink
-ReleaseDate: 2026-11-22
+ReleaseDate: 2026-11-29
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ryanbiddy/uoink/releases/download/v3.18.0/Uoink-Setup-3.18.0.exe
-    InstallerSha256: 2B2CD9D423935432CDF74076BC49F1A39FDD5B6E4A12E6C55D1C481F2D14D160
+    InstallerUrl: https://github.com/ryanbiddy/uoink/releases/download/v3.18.1/Uoink-Setup-3.18.1.exe
+    InstallerSha256: 731B9820C8E6730BDC9F1110210E262D1CC0B471DAA641633C3FB30AE722CDE2
     ProductCode: '{1CCDA47D-2347-43D1-99F4-BD6E7C231288}_is1'
     AppsAndFeaturesEntries:
       - DisplayName: Uoink
