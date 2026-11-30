@@ -315,3 +315,20 @@ def test_initial_detail_cannot_overwrite_retry_state(retry_queue, status):
     state.index.set_pending_error(pending_id, "youtube_rate_limit: ERROR: initial refusal")
 
     assert _row(state) == before
+
+
+def test_saving_a_queued_link_again_reuses_its_row(retry_queue):
+    """A second save of a link already waiting must not add a duplicate retry."""
+    state = retry_queue
+    first = _enqueue(state)
+    state.now += timedelta(minutes=2)
+    state.handler._handle_extract({"url": URL, "interval": 30})
+    status, result = state.handler.response
+    assert status == 200
+    assert result["queued"] is True
+    assert result["already_queued"] is True
+    assert result["pending_id"] == first["pending_id"]
+    assert result["retry_after"] == first["retry_after"]
+    row = _row(state)  # still exactly one row
+    assert row["retry_after"] == first["retry_after"]
+    assert row["last_error"] == first["last_error"]

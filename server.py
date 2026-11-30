@@ -27817,7 +27817,7 @@ class Handler(BaseHTTPRequestHandler):
             seconds=_LIVE_RETRY_INTERVAL_SEC
         )).strftime("%Y-%m-%dT%H:%M:%S")
         try:
-            pending_id = _get_index().enqueue_pending(
+            pending_id, inserted = _get_index().enqueue_pending_once(
                 url, interval, retry_after, long_video_mode)
         except Exception as e:
             log.warning("live: enqueue failed: %s", e)
@@ -27826,7 +27826,11 @@ class Handler(BaseHTTPRequestHandler):
                 "live_state": live_state, "retryable": True,
             })
             return True
-        _remember_pending_long_video_mode(pending_id, long_video_mode)
+        if inserted:
+            _remember_pending_long_video_mode(pending_id, long_video_mode)
+        else:
+            existing = _get_index().get_pending(pending_id) or {}
+            retry_after = existing.get("retry_after") or retry_after
         log.info("POST /extract -> queued (live state=%s) pending_id=%d",
                   live_state, pending_id)
         self._send_json(200, {
@@ -27977,7 +27981,9 @@ class Handler(BaseHTTPRequestHandler):
                         seconds=first_delay
                     )).strftime("%Y-%m-%dT%H:%M:%S")
                     try:
-                        pending_id = _get_index().enqueue_pending(
+                        # Saving a link that is already waiting reuses its row,
+                        # so a second save never makes a duplicate retry.
+                        pending_id, inserted = _get_index().enqueue_pending_once(
                             url, interval, retry_after, long_video_mode)
                     except Exception as enqueue_err:
                         # Index unavailable; fall through to the pre-Sprint-19
@@ -27985,6 +27991,21 @@ class Handler(BaseHTTPRequestHandler):
                         log.warning("POST /extract -> could not enqueue "
                                     "rate-limited URL: %s", enqueue_err)
                     else:
+                        if not inserted:
+                            existing = _get_index().get_pending(pending_id) or {}
+                            log.info("POST /extract -> already queued pending_id=%d",
+                                     pending_id)
+                            return self._send_json(200, {
+                                "ok": True,
+                                "queued": True,
+                                "already_queued": True,
+                                "pending_id": pending_id,
+                                "retry_after": existing.get("retry_after") or retry_after,
+                                "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
+                                           else "youtube_bot_check"),
+                                "long_video_mode": long_video_mode,
+                                **(moments.add(_get_index(), video_id, pin, pending_id=pending_id) if video_id else {}),
+                            })
                         try:
                             _get_index().set_pending_error(
                                 pending_id, _youtube_block_detail(e))

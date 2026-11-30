@@ -77,6 +77,9 @@ def parser():
     capture.add_argument("--shelf", help="put the save on this shelf instead of picking one")
     recent = command("recent", help="list the newest items in your library")
     recent.add_argument("--limit", type=int, default=20, help="most items to show (default 20)")
+    queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
+    queue.add_argument("--limit", type=int, default=50, help="most rows to show (default 50)")
+    queue.add_argument("--all", action="store_true", help="include finished, failed and cancelled rows")
     get = command("get", help="look up a saved item by ID, or read it in full with --text")
     get.add_argument("id", help="item id from search or recent")
     get.add_argument("--slug", action="store_true", help="interpret id as a slug")
@@ -507,6 +510,19 @@ def _helper_post(server, path, body, *, timeout=60):
 
 
 _helper_shelves = _helper_post
+
+
+def queue_command(ns, server):
+    """The retry queue: saves waiting out a rate limit, bot check or live stream."""
+    if not 1 <= ns.limit <= 1000:
+        raise UsageError("--limit must be from 1 to 1000")
+    idx = server._get_index()
+    overview = idx.pending_counts()
+    rows = idx.list_pending(limit=ns.limit, include_terminal=ns.all)
+    keep = ("pending_id", "url", "status", "attempt_count", "queued_at", "retry_after", "last_error")
+    return {"ok": True, "counts": overview.get("counts", {}),
+            "next_retry_at": overview.get("next_retry_at"),
+            "queue": [{k: row.get(k) for k in keep} for row in rows]}
 
 
 def repair_caption_command(ns, server):
@@ -1302,6 +1318,8 @@ def main(argv=None):
                     payload["reliability_model"] = server._reliability_model_status()
             elif ns.command == "backfill":
                 payload = backfill_command(ns, server)
+            elif ns.command == "queue":
+                payload = queue_command(ns, server)
             else:
                 name, args = (ns.tool, call_args) if ns.command == "call" else friendly_call(ns, server)
                 existing_threads = set(threading.enumerate())

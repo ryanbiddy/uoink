@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `uoink queue` lists saves waiting to retry after a rate limit, bot check or live stream, with the next try and the reason. Add `--all` to include finished, failed and cancelled rows.
+
+### Fixed
+
+- Saving a link that is already waiting to retry no longer adds a second queue entry. Uoink keeps the original entry and its next try time.
+
 ## [3.18.1] - 2026-11-27
 
 ### Added
