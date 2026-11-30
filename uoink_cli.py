@@ -519,10 +519,16 @@ def queue_command(ns, server):
     idx = server._get_index()
     overview = idx.pending_counts()
     rows = idx.list_pending(limit=ns.limit, include_terminal=ns.all)
-    keep = ("pending_id", "url", "status", "attempt_count", "queued_at", "retry_after", "last_error")
+    keep = ("pending_id", "url", "status", "attempt_count", "queued_at", "retry_after")
+    queue = []
+    for row in rows:
+        item = {k: row.get(k) for k in keep}
+        # Rows from older versions can hold raw yt-dlp text; scrub it as the logs do.
+        error = row.get("last_error")
+        item["last_error"] = server._sanitize_error(str(error)) if error else None
+        queue.append(item)
     return {"ok": True, "counts": overview.get("counts", {}),
-            "next_retry_at": overview.get("next_retry_at"),
-            "queue": [{k: row.get(k) for k in keep} for row in rows]}
+            "next_retry_at": overview.get("next_retry_at"), "queue": queue}
 
 
 def repair_caption_command(ns, server):

@@ -22,7 +22,8 @@ def idx(tmp_path):
 
 
 def _server(db):
-    return SimpleNamespace(_get_index=lambda: db)
+    import server
+    return SimpleNamespace(_get_index=lambda: db, _sanitize_error=server._sanitize_error)
 
 
 def test_queue_lists_waiting_rows_with_next_try_and_reason(idx):
@@ -54,3 +55,11 @@ def test_queue_limit_is_checked(idx):
 def test_queue_is_a_cli_command():
     ns = uoink_cli.parser().parse_args(["queue", "--limit", "5", "--all"])
     assert (ns.command, ns.limit, ns.all) == ("queue", 5, True)
+
+
+def test_queue_scrubs_credentials_from_old_errors(idx):
+    row = idx.enqueue_pending("https://youtu.be/abcdefghijk", 30, "2026-11-29T21:00:00")
+    idx.set_pending_error(row, "youtube_rate_limit: ERROR: HTTP Error 429 from "
+                               "https://fixture-user:fixture-secret@media.example/v")
+    out = uoink_cli.queue_command(SimpleNamespace(limit=50, all=True), _server(idx))
+    assert "fixture-secret" not in out["queue"][0]["last_error"]

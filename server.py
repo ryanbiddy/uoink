@@ -27831,6 +27831,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             existing = _get_index().get_pending(pending_id) or {}
             retry_after = existing.get("retry_after") or retry_after
+            long_video_mode = existing.get("long_video_mode") or long_video_mode
         log.info("POST /extract -> queued (live state=%s) pending_id=%d",
                   live_state, pending_id)
         self._send_json(200, {
@@ -28003,7 +28004,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "retry_after": existing.get("retry_after") or retry_after,
                                 "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
                                            else "youtube_bot_check"),
-                                "long_video_mode": long_video_mode,
+                                "long_video_mode": (existing.get("long_video_mode")
+                                                    or long_video_mode),
                                 **(moments.add(_get_index(), video_id, pin, pending_id=pending_id) if video_id else {}),
                             })
                         try:
