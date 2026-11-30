@@ -1,6 +1,6 @@
 cask "uoink" do
-  version "3.18.0"
-  sha256 "5e1c656dacee1b928f559148c4c3492bf6a6c0fc392b1cb4592eb4afceb87be6"
+  version "3.18.1"
+  sha256 "0dcf85bf67eb9a55ceac63d997ee771e1b3e64d956820128bb25ba6adc74836c"
 
   url "https://github.com/ryanbiddy/uoink/releases/download/v#{version}/Uoink-#{version}-macos-arm64.dmg"
   name "Uoink"
