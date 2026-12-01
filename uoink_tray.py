@@ -125,6 +125,16 @@ class UoinkTray:
         except Exception:
             return None, None
 
+    def post(self, path, body):
+        request = urllib.request.Request(self._base + path, data=json.dumps(body).encode(),
+                                         headers={"X-Uoink-Token": self._token(),
+                                                  "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return json.load(response)
+        except Exception:
+            return None
+
     # ---- status + recent refresh ------------------------------------------
     def _refresh_status(self) -> None:
         diag, code = self._get("/diagnose", auth=False)
@@ -161,26 +171,29 @@ class UoinkTray:
         the helper makes no GitHub request for this; neither do we."""
         data, _ = self._get("/update/check?cached_only=1", auth=True)
         self._update_latest = update_item_latest(data)
+        self._refresh_reconnect()
+
+    def _refresh_reconnect(self):
         data, _ = self._get("/agents/reconnect", auth=True, timeout=5)
-        self._reconnect = (data or {}).get("agents", [])
+        if isinstance(data, dict):
+            self._reconnect = data.get("agents", [])
+            self._manual_reconnect.intersection_update(agent["name"] for agent in self._reconnect)
 
     def reconnect_title(self, agent):
         label = agent["label"]
-        if agent["name"] in self._manual_reconnect or not agent.get("can_restart"):
+        if agent.get("running") and (agent["name"] in self._manual_reconnect or not agent.get("can_restart")):
             return f"Quit and reopen {label} to reconnect Uoink"
         verb = "Restart" if agent.get("running") else "Open"
         return f"{verb} {label} to reconnect Uoink"
 
     def reconnect(self, agent):
         """Snapshot the clicked app before polling can change the menu."""
+        self._touch()
         def run():
             path = "/agents/restart/" + agent["name"]
             body = {"action": "restart" if agent.get("running") else "open"}
-            req = urllib.request.Request(self._base + path, data=json.dumps(body).encode(),
-                                         headers={"X-Uoink-Token": self._token(), "Content-Type": "application/json"})
             try:
-                with urllib.request.urlopen(req, timeout=4) as response:
-                    result = json.load(response)
+                result = self.post(path, body) or {}
                 for _ in range(30):
                     if result.get("state") != "pending":
                         break
@@ -188,6 +201,9 @@ class UoinkTray:
                         return
                     result = self._get(path, auth=True)[0] or {}
                 if result.get("state") == "opened":
+                    if not self._stopping.wait(1):
+                        self._refresh_reconnect()
+                        self._apply()
                     return
             except (OSError, ValueError):
                 pass
@@ -195,12 +211,23 @@ class UoinkTray:
             self._apply()
         threading.Thread(target=run, daemon=True, name="uoink-reconnect").start()
 
-    def _reconnect_item(self, agent):
+    def dismiss_reconnect(self, agent):
+        self._touch()
+        def run():
+            if self.post("/agents/reconnect/dismiss", {"name": agent["name"], "release": agent["release"]}):
+                self._refresh_reconnect()
+                self._apply()
+        threading.Thread(target=run, daemon=True, name="uoink-dismiss-reconnect").start()
+
+    def _reconnect_items(self, agent):
         from pystray import MenuItem
         def click(_icon, _item):
             self.reconnect(agent)
+        def dismiss(_icon, _item):
+            self.dismiss_reconnect(agent)
         enabled = agent.get("can_restart") and agent["name"] not in self._manual_reconnect
-        return MenuItem(self.reconnect_title(agent), click if enabled else None, enabled=bool(enabled))
+        return (MenuItem(self.reconnect_title(agent), click if enabled else None, enabled=bool(enabled)),
+                MenuItem("Dismiss " + agent["label"] + " reminder", dismiss))
 
     def update_title(self) -> str | None:
         """Menu text for the update item, or None when there is nothing to show."""
@@ -376,7 +403,7 @@ class UoinkTray:
             MenuItem("Open folder", self._open_folder),
             MenuItem("Recent items", Menu(lambda: self._recent_items())),
             MenuItem("Settings", self._open_settings),
-            *(self._reconnect_item(agent) for agent in self._reconnect),
+            *(item for agent in self._reconnect for item in self._reconnect_items(agent)),
             MenuItem(lambda _i: self.update_title() or "", self._open_update,
                      visible=lambda _i: self.update_title() is not None),
             Menu.SEPARATOR,

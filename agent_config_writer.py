@@ -42,13 +42,13 @@ def claude_desktop_paths() -> list[Path]:
         return [classic]
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
     # Claude 6 uses the roaming file even when installed from the Store.
-    if (local / "Packages/Claude_pzs8sxrjxfjjc").is_dir():
-        return [classic]
     cached = [pkg / "LocalCache/Roaming/Claude" / name
               for pkg in sorted((local / "Packages").glob("Claude_*"))]
     existing = [path for path in [classic, *cached] if path.exists()]
     if existing:
         return existing
+    if (local / "Packages/Claude_pzs8sxrjxfjjc").is_dir():
+        return [classic]
     return [next((path for path in cached if path.parent.is_dir()), classic)]
 
 
@@ -146,7 +146,15 @@ def plan_edit(path: Path, label: str, section: str, entry: dict) -> ConfigEdit:
             raise ConfigError(f"{label} settings and its {section} field must be JSON objects.", 422)
         servers = data.setdefault(section, {})
         action = "updated" if "uoink" in servers else "added"
-        servers["uoink"] = entry
+        if "uoink" not in servers:
+            servers["uoink"] = entry
+        else:
+            current = servers["uoink"]
+            if not isinstance(current, dict) or not isinstance(current.get("env", {}), dict):
+                raise ConfigError(f"The existing {label} Uoink entry and its env must be objects.", 422)
+            current.update(command=entry["command"], args=entry["args"])
+            if "env" in entry:
+                current["env"] = {**current.get("env", {}), **entry["env"]}
         replacement = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         if original and b"\r\n" in original:
             replacement = replacement.replace(b"\n", b"\r\n")
@@ -183,7 +191,8 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
     try:
         checked_path(root, path.parent)
         original = _read(path, root=root)
-        source = (original or b"").decode("utf-8")
+        encoding = "utf-8-sig" if (original or b"").startswith(b"\xef\xbb\xbf") else "utf-8"
+        source = (original or b"").decode(encoding)
         expected = _toml_document(source)
         servers = expected.setdefault("mcp_servers", {})
         action = "updated" if "uoink" in servers else "added"
@@ -227,7 +236,13 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
                 key = next(iter(parsed))
                 obsolete = (table, key) in (("mcp_servers.uoink", "url"),
                                             ("mcp_servers.uoink.env", "UOINK_MCP_TOOLSET"))
-                if key in tables[table]:
+                if table == "mcp_servers.uoink" and key == "env" and isinstance(parsed[key], dict):
+                    found.add("mcp_servers.uoink.env")
+                    if parsed[key] != variables:
+                        inline = ", ".join(f"{json.dumps(k, ensure_ascii=False)} = {json.dumps(v, ensure_ascii=False)}"
+                                           for k, v in variables.items())
+                        statement = _edit_toml_value(statement, "{ " + inline + " }", literal=True)
+                elif key in tables[table]:
                     found.add((table, key))
                     value = tables[table][key]
                     if parsed[key] != value:
@@ -248,13 +263,13 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
             raise ValueError("unrecognized table layout")
     except (ValueError, TypeError, AttributeError, RuntimeError, OSError) as exc:
         raise ConfigError("Couldn't merge config.toml. Check the TOML and its Uoink tables. Nothing was changed.", 422) from exc
-    return ConfigEdit(root, path, original, replacement.encode("utf-8"), action, expected)
+    return ConfigEdit(root, path, original, replacement.encode(encoding), action, expected)
 
 
 _TOML_TOKENS = re.compile(r'''"""(?:\\.|(?!""").)*?"""{1,3}|\x27\x27\x27.*?\x27\x27\x27|"(?:(?:\\.)|[^"\\])*"|\x27[^\x27]*\x27|\#[^\r\n]*''', re.DOTALL)
 
 
-def _edit_toml_value(statement, value):
+def _edit_toml_value(statement, value, *, literal=False):
     """Retain key spacing, comments (including array comments), and their line endings."""
     comments = []
     for token in _TOML_TOKENS.finditer(statement):
@@ -271,16 +286,13 @@ def _edit_toml_value(statement, value):
     key = statement[:statement.index("=") + 1]
     space = re.match(r"[ \t]*", statement[len(key):])[0]
     suffix = "".join(comments) if comments else re.search(r"[ \t\r\n]*\Z", statement)[0]
-    return key + space + json.dumps(value, ensure_ascii=False) + suffix
+    return key + space + (value if literal else json.dumps(value, ensure_ascii=False)) + suffix
 
 
 def _verify_toml(item, edit):
     try:
         actual, _ = item.path.read()
-        # Roll back the observed bytes only if they are still present. Keep
-        # the recovery backup if another editor changes them after this read.
-        item.after = actual
-        if actual != edit.replacement or _toml_document(actual.decode("utf-8")) != edit.expected_toml:
+        if actual != edit.replacement or _toml_document(actual.decode("utf-8-sig")) != edit.expected_toml:
             raise ValueError("unexpected config")
     except (ValueError, AttributeError) as exc:
         raise ConfigError("Couldn't verify the saved Codex settings.", 409) from exc

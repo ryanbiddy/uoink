@@ -17082,7 +17082,7 @@ def _agent_client_specs() -> list[dict]:
     from agent_config_writer import claude_desktop_paths, cline_config, cline_storage, roaming_dir
     from uoink_connect import _path_executable
     from agent_config_writer import codex_config
-    from uoink_client_apps import launch_target
+    from uoink_client_apps import launch_target, mac_bundles
     home = Path.home()
     appdata = roaming_dir()
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
@@ -17090,7 +17090,7 @@ def _agent_client_specs() -> list[dict]:
         local = home / "Applications"
     claude_paths = claude_desktop_paths()
     claude_cli = _path_executable("claude")
-    desktop = launch_target("codex")
+    desktop = mac_bundles("codex") if sys.platform == "darwin" else launch_target("codex")
     return [
         {
             "name": "claude-code", "label": "Claude Code", "config_path": home / ".claude.json",
@@ -17227,7 +17227,7 @@ def _client_is_connected(config_path: Path, section="mcpServers") -> bool:
             return False
         if config_path.suffix == ".toml":
             import tomllib
-            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            data = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
         else:
             source = config_path.read_text(encoding="utf-8-sig")
             if section == "servers":  # VS Code's user-level mcp.json accepts JSONC.
@@ -17292,13 +17292,15 @@ def _detect_ai_clients() -> list[dict]:
     """Scan for installed desktop AI clients. Pure read; never writes."""
     out: list[dict] = []
     from agent_config_writer import claude_extension_installed
-    from uoink_client_apps import launch_target, matches_image, process_images
+    from uoink_client_apps import launch_target, mac_bundles, matches_image, process_images
     images = process_images()
     for spec in _agent_client_specs():
         name = spec["name"]
-        target = launch_target(name)
-        installed = bool(target) or any(p.exists() for p in spec["markers"])
-        running = any(matches_image(name, target, image) for image in images)
+        bundles = mac_bundles(name)
+        target = launch_target(name, bundles=bundles) if bundles else launch_target(name)
+        installed = bool(bundles or target) or any(p.exists() for p in spec["markers"])
+        targets = [("mac", str(bundle)) for bundle in bundles] or [target]
+        running = any(matches_image(name, candidate, image) for image in images for candidate in targets)
         if name == "claude-code" and spec.get("cli"):
             cli = Path(spec["cli"])
             running = cli in images or (sys.platform.startswith("linux") and
@@ -17307,10 +17309,12 @@ def _detect_ai_clients() -> list[dict]:
             process_name = "cursor" if name == "cursor" else "code"
             running = any(image.name.lower() == process_name for image in images)
             installed = installed or running
-        if name == "codex" and not target:
+        if name == "codex" and not (target or bundles):
             running = any(image.name.lower() in ("codex", "codex.exe") for image in images)
         cfg = spec["config_path"]
         details = {"running": running, "can_restart": bool(target)}
+        if len(bundles) > 1:
+            details["multiple_bundles"] = True
         if name == "claude-desktop":
             details["extension_installed"] = claude_extension_installed()
         if spec["name"] == "continue":
@@ -17351,24 +17355,33 @@ def _record_setup_seen(kind, name):
 
 
 def _reconnect_notices():
-    from uoink_client_apps import reconnect_ids
+    from uoink_client_apps import DESKTOP_IDS, reconnect_ids
     pending = reconnect_ids(_settings_path().parent)
     if not pending:
         return []
     notices = []
     for agent in _setup_clients.get(_detect_ai_clients)["agents"]:
-        if not agent["installed"]:
-            continue
-        if agent["name"] == "codex" and agent["label"] == "ChatGPT" and "chatgpt" in pending:
-            notices.append(agent)
-        elif agent["name"] in pending:
-            if agent["name"] == "codex" and agent["label"] == "ChatGPT":
-                # The CLI and desktop can report the same engine name. Only
-                # restart the GUI for a receipt identified as coming from it.
-                notices.append(dict(agent, label="Codex", can_restart=False))
-            else:
-                notices.append(agent)
+        key = "chatgpt" if agent["name"] == "codex" and agent["label"] == "ChatGPT" else agent["name"]
+        if (key in DESKTOP_IDS and key in pending and agent["installed"]
+                and (agent["connected"] or agent.get("extension_installed"))):
+            notices.append(dict(agent, release=VERSION))
     return notices
+
+
+def _dismiss_reconnect(name, release):
+    from uoink_client_apps import DESKTOP_IDS
+    key = "chatgpt" if name == "codex" else name
+    if not isinstance(key, str) or key not in DESKTOP_IDS or release != VERSION:
+        raise ValueError("The reconnect notice changed. Refresh and try again.")
+    root = _settings_path().parent
+    path = root / setup_status.FILENAME
+    with _settings_file_lock(path.with_suffix(".lock")):
+        data = setup_status._read(path)
+        if data.get("helper_version") != release:
+            raise ValueError("The helper release changed.")
+        dismissed = data.get("dismissed", [])
+        data["dismissed"] = sorted({k for k in DESKTOP_IDS if isinstance(dismissed, list) and k in dismissed} | {key})
+        _atomic_write_text(path, json.dumps(data), root=root)
 
 
 def _setup_status_payload():
@@ -24929,7 +24942,10 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             reply = self._send_mcp_result(request_id, _mcp_initialize_result(body))
-            _record_setup_seen("client", client.get("name") if isinstance(client, dict) else None)
+            try:
+                _record_setup_seen("client", client.get("name") if isinstance(client, dict) else None)
+            except Exception:
+                log.debug("Could not queue HTTP setup receipt", exc_info=True)
             return reply
         if method == "notifications/initialized":
             # JSON-RPC notifications have no response id/body. Return an
@@ -26842,6 +26858,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True})
         if bare.startswith("/agents/connect/"):
             return self._handle_agents_connect(bare)
+        if bare == "/agents/reconnect/dismiss":
+            try:
+                _dismiss_reconnect(body.get("name"), body.get("release"))
+            except (AttributeError, ValueError):
+                return self._send_json(409, {"ok": False, "error": "Refresh the reconnect notice."})
+            except OSError:
+                return self._send_json(503, {"ok": False, "error": "Could not save the dismissal."})
+            return self._send_json(200, {"ok": True})
         if bare.startswith("/agents/restart/"):
             return self._handle_agent_operation(bare, body.get("action", "") if isinstance(body, dict) else "")
         if bare == "/helper/quit":

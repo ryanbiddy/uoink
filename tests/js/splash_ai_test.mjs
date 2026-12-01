@@ -12,7 +12,7 @@ const clients = [
   ['codex', 'ChatGPT'], ['claude-desktop', 'Claude Desktop']
 ].map(([name, label]) => ({name, label, installed:true, connected:false, running:true, can_restart:true}));
 
-async function screen(agents = clients, result = 'opened') {
+async function screen(agents = clients, result = 'opened', markerFails = false) {
   const dom = parseHTML(body);
   const nodes = dom._descendants([]);
   const byId = new Map(), calls = [], clipboard = [], opened = [], timers = [];
@@ -38,8 +38,9 @@ async function screen(agents = clients, result = 'opened') {
     navigator:{clipboard:{writeText:value=>clipboard.push(value)}},
     fetch:async (path,init) => {
       calls.push([path, init.body && JSON.parse(init.body)]);
+      if (markerFails && path === '/setup/progress') return {ok:false, status:503, json:async()=>({error:'disk full'})};
       const value = path === '/setup/status' ? data : path === '/setup/options' ?
-        {extension:{sentinel_exists:true},install_links:{cursor:'cursor://fixture',vscode:'vscode:mcp/install?fixture'}} :
+        {extension:{sentinel_exists:!markerFails},install_links:{cursor:'cursor://fixture',vscode:'vscode:mcp/install?fixture'}} :
         path === '/token' ? {token:'fixture'} : path.startsWith('/agents/restart/') ? {state:result} : {ok:true};
       return {ok:true,json:async()=>structuredClone(value)};
     }});
@@ -85,6 +86,7 @@ test('connect and restart wait for the chosen app before offering the first ques
 
 test('a failed Open keeps manual instructions and the receipt pending', async () => {
   const s=await screen([{...clients[4],connected:true,running:false}], 'failed');
+  assert.equal(s.el('restart').textContent,'Open Claude Desktop to finish.');
   assert.equal(s.el('restartApp').textContent,'Open Claude Desktop');
   await s.click('restartApp');
   assert.deepEqual(s.calls.at(-1), ['/agents/restart/claude-desktop',{action:'open'}]);
@@ -105,7 +107,29 @@ test('both editors use their install links', async () => {
     await s.click('connect-'+client);
     assert.ok(s.opened[0].startsWith(client+':'));
     assert.ok(!s.calls.some(([p])=>p.startsWith('/agents/connect')));
+    const app = s.data.ai.detected.agents.find(a=>a.name===client);
+    assert.match(s.el('restart').textContent, new RegExp('Confirm the install in '+app.label));
+    assert.equal(s.el('restartApp').hidden, true);
+    s.data.ai.detected.agents = clients.map(a=>({...a,connected:a.name===client}));
+    await s.poll();
+    assert.equal(s.el('restartApp').hidden, false);
     assert.equal(s.el('finish').hidden,true);
   }
+});
+
+test('receipt marker failures preserve live extension and AI evidence', async () => {
+  const s = await screen(clients, 'opened', true);
+  assert.equal(s.el('ai').hidden, false);
+  s.data.ai.seen = [{name:'cursor',label:'Cursor'}];
+  await s.poll();
+  assert.equal(s.el('signal').textContent, 'Cursor reached Uoink');
+  assert.equal(s.el('finish').hidden, false);
+  assert.ok(s.calls.some(([path,body]) => path === '/setup/progress' && body.action === 'finish'));
+});
+
+test('step labels separate the step number from the spoken name', async () => {
+  const s = await screen();
+  const labels = s.el('rail').children.map(li=>li.attributes['aria-label']);
+  assert.deepEqual(labels, ['Step 1, Add the button, complete','Step 2, Save something, complete','Step 3, Connect your AI, current']);
 });
 

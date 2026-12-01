@@ -517,7 +517,7 @@
       grid-template-rows: auto auto minmax(0, 1fr);
     }
 
-    .update-banner {
+    .update-banner, .reconnect-banner {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
@@ -525,12 +525,13 @@
       margin: 12px 28px 0;
       padding: 8px 12px;
       border: 1px solid var(--border);
-      border-left: 3px solid var(--rust);
       border-radius: var(--control-radius);
       background: color-mix(in srgb, var(--surface) 82%, transparent);
       font-size: 13px;
     }
 
+    .update-banner { border-left: 3px solid var(--rust); }
+    .reconnect-banner { display: grid; }
     .update-banner.hidden {
       display: none;
     }
@@ -5600,7 +5601,7 @@
     </aside>
 
     <main class="main">
-      <div class="setting-copy hidden" id="agentReconnectNotice" role="status"></div>
+      <div class="reconnect-banner hidden" id="agentReconnectNotice" role="status"></div>
       <div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite">
         <span class="update-banner-text" id="updateBannerText"></span>
         <a class="update-banner-link" id="updateBannerLink" href="https://github.com/ryanbiddy/uoink/releases" data-product-link target="_blank" rel="noopener noreferrer">What's new</a>
@@ -8609,7 +8610,7 @@
 
     function agentSetupMarkup() {
       const installed = state.agents.filter((agent) => agent.installed);
-      const connected = connectedAgents();
+      const connected = installed.filter(agent => agent.connected || agent.extension_installed);
       const keyReady = Boolean(state.settings && state.settings.anthropic_key_set);
       // UX-16: the connection JSON disclosure lives once, in Settings >
       // Agent connection (the static details below the status card), not
@@ -8641,7 +8642,7 @@
       renderYoinkWriteFrom();
       const markup = agentSetupMarkup();
       [els.agentSetupCard, els.settingsAgentSetupCard].filter(Boolean).forEach((card) => {
-        card.classList.toggle("success", connectedAgents().length > 0);
+        card.classList.toggle("success", state.agents.some(agent => agent.connected || agent.extension_installed));
         card.innerHTML = markup;
       });
       syncWritingGenerateState();
@@ -8666,15 +8667,27 @@
         (detail ? `<span class="soft-note">Closes and reopens ${label}.${detail}</span>` : "");
     }
 
+    let reconnectTimer;
     async function loadReconnectNotice() {
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
       const notice = document.getElementById("agentReconnectNotice");
       try {
         const data = await authFetch("/agents/reconnect");
         const agents = data.agents || [];
-        notice.innerHTML = agents.map(agent => `<div class="inline-row">Restart ${htmlEscape(agent.label)} to reconnect Uoink. ${restartAgentButton(agent)}</div>`).join("");
+        notice.innerHTML = agents.map(agent => `<div class="inline-row">${agent.running ? "Restart" : "Open"} ${htmlEscape(agent.label)} to reconnect Uoink. ${restartAgentButton(agent)}
+          <button type="button" class="button" data-dismiss-reconnect="${htmlEscape(agent.name)}" data-release="${htmlEscape(agent.release)}" aria-label="Dismiss reminder for ${htmlEscape(agent.label)}">Dismiss</button></div>`).join("");
         setHidden(notice, !agents.length);
-        if (agents.length) window.setTimeout(loadReconnectNotice, 10000);
+        if (agents.length) reconnectTimer = window.setTimeout(loadReconnectNotice, 10000);
       } catch (_) { setHidden(notice, true); }
+    }
+
+    async function dismissReconnect(button) {
+      try {
+        await authFetch("/agents/reconnect/dismiss", {method:"POST", body:JSON.stringify({
+          name:button.dataset.dismissReconnect, release:button.dataset.release
+        })});
+        await loadReconnectNotice();
+      } catch (_) { showToast("Couldn't dismiss the reminder. Try again."); }
     }
 
     async function restartAgent(button) {
@@ -23530,6 +23543,11 @@
           return;
         }
         const restartButton = event.target.closest("[data-restart-agent]");
+        const dismissButton = event.target.closest("[data-dismiss-reconnect]");
+        if (dismissButton) {
+          dismissReconnect(dismissButton);
+          return;
+        }
         if (restartButton) {
           restartAgent(restartButton);
           return;

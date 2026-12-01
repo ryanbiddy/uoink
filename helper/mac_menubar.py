@@ -10,7 +10,6 @@ from pathlib import Path
 import queue
 import sys
 import threading
-import urllib.request
 import webbrowser
 
 from helper import mac_ui
@@ -119,16 +118,6 @@ def single_instance(data_root: Path):
 
 
 class MenuClient(UoinkTray):
-    def post(self, path, body):
-        request = urllib.request.Request(self._base + path, data=json.dumps(body).encode(),
-                                         headers={"X-Uoink-Token": self._token(),
-                                                  "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=3) as response:
-                return json.load(response)
-        except Exception:
-            return None
-
     def dashboard(self, settings=False):
         url = self.dashboard_url + ("#settings" if settings else "")
         result = self.post("/helper/dashboard", {"settings": settings})
@@ -196,6 +185,11 @@ def run_menu(client: MenuClient) -> None:
             if agent:
                 client.reconnect(agent)
 
+        def dismissReminder_(self, sender):
+            agent = next((a for a in client._reconnect if a["name"] == sender.representedObject()), None)
+            if agent:
+                client.dismiss_reconnect(agent)
+
         def recent_(self, sender):
             index = sender.tag()
             if 0 <= index < len(paths) and paths[index]:
@@ -219,8 +213,10 @@ def run_menu(client: MenuClient) -> None:
             for name, item in reconnect_items.items():
                 agent = agents.get(name)
                 item.setHidden_(agent is None)
+                dismiss_items[name].setHidden_(agent is None)
                 if agent:
                     item.setTitle_(client.reconnect_title(agent))
+                    dismiss_items[name].setTitle_("Dismiss " + agent["label"] + " reminder")
                     item.setEnabled_(bool(agent.get("can_restart") and name not in client._manual_reconnect))
             try:
                 while True:
@@ -259,11 +255,16 @@ def run_menu(client: MenuClient) -> None:
     update_item = add(menu, "Update available", "update:")
     update_item.setHidden_(True)
     reconnect_items = {}
-    for name in ("claude-desktop", "codex", "claude-code", "cursor", "vscode", "cline", "continue"):
+    dismiss_items = {}
+    for name in ("claude-desktop", "codex", "cursor", "vscode"):
         item = add(menu, "Reconnect Uoink", "reconnect:")
         item.setRepresentedObject_(name)
         item.setHidden_(True)
         reconnect_items[name] = item
+        dismiss = add(menu, "Dismiss reminder", "dismissReminder:")
+        dismiss.setRepresentedObject_(name)
+        dismiss.setHidden_(True)
+        dismiss_items[name] = dismiss
     recent_menu = A.NSMenu.alloc().init()
     recent_menu.setAutoenablesItems_(False)
     recent_item = add(menu, "Recent items", None)

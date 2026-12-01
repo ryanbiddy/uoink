@@ -1014,10 +1014,13 @@ def _record_accepted_stdio_client(message, state):
     connection = _stdio_usage_connection.get()
     if (state is not None and connection is not None and not connection.get("setup_seen")
             and isinstance(message, mcp_types.JSONRPCResponse) and not _stdio_jsonrpc_is_error(message)):
-        opening, name = _opening_client(state.message, setup_receipt=True)
-        if opening and isinstance(name, str) and name:
-            server._record_setup_seen("client", name)
-            connection["setup_seen"] = True
+        try:
+            opening, name = _opening_client(state.message, setup_receipt=True)
+            if opening and isinstance(name, str) and name:
+                server._record_setup_seen("client", name)
+                connection["setup_seen"] = True
+        except Exception:
+            pass  # A receipt must never interrupt delivery of an accepted frame.
 
 
 class _SdkOutboundSettlement:

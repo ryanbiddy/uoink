@@ -1,9 +1,10 @@
 """Local onboarding receipts shared by the HTTP helper and stdio clients."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+import atexit
 import json
 import logging
+import queue
 from pathlib import Path
 import re
 import threading
@@ -18,15 +19,43 @@ MAX_CLIENTS = 32
 LABELS = {"claude-desktop": "Claude Desktop", "claude-code": "Claude Code",
           "cursor": "Cursor", "cline": "Cline", "continue": "Continue",
           "codex": "Codex", "vscode": "VS Code"}
-_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="uoink-setup")
+_queue = queue.SimpleQueue()
+_worker = None
 _pending = set()
-_pending_lock = threading.Lock()
+_pending_lock = threading.Condition()
+
+
+def _drain():
+    while True:
+        key, args = _queue.get()
+        try:
+            _remember(*args)
+        except Exception:
+            log.debug("Could not record setup observation", exc_info=True)
+        finally:
+            with _pending_lock:
+                _pending.discard(key)
+                _pending_lock.notify_all()
+
+
+def flush(timeout=0.5):
+    with _pending_lock:
+        return _pending_lock.wait_for(lambda: not _pending, timeout=timeout)
+
+
+atexit.register(flush)
 
 
 def _read(path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
+            for key in ("clients", "previous_clients"):
+                clients = data.get(key)
+                data[key] = {k: v for k, v in clients.items() if type(v) is int} if isinstance(clients, dict) else {}
+            extension = data.get("extension")
+            if not isinstance(extension, dict) or type(extension.get("last_seen_at")) is not int:
+                data["extension"] = {}
             return data
     except (OSError, ValueError):
         pass
@@ -62,25 +91,19 @@ def record(root, kind, name, lock_file, atomic_write):
         return
     path = root / FILENAME
     key = (path, kind, name)
+    global _worker
     with _pending_lock:
         if key in _pending or len(_pending) >= 64:
             return
+        if _worker is None:
+            worker = threading.Thread(target=_drain, name="uoink-setup", daemon=True)
+            try:
+                worker.start()
+            except (OSError, RuntimeError):
+                return
+            _worker = worker
         _pending.add(key)
-
-    def save():
-        try:
-            _remember(path, kind, name, int(time.time()), lock_file, atomic_write)
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
-            log.debug("Could not record setup observation: %s", exc)
-        finally:
-            with _pending_lock:
-                _pending.discard(key)
-
-    try:
-        _writer.submit(save)
-    except (OSError, RuntimeError):  # A worker may be unavailable during shutdown.
-        with _pending_lock:
-            _pending.discard(key)
+        _queue.put((key, (path, kind, name, int(time.time()), lock_file, atomic_write)))
 
 
 def evidence(root):
@@ -90,10 +113,10 @@ def evidence(root):
     clients = data.get("clients", {})
     seen = []
     for name, when in clients.items() if isinstance(clients, dict) else ():
-        if isinstance(when, int):
+        if type(when) is int:
             label = LABELS.get(CLIENTS.get(name.lower()), name)
             seen.append({"name": name, "label": label, "last_seen_at": when})
-    return {"seen": isinstance(stamp, int), "last_seen_at": stamp}, sorted(
+    return {"seen": type(stamp) is int, "last_seen_at": stamp}, sorted(
         seen, key=lambda item: item["last_seen_at"], reverse=True)
 
 

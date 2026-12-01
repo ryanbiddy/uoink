@@ -165,7 +165,7 @@ def test_slow_disk_does_not_hold_initialize(tmp_path, monkeypatch):
             assert reply.result(timeout=1)["protocolVersion"] == "2025-11-25"
         finally:
             release.set()
-    setup._writer.submit(lambda: None).result(timeout=4)
+    assert setup.flush(timeout=4)
     assert not (tmp_path / setup.FILENAME).exists()
 
 

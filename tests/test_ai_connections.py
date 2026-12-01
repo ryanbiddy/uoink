@@ -24,6 +24,11 @@ def home(tmp_path, monkeypatch):
                         "LOCALAPPDATA": "local", "CODEX_HOME": "codex home", "ProgramFiles": "programs"}.items():
         monkeypatch.setenv(key, str(tmp_path / folder))
     monkeypatch.setattr(apps, "process_images", lambda: [])
+    # Registration is user-specific. Keep both Windows inventory sources in the fake home.
+    def registered_exes(name):
+        return [tmp_path / root / apps.WINDOWS_EXE[name] for root in ("local/Programs", "programs")]
+    monkeypatch.setattr(apps, "_registered_exe", registered_exes, raising=False)
+    monkeypatch.setattr(apps, "_store_registered", lambda family: (tmp_path / "registered" / family).is_file(), raising=False)
     monkeypatch.setattr(uoink_connect, "_path_executable", lambda _: None)
     return tmp_path
 
@@ -91,7 +96,8 @@ def test_post_write_corruption_rolls_back_both_files(home, monkeypatch):
     real = writer._verify_toml
     def corrupt_then_verify(item, edit):
         assert item.path.path == cfg and cfg.with_suffix(".toml.bak").read_bytes() == edit.original
-        cfg.write_bytes(cfg.read_bytes().replace(b"original", b"corrupted"))
+        # An internal verification mismatch while our installed bytes are still on disk.
+        edit.expected_toml["option"] = "different"
         real(item, edit)
     monkeypatch.setattr(writer, "_verify_toml", corrupt_then_verify)
     with pytest.raises(writer.ConfigError, match="verify"):
@@ -111,6 +117,8 @@ def test_detect_store_classic_cli_and_editors(home, monkeypatch):
     assert inventory()["codex"]["label"] == "Codex" and inventory()["codex"]["installed"]
     for family, _, _ in apps.STORE.values():
         (packages / family).mkdir()
+        (home / "registered").mkdir(exist_ok=True)
+        (home / "registered" / family).touch()
     cli = home / "bin/claude.exe"
     cli.parent.mkdir()
     cli.touch()
@@ -164,6 +172,8 @@ def test_store_commands_are_scoped_to_app_image(home, monkeypatch, client, actio
     monkeypatch.setattr(sys, "platform", "win32")
     family, app, exe = apps.STORE[client]
     (home / "local/Packages" / family).mkdir(parents=True)
+    (home / "registered").mkdir()
+    (home / "registered" / family).touch()
     pkg, publisher = family.split("_")
     real = home / f"programs/WindowsApps/{pkg}_6.0_x64__{publisher}/app" / exe
     classic = home / "programs/WindowsApps/OpenAI.ChatGPT-Desktop_1_x64__2p2nqsd0c76g0" / exe
@@ -175,7 +185,7 @@ def test_store_commands_are_scoped_to_app_image(home, monkeypatch, client, actio
     apps.operate(client, action)
     assert run.call_count == (action == "restart")
     if action == "restart":
-        assert run.call_args.kwargs["env"]["UOINK_RESTART_IMAGE"] == str(real)
+        assert json.loads(run.call_args.kwargs["env"]["UOINK_RESTART_IMAGES"]) == [str(real)]
         assert "WaitForExit" in run.call_args.args[0][-1]
     launch.assert_called_once_with("shell:AppsFolder\\" + family + "!" + app)
 
@@ -192,19 +202,26 @@ def test_nonstore_and_mac_restart_commands(home, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     bundle = Path.home() / "Applications/Claude.app"
     bundle.mkdir(parents=True)
+    monkeypatch.setattr(apps, "_bundle_paths", lambda _: [bundle])
     monkeypatch.setattr(apps, "process_images", Mock(side_effect=[[bundle / "Contents/MacOS/Claude"], []]))
     run = Mock()
+    quit_app = Mock()
+    monkeypatch.setattr(apps, "_quit_mac", quit_app)
     monkeypatch.setattr(apps.subprocess, "run", run)
     apps.operate("claude-desktop", "restart")
-    assert [c.args[0] for c in run.call_args_list] == [
-        ["/usr/bin/osascript", "-e", 'quit app "Claude"'], ["/usr/bin/open", "-a", str(bundle)]]
+    quit_app.assert_called_once()
+    assert quit_app.call_args.args[0] == str(bundle)
+    verify, launch = [c.args[0] for c in run.call_args_list]
+    assert verify[:4] == ["/usr/bin/codesign", "--verify", "--strict", "-R"]
+    assert "com.anthropic.claudefordesktop" in verify[4] and verify[-1] == str(bundle)
+    assert launch == ["/usr/bin/open", "-a", str(bundle)]
 
 
 def test_previous_version_receipts_clear_by_client_across_restarts(home, monkeypatch):
     monkeypatch.setattr(server, "_settings_path", lambda: home / "settings.json")
     def record(name):
         server._record_setup_seen("client", name)
-        receipts._writer.submit(lambda:None).result(timeout=5)
+        assert receipts.flush(timeout=5)
     monkeypatch.setattr(server, "VERSION", "3.19.0")
     record("claude-ai")
     record("Cursor")
@@ -293,9 +310,12 @@ def test_update_notice_disappears_after_chatgpt_reconnects(home, monkeypatch):
     monkeypatch.setattr(server, "_setup_clients", receipts.DetectionCache())
     monkeypatch.setattr(sys, "platform", "win32")
     (home / "local/Packages" / apps.STORE["codex"][0]).mkdir(parents=True)
+    (home / "registered").mkdir()
+    (home / "registered" / apps.STORE["codex"][0]).touch()
+    server._connect_ai_client("codex")
     def record(name):
         server._record_setup_seen("client", name)
-        receipts._writer.submit(lambda: None).result(timeout=5)
+        assert receipts.flush(timeout=5)
     monkeypatch.setattr(server, "VERSION", "3.19.0")
     record("ChatGPT")
     monkeypatch.setattr(server, "VERSION", "3.20.0")

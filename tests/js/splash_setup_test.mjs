@@ -16,7 +16,7 @@ test('real receipts advance the steps, restore focus once and unlock a first que
   s.data.saves={count:1,latest:{id:'video',title:'A <short> film',source_kind:'video'}};
   await s.poll(); assert.equal(s.page(),'ai');
   s.data.ai.detected.agents[0].connected=true; await s.poll();
-  assert.equal(s.el('restart').textContent,'Quit and reopen Cursor to finish.');
+  assert.equal(s.el('restart').textContent,'Waiting for Cursor to reach Uoink. If it stays here, open the app.');
   assert.equal(s.el('finish').hidden,true);
   assert.equal(s.el('prompt').hidden,true);
   s.data.ai.seen=[{name:'cursor',label:'Cursor',last_seen_at:123}];
