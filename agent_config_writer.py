@@ -262,7 +262,7 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
         if _toml_document(replacement) != expected:
             raise ValueError("unrecognized table layout")
     except (ValueError, TypeError, AttributeError, RuntimeError, OSError) as exc:
-        raise ConfigError("Couldn't merge config.toml. Check the TOML and its Uoink tables. Nothing was changed.", 422) from exc
+        raise ConfigError("Uoink couldn't read the settings file ChatGPT and Codex share (config.toml). Nothing was changed. It may have a typo, or a layout Uoink can't edit safely.", 422) from exc
     return ConfigEdit(root, path, original, replacement.encode(encoding), action, expected)
 
 

@@ -28,7 +28,7 @@ try {
       if (pathname.startsWith('/brand/fonts/')) return route.fulfill({
         path:fileURLToPath(new URL('../../assets'+pathname,import.meta.url))});
       if (pathname === '/agents/connect/codex') return route.fulfill({status:422,json:{
-        error:"Couldn't merge config.toml. Check the TOML and its Uoink tables. Nothing was changed."}});
+        error:"Uoink couldn't read the settings file ChatGPT and Codex share (config.toml). Nothing was changed. It may have a typo, or a layout Uoink can't edit safely."}});
       const responses = {
         '/token':{token:'fixture'}, '/setup/options':{extension:{sentinel_exists:true},mcpb_url:'https://example.test/bundle'},
         '/setup/status':{extension:{seen:true},saves:{count:1,latest:{title:'Field notes'}},ai:{seen:[],detected:{agents}}}
@@ -38,7 +38,7 @@ try {
     await page.goto('http://uoink.test/splash');
     await page.locator('#desktopOptions summary').click();
     await page.locator('#connect-codex').click();
-    await page.locator('#feedback').filter({hasText:"Couldn't merge"}).waitFor();
+    await page.locator('#feedback').filter({hasText:"couldn't read the settings file"}).waitFor();
     await page.evaluate(()=>document.fonts.ready);
     assert.equal(await page.locator('.app-row:visible').count(), 5);
     assert.equal(await page.locator('#desktopOptions button:visible').count(), 2);
