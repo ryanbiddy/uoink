@@ -57,7 +57,6 @@ instead of hand-editing `claude_desktop_config.json`.
   default silently points at nothing; the user must re-pick the dir. Keep them
   in sync.
 
-The bundle inventory contains all 99 registry tools (3.12.1 shipped 91; 3.13.0 added the list-import tool; get_transcript made 93; the six research tools bring it to 99). Claude Desktop users
-reinstall the new bundle and restart Desktop. `UOINK_MCP_TOOLSET=core` keeps
-the 36 core tools for clients with caps; default full mode keeps them first.
-The inventory checker compares the bundle, registry, docs and receipt pins.
+The Claude Desktop bundle sets `UOINK_MCP_TOOLSET=core` and lists its 36 tools.
+The inventory checker verifies the bundle against that set, and verifies the
+full 99-tool registry against the API reference and install receipt.

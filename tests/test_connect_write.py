@@ -254,15 +254,18 @@ def test_claude_on_path_receives_exact_arguments(home, monkeypatch, capsys, exit
     assert ("Restart Claude Code" in output.out) == (exit_code == 0)
 
 
-def test_codex_write_stays_manual(home, capsys):
+def test_codex_write_preserves_previous_settings(home, capsys, monkeypatch):
+    import tomllib
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     path = home / ".codex/config.toml"
     path.parent.mkdir()
     path.write_bytes(b'# keep this comment\nmodel = "example"\n')
-    assert connect("codex", "--write", "--yes") == 1
+    assert connect("codex", "--write", "--yes") == 0
     result = capsys.readouterr()
-    assert "[mcp_servers.uoink]" in result.out and "printed recipe" in result.err
+    assert str(path) in result.out
     assert path.read_bytes().startswith(b"# keep this comment\n")
-    assert list(path.parent.iterdir()) == [path]
+    assert tomllib.loads(path.read_text())["mcp_servers"]["uoink"]["env"]["UOINK_MCP_TOOLSET"] == "core"
+    assert path.with_suffix(".toml.bak").read_bytes() == b'# keep this comment\nmodel = "example"\n'
 
 
 @pytest.mark.parametrize("client,platform,relative", [

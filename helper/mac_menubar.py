@@ -191,6 +191,11 @@ def run_menu(client: MenuClient) -> None:
         def update_(self, sender):
             threading.Thread(target=lambda: client.dashboard(settings=True), daemon=True).start()
 
+        def reconnect_(self, sender):
+            agent = next((a for a in client._reconnect if a["name"] == sender.representedObject()), None)
+            if agent:
+                client.reconnect(agent)
+
         def recent_(self, sender):
             index = sender.tag()
             if 0 <= index < len(paths) and paths[index]:
@@ -210,6 +215,13 @@ def run_menu(client: MenuClient) -> None:
             update_item.setHidden_(title is None)
             if title:
                 update_item.setTitle_(title)
+            agents = {a["name"]: a for a in client._reconnect}
+            for name, item in reconnect_items.items():
+                agent = agents.get(name)
+                item.setHidden_(agent is None)
+                if agent:
+                    item.setTitle_(client.reconnect_title(agent))
+                    item.setEnabled_(bool(agent.get("can_restart") and name not in client._manual_reconnect))
             try:
                 while True:
                     title, recent = updates.get_nowait()
@@ -246,6 +258,12 @@ def run_menu(client: MenuClient) -> None:
     add(menu, "Settings", "settings:")
     update_item = add(menu, "Update available", "update:")
     update_item.setHidden_(True)
+    reconnect_items = {}
+    for name in ("claude-desktop", "codex", "claude-code", "cursor", "vscode", "cline", "continue"):
+        item = add(menu, "Reconnect Uoink", "reconnect:")
+        item.setRepresentedObject_(name)
+        item.setHidden_(True)
+        reconnect_items[name] = item
     recent_menu = A.NSMenu.alloc().init()
     recent_menu.setAutoenablesItems_(False)
     recent_item = add(menu, "Recent items", None)

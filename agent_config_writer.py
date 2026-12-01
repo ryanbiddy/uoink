@@ -1,16 +1,19 @@
-"""Locate client settings and merge a single named JSON server entry."""
+"""Locate MCP client settings and merge the Uoink JSON or TOML entry."""
 from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 import errno
+from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
 import tempfile
+import tomllib
 import uuid
 from uoink_core.storage import checked_path, pinned_parent, read_checked_bytes
 
@@ -38,12 +41,38 @@ def claude_desktop_paths() -> list[Path]:
     if sys.platform != "win32":
         return [classic]
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    # Claude 6 uses the roaming file even when installed from the Store.
+    if (local / "Packages/Claude_pzs8sxrjxfjjc").is_dir():
+        return [classic]
     cached = [pkg / "LocalCache/Roaming/Claude" / name
               for pkg in sorted((local / "Packages").glob("Claude_*"))]
     existing = [path for path in [classic, *cached] if path.exists()]
     if existing:
         return existing
     return [next((path for path in cached if path.parent.is_dir()), classic)]
+
+
+def claude_extension_installed() -> bool:
+    for config in claude_desktop_paths():
+        for manifest in (config.parent / "Claude Extensions").glob("*/manifest.json"):
+            try:
+                if json.loads(manifest.read_bytes()).get("name") == "uoink":
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue
+    return False
+
+
+def codex_config() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").absolute() / "config.toml"
+
+
+def jsonc_text(source):
+    """Remove VS Code comments and trailing commas without touching strings."""
+    string = r'"(?:\\.|[^"\\])*"'
+    source = re.sub(string + r'|//[^\r\n]*|/\*[\s\S]*?\*/',
+                    lambda m: m[0] if m[0].startswith('"') else " ", source)
+    return re.sub(string + r'|,(?=\s*[}\]])', lambda m: "" if m[0] == "," else m[0], source)
 
 
 def cline_storage() -> Path:
@@ -61,6 +90,7 @@ class ConfigEdit:
     original: bytes | None
     replacement: bytes
     action: str
+    expected_toml: dict | None = None
 
     @property
     def backup(self) -> Path | None:
@@ -80,7 +110,7 @@ def _unique_keys(pairs):
 
 def _settings_root(path):
     roots = [roaming_dir(), Path.home(), Path.cwd()]
-    for name in ("LOCALAPPDATA", "COPILOT_HOME"):
+    for name in ("LOCALAPPDATA", "COPILOT_HOME", "CODEX_HOME"):
         if os.environ.get(name):
             roots.append(Path(os.environ[name]).absolute())
     for root in sorted(roots, key=lambda root: len(root.parts), reverse=True):
@@ -126,6 +156,134 @@ def plan_edit(path: Path, label: str, section: str, entry: dict) -> ConfigEdit:
         raise ConfigError(f"Couldn't merge the {label} settings. Check for invalid JSON or duplicate keys. "
                           "If it uses comments, run uoink connect without --write and merge the printed entry.", 422) from exc
     return ConfigEdit(root, path, original, replacement, action)
+
+
+def _toml_statements(source):
+    """Yield complete statements. A header-looking line inside a string is data."""
+    lines = iter(StringIO(source))
+    for line in lines:
+        statement = line
+        while True:
+            try:
+                parsed = tomllib.loads(statement)
+                break
+            except tomllib.TOMLDecodeError:
+                statement += next(lines)
+        yield statement, parsed
+
+
+def _toml_document(text):
+    # NaN compares unequal to itself. Preserve float spellings for the two
+    # structural checks, including nan in a completely unrelated table.
+    return tomllib.loads(text, parse_float=lambda literal: ("float", literal))
+
+
+def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
+    root = _settings_root(path)
+    try:
+        checked_path(root, path.parent)
+        original = _read(path, root=root)
+        source = (original or b"").decode("utf-8")
+        expected = _toml_document(source)
+        servers = expected.setdefault("mcp_servers", {})
+        action = "updated" if "uoink" in servers else "added"
+        current = servers.setdefault("uoink", {})
+        current.update(command=entry["command"], args=entry["args"])
+        current.pop("url", None)
+        if current.get("enabled") is False:
+            current["enabled"] = True
+        variables = current.setdefault("env", {})
+        variables.update(entry["env"])
+        if "UOINK_MCP_TOOLSET" not in entry["env"]:
+            variables.pop("UOINK_MCP_TOOLSET", None)
+        newline = "\r\n" if "\r\n" in source else "\n"
+        tables = {"mcp_servers.uoink": {"command": entry["command"], "args": entry["args"]},
+                  "mcp_servers.uoink.env": dict(entry["env"])}
+        if "enabled" in current:
+            tables["mcp_servers.uoink"]["enabled"] = current["enabled"]
+        found = set()
+        output = []
+        table = None
+        body_start = 0
+
+        def add_missing():
+            if table in tables:
+                additions = []
+                for key, value in tables[table].items():
+                    if (table, key) not in found:
+                        additions.append(f"{key} = {json.dumps(value, ensure_ascii=False)}{newline}")
+                if additions and not output[body_start - 1].endswith("\n"):
+                    additions.insert(0, newline)
+                output[body_start:body_start] = additions
+
+        for statement, parsed in _toml_statements(source):
+            if statement.lstrip().startswith("["):
+                add_missing()
+                table = next((name for name in tables
+                              if parsed == tomllib.loads(f"[{name}]")), None)
+                found.add(table)
+                body_start = len(output) + 1
+            elif table in tables and parsed:
+                key = next(iter(parsed))
+                obsolete = (table, key) in (("mcp_servers.uoink", "url"),
+                                            ("mcp_servers.uoink.env", "UOINK_MCP_TOOLSET"))
+                if key in tables[table]:
+                    found.add((table, key))
+                    value = tables[table][key]
+                    if parsed[key] != value:
+                        statement = _edit_toml_value(statement, value)
+                elif obsolete:
+                    statement = _edit_toml_value(statement, None)
+            output.append(statement)
+        add_missing()
+        for table in tables:
+            if table not in found:
+                if output and not output[-1].endswith("\n"):
+                    output.append(newline)
+                output.append(f"[{table}]{newline}")
+                body_start = len(output)
+                add_missing()
+        replacement = "".join(output)
+        if _toml_document(replacement) != expected:
+            raise ValueError("unrecognized table layout")
+    except (ValueError, TypeError, AttributeError, RuntimeError, OSError) as exc:
+        raise ConfigError("Couldn't merge config.toml. Check the TOML and its Uoink tables. Nothing was changed.", 422) from exc
+    return ConfigEdit(root, path, original, replacement.encode("utf-8"), action, expected)
+
+
+_TOML_TOKENS = re.compile(r'''"""(?:\\.|(?!""").)*?"""{1,3}|\x27\x27\x27.*?\x27\x27\x27|"(?:(?:\\.)|[^"\\])*"|\x27[^\x27]*\x27|\#[^\r\n]*''', re.DOTALL)
+
+
+def _edit_toml_value(statement, value):
+    """Retain key spacing, comments (including array comments), and their line endings."""
+    comments = []
+    for token in _TOML_TOKENS.finditer(statement):
+        if token[0].startswith("#"):
+            start = token.start()
+            while start and statement[start - 1] in " \t":
+                start -= 1
+            end = token.end()
+            while end < len(statement) and statement[end] in "\r\n":
+                end += 1
+            comments.append(statement[start:end])
+    if value is None:
+        return "".join(comments)
+    key = statement[:statement.index("=") + 1]
+    space = re.match(r"[ \t]*", statement[len(key):])[0]
+    suffix = "".join(comments) if comments else re.search(r"[ \t\r\n]*\Z", statement)[0]
+    return key + space + json.dumps(value, ensure_ascii=False) + suffix
+
+
+def _verify_toml(item, edit):
+    try:
+        actual, _ = item.path.read()
+        # Roll back the observed bytes only if they are still present. Keep
+        # the recovery backup if another editor changes them after this read.
+        item.after = actual
+        if actual != edit.replacement or _toml_document(actual.decode("utf-8")) != edit.expected_toml:
+            raise ValueError("unexpected config")
+    except (ValueError, AttributeError) as exc:
+        raise ConfigError("Couldn't verify the saved Codex settings.", 409) from exc
 
 
 @dataclass(frozen=True)
@@ -270,7 +428,7 @@ def _stage_copy(path: _ConfigFile, expected: bytes, cleanup: ExitStack, label: s
 class _PendingWrite:
     path: _ConfigFile
     before: bytes | Path | str | None
-    after: bytes
+    after: bytes | None
     staged: _ConfigFile
     restore: _ConfigFile | None
     backup: _ConfigFile | None = None
@@ -330,6 +488,9 @@ def apply_edits(edits: list[ConfigEdit], label: str) -> None:
                 _check_original(item.path, item.before, label)
                 item.staged.replace(item.path)
                 applied.append(item)
+            for item, edit in zip(configs, edits):
+                if edit.expected_toml is not None:
+                    _verify_toml(item, edit)
         except (OSError, ConfigError) as exc:
             # Restore configs before their backups. Keep the recovery copy if a restore fails.
             keep_backups = set()

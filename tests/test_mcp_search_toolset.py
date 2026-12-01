@@ -74,8 +74,11 @@ def _entry(client, toolset):
     return connect.server_entry(client, app, python, (), toolset)
 
 
-def test_connect_defaults_are_unchanged():
-    assert "UOINK_MCP_TOOLSET" not in _entry("claude-desktop", None)["env"]
+def test_connect_defaults_for_chat_apps_and_editors():
+    for client in ("claude-desktop", "codex"):
+        assert _entry(client, None)["env"]["UOINK_MCP_TOOLSET"] == "core"
+    for client in ("claude-code", "vscode"):
+        assert "UOINK_MCP_TOOLSET" not in _entry(client, None)["env"]
     assert _entry("cursor", None)["env"]["UOINK_MCP_TOOLSET"] == "core"
     # Choosing full for Cursor drops the variable instead of writing the default.
     assert "UOINK_MCP_TOOLSET" not in _entry("cursor", "full")["env"]

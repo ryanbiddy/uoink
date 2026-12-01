@@ -19,6 +19,10 @@ def client_home(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(value))
     app = tmp_path / "O'Brien & \u96ea Uoink"
     monkeypatch.setattr(server, "HERE", app)
+    # Resolve the portable 'uoink mcp' spelling to this fixture's install.
+    monkeypatch.setattr(connect, "_path_executable", lambda name:
+                        str(app / "cli" / ("uoink.cmd" if sys.platform == "win32" else "uoink"))
+                        if name.lower() in ("uoink", "uoink.cmd") else None)
     # Model a standard install's command while the test server itself stays isolated.
     monkeypatch.setattr(server._install_isolation, "child_argv", lambda: [])
     monkeypatch.setattr(server, "_mcp_stdio_command", lambda: (

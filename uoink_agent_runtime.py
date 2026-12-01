@@ -108,6 +108,8 @@ def call_tool(name, arguments, backend, *, running=None):
         return {"ok": False, "error": "Open Uoink first, then retry polling the monitored playlist. "
                 "Its scheduled captures need the running Uoink helper."}
     result = dispatch_search(name, arguments, backend, lambda: registry.call_tool(name, arguments), running=running)
+    if remote_job and result.get("ok") is False:
+        result["message"] = "If you started this job in Uoink, open Uoink and try again."
     start_helper = (name == "transcribe_podcast_episode"
                     and result.get("job", {}).get("state") in ("running", "queued")
                     and not backend._TOKEN_OWNED)
@@ -129,5 +131,5 @@ def call_tool(name, arguments, backend, *, running=None):
     if name == "research_capture" and result.get("ok") is True and not (
             running() if running is not None else helper_running(backend)):
         result["warnings"] = ["helper_not_running"]
-        result["message"] = "Captures are queued and start when Uoink is running."
+        result["message"] = "Your captures are queued. Open Uoink to start them."
     return result

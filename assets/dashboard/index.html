@@ -5600,6 +5600,7 @@
     </aside>
 
     <main class="main">
+      <div class="setting-copy hidden" id="agentReconnectNotice" role="status"></div>
       <div class="update-banner hidden" id="updateBanner" role="status" aria-live="polite">
         <span class="update-banner-text" id="updateBannerText"></span>
         <a class="update-banner-link" id="updateBannerLink" href="https://github.com/ryanbiddy/uoink/releases" data-product-link target="_blank" rel="noopener noreferrer">What's new</a>
@@ -8616,18 +8617,15 @@
       if (!state.agentDetectionLoaded) {
         return `<strong>Checking installed writing agents...</strong><span class="soft-note">This takes a moment and never changes a client until you choose Connect.</span>`;
       }
-      if (connected.length) {
-        return `
-          <strong>${htmlEscape(connected.map((agent) => agent.label).join(", "))} connected</strong>
-          <span class="soft-note">Uoink is ready inside that client. ${keyReady ? "Dashboard Generate will use your Anthropic key when no live agent bridge is open." : "Open the connected client to write with its model, or add an Anthropic key for dashboard generation."}</span>
-        `;
-      }
       if (installed.length) {
         return `
-          <strong>Connect a writing agent</strong>
-          <span class="soft-note">Uoink found ${htmlEscape(installed.map((agent) => agent.label).join(", "))}. One click adds Uoink to that client's config and keeps a backup.</span>
+          <strong>${connected.length ? htmlEscape(connected.map(agent => agent.label).join(", ")) + " configured" : "Connect a writing agent"}</strong>
           <div class="inline-row">
-            ${installed.map((agent, index) => `<button class="button${index === 0 ? " primary" : ""}" type="button" data-connect-agent="${htmlEscape(agent.name)}">Connect ${htmlEscape(agent.label)}</button>`).join("")}
+            ${installed.map(agent => {
+              if (agent.name === "continue" && !agent.connected) return "<span>For Continue, run <code>uoink connect continue</code>.</span>";
+              if (agent.connected || agent.extension_installed) return (agent.extension_installed ? "<span>The Uoink extension is installed in Claude Desktop.</span>" : "") + restartAgentButton(agent);
+              return `<button class="button" type="button" data-connect-agent="${htmlEscape(agent.name)}">Connect ${htmlEscape(agent.label)}</button>`;
+            }).join("")}
           </div>
           ${keyReady ? `<span class="compute-indicator">Your Anthropic key is ready as the no-agent fallback.</span>` : ""}
         `;
@@ -8660,8 +8658,49 @@
       renderAgentSetup();
     }
 
+    function restartAgentButton(agent) {
+      if (!agent.can_restart) return "";
+      const label = htmlEscape(agent.label);
+      const detail = agent.running ? (["codex","claude-desktop"].includes(agent.name) ? " Your chats are kept." : " Save your work first.") : "";
+      return `<button class="button" type="button" data-restart-agent="${htmlEscape(agent.name)}" data-action="${agent.running ? "restart" : "open"}">${agent.running ? "Restart " + label + " for me" : "Open " + label}</button>` +
+        (detail ? `<span class="soft-note">Closes and reopens ${label}.${detail}</span>` : "");
+    }
+
+    async function loadReconnectNotice() {
+      const notice = document.getElementById("agentReconnectNotice");
+      try {
+        const data = await authFetch("/agents/reconnect");
+        const agents = data.agents || [];
+        notice.innerHTML = agents.map(agent => `<div class="inline-row">Restart ${htmlEscape(agent.label)} to reconnect Uoink. ${restartAgentButton(agent)}</div>`).join("");
+        setHidden(notice, !agents.length);
+        if (agents.length) window.setTimeout(loadReconnectNotice, 10000);
+      } catch (_) { setHidden(notice, true); }
+    }
+
+    async function restartAgent(button) {
+      const endpoint = "/agents/restart/" + encodeURIComponent(button.dataset.restartAgent);
+      button.disabled = true;
+      try {
+        let result = await authFetch(endpoint, {method:"POST", body:JSON.stringify({action:button.dataset.action})});
+        for (let i = 0; result.state === "pending" && i < 30; i++) {
+          await new Promise(resolve => setTimeout(resolve, 700));
+          result = await authFetch(endpoint);
+        }
+        if (result.state !== "opened") throw Error();
+        showToast("Waiting for the app to reach Uoink.");
+        await loadAgentSetup();
+      } catch (_) {
+        showToast("Quit the app fully, then reopen it to reconnect Uoink.");
+      } finally { button.disabled = false; }
+    }
+
     async function connectAgent(client) {
       if (!client) return;
+      if (client === "cursor" || client === "vscode") {
+        if (!mcpInstallLinks[client]) await loadSettingsMcp();
+        if (!mcpInstallLinks[client]) return showToast("Couldn't read the install link. Open Settings and try again.");
+        return openMcpInstall(client);
+      }
       setSettingFeedback("settingsAgentSetupCard", "Saving…", "saving");
       try {
         const result = await authFetch(`/agents/connect/${encodeURIComponent(client)}`, {
@@ -8669,7 +8708,8 @@
           body: JSON.stringify({}),
         });
         const count = result.config_paths?.length || 1;
-        const saved = count > 1 ? `Saved ${count} ${result.label} config files.` : "Saved.";
+        const saved = result.action === "extension_installed" ? "The Uoink extension is already installed." :
+          count > 1 ? `Saved ${count} ${result.label} config files.` : "Saved.";
         const next = `Restart ${result.label}, then ask it: what's in my Uoink library?`;
         showToast(`${saved} ${next}`);
         await loadAgentSetup();
@@ -23489,6 +23529,11 @@
           switchTab(tabProxy.dataset.tabButtonProxy);
           return;
         }
+        const restartButton = event.target.closest("[data-restart-agent]");
+        if (restartButton) {
+          restartAgent(restartButton);
+          return;
+        }
         const connectAgentButton = event.target.closest("[data-connect-agent]");
         if (connectAgentButton) {
           connectAgent(connectAgentButton.dataset.connectAgent);
@@ -24076,6 +24121,7 @@
       // helper rate-limits /token.
       loadLibraryAvailability();
       loadZingStatus();
+      loadReconnectNotice();
       syncDashboardTheme();
       await refreshJobs();
       await loadLibrary({ reset: true });

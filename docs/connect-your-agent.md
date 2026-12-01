@@ -47,7 +47,10 @@ For VS Code and Roo, run the command in the project you want to configure.
 Cline writes to the default VS Code profile. For another editor or profile,
 open the config from Cline's MCP Servers menu and merge the printed recipe.
 
-On Windows, the CLI and dashboard check both `%APPDATA%\Claude` and
+Claude Desktop 6 for Windows reads `%APPDATA%\Claude\claude_desktop_config.json`.
+Its MCP logs are in `%LOCALAPPDATA%\Claude\Logs\mcp-server-<name>.log`. If the Uoink Desktop extension
+is already installed, setup leaves the config alone. For older Windows installs,
+the CLI and dashboard check both `%APPDATA%\Claude` and
 `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Roaming\Claude` for
 `claude_desktop_config.json`. They update each existing copy. If neither
 file exists, they create it in the Store package's Claude folder when present,
@@ -55,17 +58,20 @@ or in `%APPDATA%\Claude` otherwise.
 
 Omit `--write` to preview a recipe. Stdout holds just the config, command or
 setup steps. Paths, sources and setup hints go to stderr. Use the printed
-recipe for Codex TOML, YAML, files with comments, or clients configured through
-their own menus. For Codex, merge the printed tables into your existing
-configuration. In a script, a nonzero exit from `--write` means setup still
+recipe for YAML, JSON files with comments, or clients configured through
+their own menus. For ChatGPT desktop and Codex, run `uoink connect codex --write`.
+Uoink backs up `~/.codex/config.toml` (or the file in `CODEX_HOME`), saves its
+entry and checks the result. Quit and reopen the app to load it.
+ChatGPT Classic, browser chats and phones can use **Copy for Claude** or **Copy for ChatGPT** on a save.
+In a script, a nonzero exit from `--write` means setup still
 needs your attention.
 
 ### Choosing a toolset
 
 | Toolset | Tools | Use it when |
 |---|---|---|
-| `full` (default) | 99 | Claude Code, Claude Desktop, Codex and other clients without a tool cap. |
-| `core` | 36 | The client caps tools across servers. `uoink connect cursor` uses it by default. |
+| `full` (default) | 99 | Claude Code and other clients without a tool cap. |
+| `core` | 36 | Claude Desktop, ChatGPT / Codex and Cursor use this by default. |
 | `search` | 9 | You want the library only: capture a link, get a transcript, search, read and cite. |
 | `research` | 7 | Discover and capture sources, retrieve evidence, then publish verified reports. |
 
@@ -487,8 +493,8 @@ uoink connect cursor --deeplink
 uoink connect vscode --deeplink
 ```
 
-The client decides whether to install the server. Uoink cannot detect completion
-or a missing URL handler. Client acceptance is not yet tested.
+The editor asks you to review the install. Setup shows the connection when the
+editor reaches Uoink. If the review window never opens, check the editor’s URL handler.
 ## Agent Skills clients
 
 The same skill works with MCP tools or the CLI. `uoink skill path` prints the

@@ -96,6 +96,8 @@ class UoinkTray:
         self._icon = None
         self._state = "offline"          # offline | running | yoinking | degraded
         self._recent: list[dict] = []
+        self._reconnect = []
+        self._manual_reconnect = set()
         self._update_latest: str | None = None   # from the helper's saved check
         self._last_interaction = time.monotonic()
         self._stopping = threading.Event()
@@ -159,6 +161,46 @@ class UoinkTray:
         the helper makes no GitHub request for this; neither do we."""
         data, _ = self._get("/update/check?cached_only=1", auth=True)
         self._update_latest = update_item_latest(data)
+        data, _ = self._get("/agents/reconnect", auth=True, timeout=5)
+        self._reconnect = (data or {}).get("agents", [])
+
+    def reconnect_title(self, agent):
+        label = agent["label"]
+        if agent["name"] in self._manual_reconnect or not agent.get("can_restart"):
+            return f"Quit and reopen {label} to reconnect Uoink"
+        verb = "Restart" if agent.get("running") else "Open"
+        return f"{verb} {label} to reconnect Uoink"
+
+    def reconnect(self, agent):
+        """Snapshot the clicked app before polling can change the menu."""
+        def run():
+            path = "/agents/restart/" + agent["name"]
+            body = {"action": "restart" if agent.get("running") else "open"}
+            req = urllib.request.Request(self._base + path, data=json.dumps(body).encode(),
+                                         headers={"X-Uoink-Token": self._token(), "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=4) as response:
+                    result = json.load(response)
+                for _ in range(30):
+                    if result.get("state") != "pending":
+                        break
+                    if self._stopping.wait(.7):
+                        return
+                    result = self._get(path, auth=True)[0] or {}
+                if result.get("state") == "opened":
+                    return
+            except (OSError, ValueError):
+                pass
+            self._manual_reconnect.add(agent["name"])
+            self._apply()
+        threading.Thread(target=run, daemon=True, name="uoink-reconnect").start()
+
+    def _reconnect_item(self, agent):
+        from pystray import MenuItem
+        def click(_icon, _item):
+            self.reconnect(agent)
+        enabled = agent.get("can_restart") and agent["name"] not in self._manual_reconnect
+        return MenuItem(self.reconnect_title(agent), click if enabled else None, enabled=bool(enabled))
 
     def update_title(self) -> str | None:
         """Menu text for the update item, or None when there is nothing to show."""
@@ -327,18 +369,19 @@ class UoinkTray:
     def _build_menu(self):
         import pystray
         from pystray import MenuItem, Menu
-        return Menu(
+        return Menu(lambda: (
             MenuItem(lambda _i: self._status_text(), None, enabled=False),
             Menu.SEPARATOR,
             MenuItem("Open dashboard", self._open_dashboard, default=True),
             MenuItem("Open folder", self._open_folder),
             MenuItem("Recent items", Menu(lambda: self._recent_items())),
             MenuItem("Settings", self._open_settings),
+            *(self._reconnect_item(agent) for agent in self._reconnect),
             MenuItem(lambda _i: self.update_title() or "", self._open_update,
                      visible=lambda _i: self.update_title() is not None),
             Menu.SEPARATOR,
             MenuItem("Quit Uoink", self._on_stop),
-        )
+        ))
 
     def _on_stop(self, *_):
         self._touch()
@@ -372,6 +415,7 @@ class UoinkTray:
                 break
             prev = self._state
             prev_update = self._update_latest
+            prev_reconnect = self._reconnect
             prev_recent = self._recent_signature()
             self._refresh_status()
             now = time.monotonic()
@@ -384,7 +428,7 @@ class UoinkTray:
                 last_recent = now
             # Windows builds the native menu when update_menu() runs, not when
             # it opens, so a new save must rebuild it to show in Recent items.
-            if (self._state != prev or self._update_latest != prev_update
+            if (self._state != prev or self._update_latest != prev_update or self._reconnect != prev_reconnect
                     or self._recent_signature() != prev_recent):
                 self._apply()
 

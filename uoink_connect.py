@@ -275,8 +275,8 @@ def python_command(app_dir: Path) -> Path:
 
 
 def default_toolset(client: str) -> str:
-    """Cursor caps tools across all servers, so it gets core unless overridden."""
-    return "core" if client == "cursor" else "full"
+    """Keep chat clients and Cursor within their default tool budgets."""
+    return "core" if client in ("claude-desktop", "codex", "cursor") else "full"
 
 
 def server_entry(client: str, app_dir: Path, python: Path, isolation_args=(), toolset=None) -> dict:
@@ -526,7 +526,8 @@ def _validate_odr_manifest(manifest: Path) -> None:
 
 def connect_recipe(client: str, app_dir: Path, python: Path, isolation_args, toolset,
                    *, write: bool, yes: bool, manifest: Path | None = None) -> int:
-    from agent_config_writer import apply_edits, claude_desktop_paths, plan_edit
+    from agent_config_writer import (apply_edits, claude_desktop_paths, claude_extension_installed,
+                                     codex_config, plan_codex_edit, plan_edit)
     spec = client_spec(client)
     recipe_text = render(client, app_dir, python, isolation_args, toolset)
     if client == "windows-odr":
@@ -544,7 +545,7 @@ def connect_recipe(client: str, app_dir: Path, python: Path, isolation_args, too
             return 0
         print("+ Register the Uoink MCP server with Windows ODR.", file=sys.stderr)
         return _run_add(argv, "Windows ODR", yes)
-    path = _json_path(client, spec)
+    path = codex_config() if client == "codex" else _json_path(client, spec)
     manual = client != "claude-code" and path is None
     if not write or manual:
         print(recipe_text, flush=True)
@@ -554,7 +555,7 @@ def connect_recipe(client: str, app_dir: Path, python: Path, isolation_args, too
         return 1 if write else 0
 
     labels = {"claude-desktop": "Claude Desktop", "claude-code": "Claude Code",
-              "vscode": "VS Code", "cursor": "Cursor", "cline": "Cline"}
+              "vscode": "VS Code", "cursor": "Cursor", "cline": "Cline", "codex": "ChatGPT / Codex"}
     label = labels.get(client, client)
     if client == "claude-code":
         print(recipe_text, flush=True)
@@ -562,11 +563,15 @@ def connect_recipe(client: str, app_dir: Path, python: Path, isolation_args, too
         print("+ Add the uoink server to your Claude Code user settings.", file=sys.stderr)
         return _run_add(claude_add_argv(entry), label, yes)
     paths = claude_desktop_paths() if client == "claude-desktop" else [path]
-    entry = json.loads(recipe_text)[spec.shape]["uoink"]
+    if client == "claude-desktop" and claude_extension_installed():
+        print("The Uoink extension is already installed in Claude Desktop.")
+        return 0
+    entry = (server_entry(client, app_dir, python, isolation_args, toolset) if client == "codex"
+             else json.loads(recipe_text)[spec.shape]["uoink"])
     edits = []
     for target in paths:
         print(target, file=sys.stderr)
-        edit = plan_edit(target, label, spec.shape, entry)
+        edit = plan_codex_edit(target, entry) if client == "codex" else plan_edit(target, label, spec.shape, entry)
         edits.append(edit)
         verb = "~ Replace" if edit.action == "updated" else "+ Add"
         print(f"  {verb} {spec.shape}.uoink", file=sys.stderr)

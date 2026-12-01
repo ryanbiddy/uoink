@@ -169,7 +169,7 @@ def main() -> int:
             status, _ = _req("GET", "/agents/detect", token=False)
             _assert(status == 403, f"detect without token should 403: {status}")
             status, payload = _req("GET", "/agents/detect")
-            expected = {"claude-desktop", "claude-code", "cursor", "cline", "continue"}
+            expected = {"claude-desktop", "codex", "claude-code", "cursor", "vscode", "cline", "continue"}
             _assert(status == 200 and {a["name"] for a in payload["agents"]} == expected, f"detect: {payload}")
 
             # agents connect happy + unknown

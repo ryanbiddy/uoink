@@ -17072,7 +17072,7 @@ def _mcp_config_payload() -> dict:
 # its CLI. The other writable clients use the local JSON configuration writer.
 # ---------------------------------------------------------------------------
 # Canonical client ids the connect endpoint accepts.
-AGENT_CLIENTS = ("claude-desktop", "claude-code", "cursor", "cline", "continue")
+AGENT_CLIENTS = ("claude-desktop", "codex", "claude-code", "cursor", "vscode", "cline", "continue")
 
 
 def _agent_client_specs() -> list[dict]:
@@ -17081,6 +17081,8 @@ def _agent_client_specs() -> list[dict]:
     YAML config needs manual merging; the JSON writer must not modify it."""
     from agent_config_writer import claude_desktop_paths, cline_config, cline_storage, roaming_dir
     from uoink_connect import _path_executable
+    from agent_config_writer import codex_config
+    from uoink_client_apps import launch_target
     home = Path.home()
     appdata = roaming_dir()
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
@@ -17088,10 +17090,20 @@ def _agent_client_specs() -> list[dict]:
         local = home / "Applications"
     claude_paths = claude_desktop_paths()
     claude_cli = _path_executable("claude")
+    desktop = launch_target("codex")
     return [
         {
             "name": "claude-code", "label": "Claude Code", "config_path": home / ".claude.json",
-            "markers": [home / ".claude.json", *([Path(claude_cli)] if claude_cli else [])],
+            "markers": [Path(claude_cli)] if claude_cli else [],
+            "cli": claude_cli,
+        },
+        {
+            "name": "codex", "label": "ChatGPT" if desktop else "Codex",
+            "config_path": codex_config(), "markers": [codex_config().parent],
+        },
+        {
+            "name": "vscode", "label": "VS Code", "config_path": appdata / "Code/User/mcp.json",
+            "markers": [appdata / "Code", home / ".vscode/extensions"],
         },
         {
             "name": "claude-desktop",
@@ -17162,8 +17174,11 @@ def _entry_runs_uoink_mcp(command: str, args: list[str]) -> bool:
     if args != ["mcp", *_install_isolation.child_argv()]:
         return False
     if paths.normcase(command) in (("uoink", "uoink.cmd") if windows else ("uoink",)):
-        return True
-    if not paths.isabs(command):
+        from uoink_connect import _path_executable
+        command = _path_executable(command)
+        if not command:
+            return False
+    elif not paths.isabs(command):
         return False
     from uoink_connect import bundle_resources
     resources = bundle_resources(HERE)
@@ -17205,15 +17220,23 @@ def _entry_launches_uoink(entry) -> bool:
                     else actual == expected for actual, expected in zip(actual_args, args)))
 
 
-def _client_is_connected(config_path: Path) -> bool:
+def _client_is_connected(config_path: Path, section="mcpServers") -> bool:
     """True when a JSON client's MCP entry launches this Uoink install."""
     try:
         if not config_path.exists():
             return False
-        data = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        if config_path.suffix == ".toml":
+            import tomllib
+            data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        else:
+            source = config_path.read_text(encoding="utf-8-sig")
+            if section == "servers":  # VS Code's user-level mcp.json accepts JSONC.
+                from agent_config_writer import jsonc_text
+                source = jsonc_text(source)
+            data = json.loads(source)
     except (OSError, UnicodeError, ValueError, RecursionError):
         return False
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    servers = data.get(section) if isinstance(data, dict) else None
     return isinstance(servers, dict) and any(_entry_launches_uoink(entry) for entry in servers.values())
 
 
@@ -17268,16 +17291,35 @@ def _continue_connection(spec: dict) -> tuple[Path, bool, str]:
 def _detect_ai_clients() -> list[dict]:
     """Scan for installed desktop AI clients. Pure read; never writes."""
     out: list[dict] = []
+    from agent_config_writer import claude_extension_installed
+    from uoink_client_apps import launch_target, matches_image, process_images
+    images = process_images()
     for spec in _agent_client_specs():
-        installed = any(p.exists() for p in spec["markers"])
+        name = spec["name"]
+        target = launch_target(name)
+        installed = bool(target) or any(p.exists() for p in spec["markers"])
+        running = any(matches_image(name, target, image) for image in images)
+        if name == "claude-code" and spec.get("cli"):
+            cli = Path(spec["cli"])
+            running = cli in images or (sys.platform.startswith("linux") and
+                                        any(image.name == cli.name for image in images))
+        if sys.platform.startswith("linux") and name in ("cursor", "vscode"):
+            process_name = "cursor" if name == "cursor" else "code"
+            running = any(image.name.lower() == process_name for image in images)
+            installed = installed or running
+        if name == "codex" and not target:
+            running = any(image.name.lower() in ("codex", "codex.exe") for image in images)
         cfg = spec["config_path"]
-        details = {}
+        details = {"running": running, "can_restart": bool(target)}
+        if name == "claude-desktop":
+            details["extension_installed"] = claude_extension_installed()
         if spec["name"] == "continue":
             cfg, connected, reason = _continue_connection(spec)
             details["connected_reason"] = reason
         else:
             paths = spec.get("config_paths", [cfg])
-            connected = all(_client_is_connected(path) for path in paths)
+            section = {"codex": "mcp_servers", "vscode": "servers"}.get(name, "mcpServers")
+            connected = all(_client_is_connected(path, section) for path in paths)
             details["config_paths"] = [str(path) for path in paths]
         out.append({
             "name": spec["name"],
@@ -17295,25 +17337,64 @@ _setup_clients = setup_status.DetectionCache()
 
 
 def _record_setup_seen(kind, name):
-    setup_status.record(_settings_path().parent, kind, name, _settings_file_lock, _atomic_write_text)
+    from contextlib import contextmanager
+    from uoink_client_apps import rotate_receipts
+    root = _settings_path().parent
+
+    @contextmanager
+    def version_lock(path):
+        with _settings_file_lock(path):
+            rotate_receipts(root, VERSION, _atomic_write_text)
+            yield
+
+    setup_status.record(root, kind, name, version_lock, _atomic_write_text)
+
+
+def _reconnect_notices():
+    from uoink_client_apps import reconnect_ids
+    pending = reconnect_ids(_settings_path().parent)
+    if not pending:
+        return []
+    notices = []
+    for agent in _setup_clients.get(_detect_ai_clients)["agents"]:
+        if not agent["installed"]:
+            continue
+        if agent["name"] == "codex" and agent["label"] == "ChatGPT" and "chatgpt" in pending:
+            notices.append(agent)
+        elif agent["name"] in pending:
+            if agent["name"] == "codex" and agent["label"] == "ChatGPT":
+                # The CLI and desktop can report the same engine name. Only
+                # restart the GUI for a receipt identified as coming from it.
+                notices.append(dict(agent, label="Codex", can_restart=False))
+            else:
+                notices.append(agent)
+    return notices
 
 
 def _setup_status_payload():
     root = _settings_path().parent
     extension, seen = setup_status.evidence(root)
+    for receipt in seen:
+        if receipt["name"].lower() == "chatgpt":
+            receipt["label"] = "ChatGPT"
     return {"extension": extension, "saves": _get_index().setup_saves(),
             "ai": {"seen": seen, "detected": _setup_clients.get(_detect_ai_clients)}}
 
 
 def _connect_ai_client(name: str) -> dict:
     """Merge Uoink into every active config selected by the dashboard."""
-    from agent_config_writer import ConfigError, apply_edits, plan_edit
+    from agent_config_writer import ConfigError, apply_edits, plan_edit, plan_codex_edit, claude_extension_installed
+    from uoink_connect import python_command, server_entry
     spec = _agent_client_spec(name)
     if spec is None:
         raise ConfigError("That AI client is not supported.", 404)
+    if name == "claude-desktop" and claude_extension_installed():
+        return {"client": name, "label": spec["label"], "action": "extension_installed"}
+    if name == "vscode":
+        return {"client": name, "label": spec["label"], "install_link": _mcp_config_payload()["install_links"][name]}
     if spec["name"] == "claude-code":
         name = spec["name"]
-        from uoink_connect import _run_add, claude_add_argv, python_command, server_entry
+        from uoink_connect import _run_add, claude_add_argv
         entry = server_entry(name, HERE, python_command(HERE), _install_isolation.child_argv())
         if _run_add(claude_add_argv(entry), spec["label"], yes=True, background=True):
             raise ConfigError("Claude Code could not add Uoink. Copy the command and run it in your terminal.", 409)
@@ -17322,10 +17403,12 @@ def _connect_ai_client(name: str) -> dict:
         raise ConfigError("Continue uses YAML configuration. Run 'uoink connect continue' "
                           "and follow its merge instructions. Nothing was changed.", 409)
     paths = spec.get("config_paths", [spec["config_path"]])
-    if not any(p.exists() for p in spec["markers"]) and not paths[0].parent.exists():
+    from uoink_client_apps import launch_target
+    if not any(p.exists() for p in spec["markers"]) and not paths[0].parent.exists() and not launch_target(name):
         raise ConfigError(f"{spec['label']} doesn't look installed on this machine.", 409)
-    entry = _uoink_mcp_entry()
-    edits = [plan_edit(path, spec["label"], "mcpServers", entry) for path in paths]
+    entry = server_entry(name, HERE, python_command(HERE), _install_isolation.child_argv())
+    edits = ([plan_codex_edit(paths[0], entry)] if name == "codex" else
+             [plan_edit(path, spec["label"], "mcpServers", entry) for path in paths])
     apply_edits(edits, spec["label"])
     first = edits[0]
     return {
@@ -21311,6 +21394,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, setup_options())
         if bare == "/agents/detect":
             return self._handle_agents_detect()
+        if bare == "/agents/reconnect":
+            return self._send_json(200, {"ok": True, "agents": _reconnect_notices()})
+        if bare.startswith("/agents/restart/"):
+            return self._handle_agent_operation(bare)
         if bare == "/open-folder":
             return self._handle_open_folder()
         if bare == "/jobs/stream":
@@ -26183,6 +26270,16 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "error": "Couldn't scan for AI clients."})
         return self._send_json(200, setup_status.agents_payload(agents))
 
+    def _handle_agent_operation(self, bare, action=None):
+        from uoink_client_apps import operation
+        try:
+            state = operation(bare.removeprefix("/agents/restart/"), action)
+        except ValueError as exc:
+            return self._send_json(400, {"ok": False, "error": str(exc)})
+        if state == "opened":
+            _setup_clients.invalidate()
+        return self._send_json(200, {"ok": True, "state": state})
+
     def _handle_agents_connect(self, bare: str):
         """POST /agents/connect/<client> -- merge Uoink's MCP server entry
         into the client's config file in place (.bak backup, JSON validated
@@ -26745,11 +26842,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True})
         if bare.startswith("/agents/connect/"):
             return self._handle_agents_connect(bare)
+        if bare.startswith("/agents/restart/"):
+            return self._handle_agent_operation(bare, body.get("action", "") if isinstance(body, dict) else "")
         if bare == "/helper/quit":
             return self._handle_helper_quit()
         if sys.platform == "darwin" and bare == "/helper/dashboard":
             settings = isinstance(body, dict) and body.get("settings") is True
-            return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings)})
+            connect_ai = isinstance(body, dict) and body.get("connect_ai") is True
+            return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings,
+                                                                      connect_ai=connect_ai)})
         if sys.platform == "darwin" and bare == "/helper/ui":
             from helper.mac_ui import menu_connected
             connected = isinstance(body, dict) and menu_connected(body.get("pid"))
@@ -28553,9 +28654,10 @@ def _is_installed_layout() -> bool:
     return _bundled_interpreter(gui=True) is not None
 
 
-def _spawn_dashboard_window(*, reason: str, settings: bool = False) -> bool:
+def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False) -> bool:
     """Open the local dashboard window without making the helper re-bind."""
-    url = _install_isolation.helper_url("/dashboard") + ("#settings" if settings else "")
+    fragment = "#connect-ai" if connect_ai else "#settings" if settings else ""
+    url = _install_isolation.helper_url("/dashboard") + fragment
     if sys.platform.startswith("linux"):
         log.info("dashboard: %s (%s)", url, reason)
         return True
@@ -28678,6 +28780,14 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # active output root to %LOCALAPPDATA%\Uoink\output before the first
     # /extract would try to write to it.
     _apply_output_root_fallback()
+
+    try:
+        from uoink_client_apps import rotate_receipts
+        receipt_root = _settings_path().parent
+        with _settings_file_lock(receipt_root / "setup-status.lock"):
+            rotate_receipts(receipt_root, VERSION, _atomic_write_text, startup=True)
+    except (ValueError, OSError) as exc:
+        log.info("Setup history unavailable: %s", exc)
 
     if sys.platform == "darwin":
         try:
@@ -29459,7 +29569,7 @@ def _call_http_registry_tool(name: str, arguments: dict,
             return ResourceError("deadline_exceeded").envelope()
         return {
             "ok": False,
-            "error": f"could not reach the Uoink helper at {url}: {exc}",
+            "error": "Could not reach the Uoink helper. Open Uoink, wait for the dashboard, then try again.",
         }
 
     try:

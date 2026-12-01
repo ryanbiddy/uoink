@@ -939,7 +939,7 @@ def test_bc2_export_is_on_stdio_with_the_registry_schema_and_wrapped_response_ch
     assert wire["export_cited_range"].annotations.read_only_hint is True
     manifest = json.loads((ROOT / ".mcpb" / "manifest.json").read_text(encoding="utf-8"))
     assert "export_cited_range" in {t["name"] for t in manifest["tools"]}
-    assert len(manifest["tools"]) == 99
+    assert [t["name"] for t in manifest["tools"]] == list(uoink_mcp_tools.CORE_STDIO_TOOLS)
     doc = (ROOT / "docs" / "v2-mcp.md").read_text(encoding="utf-8")
     assert "### export_cited_range" in doc and "**36 tools**" in doc and "**99 tools**" in doc
     assert "99 tools" in (ROOT / "docs" / "v2-api.md").read_text(encoding="utf-8")

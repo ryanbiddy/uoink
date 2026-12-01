@@ -373,7 +373,15 @@ def test_unchanged_connect_stdout_is_byte_identical_to_v3100(tmp_path, monkeypat
             assert outputs[1][0] == 2 and outputs[1][1] == b""
         else:
             assert outputs[0][0] == outputs[1][0] == 0
-            if name in changes["stdout_changed"] and "--deeplink" not in args:
+            if name in ("claude-desktop", "codex"):
+                # This release adds only the core toolset to these two entries.
+                import tomllib
+                parse = tomllib.loads if name == "codex" else json.loads
+                old, new = (parse(row[1].decode("utf-8")) for row in outputs)
+                section = "mcp_servers" if name == "codex" else "mcpServers"
+                assert new[section]["uoink"]["env"].pop("UOINK_MCP_TOOLSET") == "core"
+                assert old == new
+            elif name in changes["stdout_changed"] and "--deeplink" not in args:
                 # Deliberate recipe changes have reviewed replacement snapshots.
                 assert outputs[0][1] != outputs[1][1], args
             else:

@@ -447,7 +447,7 @@ def test_dashboard_init_does_not_request_remote_features():
         # Contacts GitHub only when the user turned the daily check on.
         "autoCheckUpdatesOnLoad",
         # Asks the local helper whether Zing is installed; no remote request.
-        "loadZingStatus",
+        "loadZingStatus", "loadReconnectNotice",
         # Registered as a timer. It reads local show runs when the card is visible.
         "pollShowRuns",
         # Wires the For You podcast panel's buttons; fetches nothing at init.

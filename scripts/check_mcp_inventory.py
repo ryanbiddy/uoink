@@ -37,7 +37,8 @@ def check() -> None:
     headings = re.findall(r"^### ([a-z][a-z_]+)$", doc, re.M)
     assert len(headings) == len(names) and set(headings) == set(names), "tool reference drift"
     manifest = json.loads((ROOT / ".mcpb/manifest.json").read_text(encoding="utf-8"))
-    assert [t["name"] for t in manifest["tools"]] == list(names), "MCPB inventory/order drift"
+    assert manifest["server"]["mcp_config"]["env"]["UOINK_MCP_TOOLSET"] == "core"
+    assert [t["name"] for t in manifest["tools"]] == list(tools.CORE_STDIO_TOOLS), "MCPB inventory/order drift"
     assert all(t["description"] == tools.TOOL_REGISTRY[t["name"]].description
                for t in manifest["tools"]), "MCPB description drift"
     assert literal_pin("tests/test_c01_mcp_stdio.py", "CANONICAL_STDIO_TOOLS") == set(names)

@@ -37,6 +37,7 @@
     #rail li.done { border-color:var(--ok); color:var(--ok) }
     .num { font:600 11px/1.3 Consolas,monospace }
     h1 { font-size:clamp(25px,4.8vw,32px); line-height:1.12; letter-spacing:-.035em; margin:0 0 7px; text-wrap:balance }
+    h1[tabindex="-1"]:focus { outline:none }
     p { margin:0 0 10px; color:var(--muted) }
     .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 }
     .guide { margin:8px 0 10px; padding-left:22px }
@@ -52,11 +53,17 @@
     .small { margin:8px 0 0 }
     summary { color:var(--muted); width:fit-content; margin-top:8px }
     pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; max-height:130px; overflow:auto; background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:9px }
-    #aiChoice { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px }
-    #aiChoice .actions { margin:0 }
-    #manual .box { display:block; padding:8px 12px }
-    .config-head { display:flex; align-items:center; justify-content:space-between; gap:8px }
-    #snippet { background:transparent; border:0; padding:0; margin:6px 0 0; max-height:78px }
+    #aiChoice { display:grid; gap:0 }
+    .app-row { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; border-bottom:1px solid var(--line); padding:3px 0 }
+    .app-row button { color:var(--action); padding:3px 12px; min-height:29px }
+    .ai-links { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 14px; margin-top:7px; font-size:12px }
+    .ai-links a { color:var(--action) }
+    .ai-links summary { margin:0 }
+    @media(max-width:440px) { .app-row button { min-height:44px } }
+    #desktopOptions button { display:block; font-size:12px }
+    #restartPanel { margin:10px 0 }
+    #restart { color:var(--ink); font-weight:600 }
+    @media(max-height:520px) { #rail { margin-bottom:10px } .wrap:has(#ai:not([hidden])) { padding-block:8px } #aiIntro { margin:2px 0 } #saveReceipt { margin:0 } }
     #question { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
     #manualCommand { margin-top:4px }
     select { max-width:100% }
@@ -98,14 +105,24 @@
       <p>Open a video on YouTube and click <strong>Uoink</strong> below the player. When the save reaches your library, you'll see it here.</p>
       <button class="primary" data-act="youtube">Open YouTube</button>
     </section>
-    <section id="ai" hidden><p id="saveReceipt" class="receipt" hidden></p><h1>Connect your AI</h1>
-      <p id="aiIntro">Choose the app you want to ask about your library.</p>
-      <div id="aiChoice"><div id="clientPicker"><label for="client">AI app</label><select id="client"></select></div>
-      <div id="connectActions" class="actions"><button id="connect" class="primary" data-act="connect">Connect</button><button id="bundle" data-act="bundle">Get Desktop bundle (.mcpb)</button><button id="command" data-act="command">Copy Claude Code command</button></div></div>
-      <div id="manual" hidden><div class="box"><div class="config-head"><strong>MCP configuration</strong><button data-act="snippet">Copy configuration</button></div><pre id="snippet" tabindex="0"></pre></div><button class="quiet" id="manualCommand" data-act="command">Copy Claude Code command</button></div>
-      <div id="prompt" hidden><p id="restart"></p><div class="box"><span id="question"></span><button data-act="question">Copy question</button></div></div>
-      <p id="reached" class="small" role="status"></p>
-      <p class="small">ChatGPT has no local connection. After a save, choose <strong>Copy for ChatGPT</strong> and paste into your chat.</p>
+    <section id="ai" hidden><p id="saveReceipt" class="receipt" hidden></p><h1 id="aiTitle">Connect your AI</h1>
+      <p id="aiIntro"></p>
+      <div id="aiChoice">
+        <div class="app-row" id="row-claude-desktop" hidden><strong id="label-claude-desktop"></strong><button id="connect-claude-desktop" data-act="connect" data-client="claude-desktop">Connect</button></div>
+        <div class="app-row" id="row-codex" hidden><strong id="label-codex"></strong><button id="connect-codex" data-act="connect" data-client="codex">Connect</button></div>
+        <div class="app-row" id="row-claude-code" hidden><strong id="label-claude-code"></strong><button id="connect-claude-code" data-act="connect" data-client="claude-code">Connect</button></div>
+        <div class="app-row" id="row-cursor" hidden><strong id="label-cursor"></strong><button id="connect-cursor" data-act="connect" data-client="cursor">Connect</button></div>
+        <div class="app-row" id="row-vscode" hidden><strong id="label-vscode"></strong><button id="connect-vscode" data-act="connect" data-client="vscode">Connect</button></div>
+      </div>
+      <div id="restartPanel" hidden>
+        <p id="extensionNote" hidden>The Uoink extension is already installed in Claude Desktop.</p>
+        <p id="restart"></p><button id="restartApp" class="primary" data-act="restart"></button><p id="restartDetail" class="small"></p>
+      </div>
+      <div id="prompt" hidden><div class="box"><span id="question"></span><button data-act="question">Copy question</button></div><p id="allow" class="small"></p></div>
+      <div class="ai-links"><button class="quiet" id="changeApp" data-act="choose" hidden>Choose another app</button>
+        <a href="/dashboard#connect-ai" data-act="more">More apps</a>
+        <details id="desktopOptions" hidden><summary>More options</summary><button id="bundle" class="quiet" data-act="bundle">Get Claude Desktop bundle (.mcpb)</button><button id="command" class="quiet" data-act="command">Copy Claude Code command</button></details></div>
+      <p class="small">On claude.ai, chatgpt.com or a phone? Those chats can’t reach your local library. After a save, choose <strong>Copy for Claude</strong> or <strong>Copy for ChatGPT</strong>.</p>
     </section>
     <section id="done" hidden><h1 id="doneTitle"></h1><p id="doneCopy"></p>
       <div class="actions"><button class="primary" data-act="dashboard">Open dashboard</button><button class="quiet" data-act="star">⭐ Star on GitHub</button></div>
@@ -120,10 +137,7 @@
     const splash = $("splash");
     let token = "", options, status, page = "loading", advanced = false, pollTimer;
     let stopped = false, wasWaiting = false, buttonMarked = false, busy = false, finished = false;
-    let manualConfig = "", configLoading = false;
     const skipped = new Set();
-    const configured = new Set();
-    const instructions = new Map();
 
     // Pure transitions. Only evidence can earn a check. Skips last for this window.
     function nextStep(data, skips) {
@@ -241,46 +255,53 @@
         : (canOpen ? "Open extensions page" : "Copy extensions address");
     }
 
+    const appOrder = ["claude-desktop", "codex", "claude-code", "cursor", "vscode"];
+    let activeClient = "", choosing = false, restartFailed = false, opened = false;
+    const receiptFor = app => status.ai.seen.find(receipt =>
+      receipt.label === app.label || (app.label !== "ChatGPT" && receipt.name.toLowerCase() === app.name));
+
     function renderAI() {
-      const clients = status.ai.detected.agents.filter(item => item.installed);
-      const picker = $("client");
-      const previous = picker.value;
-      if (picker.dataset.clients !== JSON.stringify(clients.map(c => [c.name, c.label]))) {
-        picker.replaceChildren(...clients.map(c => new Option(c.label, c.name)));
-        const preferred = clients.find(c => c.name === previous)
-          || clients.find(c => status.ai.seen.some(receipt => receipt.label === c.label));
-        if (preferred) picker.value = preferred.name;
-        picker.dataset.clients = JSON.stringify(clients.map(c => [c.name, c.label]));
+      const clients = appOrder.map(name => status.ai.detected.agents.find(c => c.name === name && c.installed)).filter(Boolean);
+      if (!activeClient && !choosing) {
+        activeClient = (clients.find(receiptFor) || clients.find(c => c.connected || c.extension_installed))?.name || "";
       }
-      const selected = clients.find(c => c.name === picker.value);
-      const seen = status.ai.seen;
-      const reached = selected ? seen.find(c => c.label === selected.label) : seen[0];
-      const label = selected?.label || reached?.label || "your AI app";
-      const ready = reached || selected?.connected || configured.has(selected?.name);
-      const manual = !selected;
-      const manualContinue = selected?.name === "continue";
-      $("aiIntro").textContent = manual ? (reached ? "Your AI app has reached your library." : "Uoink couldn't find an installed AI app.") : "Choose the app you want to ask about your library.";
-      $("clientPicker").hidden = manual;
-      $("connect").hidden = manual || manualContinue || Boolean(ready);
-      $("connect").disabled = busy;
-      $("connect").textContent = busy ? "Connecting…" : "Connect";
-      picker.disabled = busy;
-      $("command").hidden = selected?.name !== "claude-code";
-      $("bundle").hidden = selected?.name !== "claude-desktop" || !options.mcpb_url || Boolean(ready);
-      $("connectActions").hidden = [$("connect"), $("command"), $("bundle")].every(el => el.hidden);
-      $("aiChoice").hidden = manual;
-      $("manual").hidden = !manual || Boolean(reached);
-      if (!$("manual").hidden && !manualConfig && !configLoading) loadConfig();
-      $("snippet").textContent = manualConfig || "Reading the local configuration…";
-      document.querySelector('[data-act="snippet"]').disabled = !manualConfig;
-      const hint = instructions.get(selected?.name || "manual");
-      $("prompt").hidden = !ready && !hint && !manualContinue;
-      $("restart").textContent = reached ? `Ask ${label}:` : hint ||
-        (manualContinue && !ready ? "Run uoink connect continue and follow the merge instructions. Restart Continue, then ask it:" : `Restart ${label}, then ask it:`);
+      const selected = clients.find(c => c.name === activeClient);
+      const reached = selected ? receiptFor(selected) : !clients.length && status.ai.seen[0];
+      const label = selected?.label || reached?.label || "your app";
+      $("aiTitle").textContent = reached ? reached.label + " reached Uoink" : "Connect your AI";
+      $("aiChoice").hidden = Boolean(selected || reached);
+      $("aiIntro").hidden = Boolean(selected || reached);
+      $("aiIntro").textContent = clients.length ? "Choose where to ask about your saves." : "Uoink couldn’t find a supported desktop app.";
+      for (const name of appOrder) {
+        const app = clients.find(c => c.name === name);
+        $("row-" + name).hidden = !app;
+        if (app) {
+          $("label-" + name).textContent = app.label;
+          $("connect-" + name).setAttribute("aria-label", "Connect " + app.label);
+          $("connect-" + name).disabled = busy;
+        }
+      }
+      $("changeApp").hidden = !selected;
+      $("bundle").hidden = selected?.name === "claude-desktop" ||
+        !clients.some(c => c.name === "claude-desktop" && !c.connected && !c.extension_installed) || !options.mcpb_url;
+      $("command").hidden = !clients.some(c => c.name === "claude-code");
+      $("desktopOptions").hidden = $("bundle").hidden && $("command").hidden;
+      $("restartPanel").hidden = !selected || Boolean(reached);
+      $("extensionNote").hidden = !selected?.extension_installed;
+      $("restart").textContent = !selected ? "" : opened ? "Waiting for " + label + " to reach Uoink. If it stays here, quit and reopen the app."
+        : selected.name === "claude-code" || (selected.name === "codex" && !selected.can_restart && label === "Codex")
+          ? "Start a new " + label + " session in your terminal to finish."
+          : "Quit and reopen " + label + " to finish.";
+      $("restartApp").hidden = !selected?.can_restart || restartFailed || opened;
+      $("restartApp").disabled = busy;
+      $("restartApp").textContent = selected?.running ? "Restart " + label + " for me" : "Open " + label;
+      $("restartDetail").textContent = selected?.running ? ("Closes and reopens " + label + "." +
+        (["codex","claude-desktop"].includes(selected.name) ? " Your chats are kept." : " Save your work first.")) : "";
+      $("restartDetail").hidden = $("restartApp").hidden || !selected?.running;
+      $("prompt").hidden = !reached;
       $("question").textContent = firstQuestion(status.saves.latest);
       $("question").title = $("question").textContent;
-      $("reached").textContent = seen.filter(c => c !== reached).map(c => `${c.label} reached Uoink`).join(" · ");
-      $("reached").hidden = !$("reached").textContent;
+      $("allow").textContent = "When " + label + " asks to use Uoink, choose Always allow.";
       $("finish").hidden = !reached;
       $("saveReceipt").hidden = !status.saves.count;
       const savedTitle = status.saves.latest?.title;
@@ -289,22 +310,15 @@
       return reached;
     }
 
-    async function loadConfig() {
-      configLoading = true;
-      try {
-        manualConfig = (await authFetch("/settings/mcp-config")).mcp_config.raw;
-        $("snippet").textContent = manualConfig;
-        document.querySelector('[data-act="snippet"]').disabled = false;
-      } catch (_) {
-        $("snippet").textContent = "Couldn't read the configuration. Trying again…";
-      } finally { configLoading = false; }
-    }
 
     function draw() {
       if (!status || stopped) return;
       showPage(nextStep(status, skipped));
       const steps = ["button", "save", "ai"];
-      const checks = [status.extension.seen, status.saves.count > 0, status.ai.seen.length > 0];
+      const reached = page === "ai" ? renderAI() : null;
+      const app = status.ai.detected.agents.find(item => item.name === activeClient);
+      const checks = [status.extension.seen, status.saves.count > 0,
+        app ? Boolean(receiptFor(app)) : status.ai.seen.length > 0];
       $("rail").hidden = false;
       Array.from($("rail").children).forEach((el, i) => {
         const step = steps[i];
@@ -325,7 +339,7 @@
       } else if (page === "save") {
         signal = "Waiting for your first save";
       } else if (page === "ai") {
-        const reached = renderAI();
+        $("finish").hidden = !reached;
         signal = reached ? `${reached.label} reached Uoink` : "Waiting for your AI to reach Uoink";
         $("skip").hidden = Boolean(reached);
       } else {
@@ -351,7 +365,7 @@
         wasWaiting = !data.extension.seen;
         status = data;
         draw();
-        if (data.extension.seen && data.saves.count && data.ai.seen.length && !finished) {
+        if (data.extension.seen && data.saves.count && !$("finish").hidden && !finished) {
           await authFetch("/setup/progress", {action:"finish"});
           finished = true;
         }
@@ -429,7 +443,7 @@
     }
 
     async function completeFlow() {
-      if (!finished && status.extension.seen && status.saves.count && status.ai.seen.length) {
+      if (!finished && status.extension.seen && status.saves.count && !$("finish").hidden) {
         await authFetch("/setup/progress", {action:"finish"});
       }
       skipped.add("ai");
@@ -438,8 +452,7 @@
       window.clearTimeout(pollTimer);
     }
 
-    async function runAction(action) {
-      const selected = $("client").value;
+    async function runAction(action, client) {
       if (action === "skip") {
         if (page === "ai") return completeFlow();
         skipped.add(page);
@@ -469,30 +482,49 @@
         await copyText(options.extension.path, "Extension folder path copied.");
       } else if (action === "youtube") {
         await openLastYoutube();
+      } else if (action === "choose") {
+        if (busy) return;
+        activeClient = ""; choosing = true; restartFailed = opened = false;
+        $("feedback").textContent = ""; draw();
+      } else if (action === "more") {
+        if (nativeApi()?.open_connect_settings) await callNative("open_connect_settings");
+        else location.href = "/dashboard#connect-ai";
       } else if (action === "connect") {
         if (busy) return;
         busy = true;
+        $("feedback").textContent = "";
         renderAI();
         try {
-          await authFetch("/agents/connect/" + encodeURIComponent(selected), {});
-          configured.add(selected);
-          instructions.delete(selected);
+          const link = options.install_links?.[client];
+          if (link) openExternal(link);
+          else await authFetch("/agents/connect/" + encodeURIComponent(client), {});
+          activeClient = client; choosing = false; restartFailed = opened = false;
         } finally {
-          busy = false;
-          if (page === "ai") draw();
+          busy = false; draw();
         }
+      } else if (action === "restart") {
+        const app = status.ai.detected.agents.find(c => c.name === activeClient);
+        if (!app?.can_restart || busy) return;
+        busy = true; draw();
+        const endpoint = "/agents/restart/" + encodeURIComponent(app.name);
+        try {
+          let result = await authFetch(endpoint, {action:app.running ? "restart" : "open"});
+          for (let i = 0; result.state === "pending" && i < 30; i++) {
+            await new Promise(resolve => window.setTimeout(resolve, 700));
+            result = await authFetch(endpoint);
+          }
+          if (result.state !== "opened") throw Error();
+          opened = true;
+        } catch (_) {
+          restartFailed = true;
+          $("feedback").textContent = "Uoink couldn’t open " + app.label + ". Quit it fully, then open it yourself.";
+        } finally { busy = false; draw(); }
       } else if (action === "bundle") {
         openExternal(options.mcpb_url);
-        instructions.set(selected, "Open the downloaded .mcpb file in Claude Desktop and approve the install. Restart Claude Desktop, then ask it:");
-        draw();
+        activeClient = "claude-desktop"; draw();
+        $("feedback").textContent = "Open the downloaded bundle in Claude Desktop and choose your Uoink install folder.";
       } else if (action === "command") {
-        await copyText(options.claude_command, "Claude Code command copied.");
-        instructions.set(selected || "manual", "Run the copied command in your terminal. Restart Claude Code, then ask it:");
-        draw();
-      } else if (action === "snippet") {
-        await copyText(manualConfig, "Configuration copied.");
-        instructions.set("manual", "Paste the configuration into your app's MCP settings. Restart your app, then ask it:");
-        draw();
+        await copyText(options.claude_command, "Claude Code command copied. Run it in your terminal.");
       } else if (action === "question") {
         await copyText(firstQuestion(status.saves.latest), "Question copied.");
       } else if (action === "star") {
@@ -512,9 +544,11 @@
 
     splash.addEventListener("click", event => {
       const button = event.target.closest("[data-act]");
-      if (button) runAction(button.dataset.act).catch(error => { $("feedback").textContent = error.message; });
+      if (button) {
+        event.preventDefault();
+        runAction(button.dataset.act, button.dataset.client).catch(error => { $("feedback").textContent = error.message; });
+      }
     });
-    $("client").addEventListener("change", () => { $("feedback").textContent = ""; draw(); });
     $("dismiss").addEventListener("click", dismiss);
     document.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
     window.addEventListener("pagehide", () => { stopped = true; window.clearTimeout(pollTimer); });

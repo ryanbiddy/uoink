@@ -842,7 +842,7 @@ _active_stdio_request = contextvars.ContextVar("uoink_active_stdio_request", def
 _stdio_usage_connection = contextvars.ContextVar("uoink_stdio_usage_connection", default=None)
 
 
-def _opening_client(message):
+def _opening_client(message, *, setup_receipt=False):
     if message.method == "initialize":
         client = _stdio_param(message.params, "clientInfo")
     else:
@@ -850,7 +850,11 @@ def _opening_client(message):
         if _stdio_param(meta, mcp_types.PROTOCOL_VERSION_META_KEY) != LATEST_MODERN_VERSION:
             return False, None
         client = _stdio_param(meta, mcp_types.CLIENT_INFO_META_KEY)
-    return True, _stdio_param(client, "name")
+    name = _stdio_param(client, "name")
+    if setup_receipt:
+        from uoink_client_apps import stdio_receipt_name
+        name = stdio_receipt_name(name, _stdio_param(client, "title"))
+    return True, name
 
 
 def _count_inbound_usage(message):
@@ -1010,7 +1014,7 @@ def _record_accepted_stdio_client(message, state):
     connection = _stdio_usage_connection.get()
     if (state is not None and connection is not None and not connection.get("setup_seen")
             and isinstance(message, mcp_types.JSONRPCResponse) and not _stdio_jsonrpc_is_error(message)):
-        opening, name = _opening_client(state.message)
+        opening, name = _opening_client(state.message, setup_receipt=True)
         if opening and isinstance(name, str) and name:
             server._record_setup_seen("client", name)
             connection["setup_seen"] = True

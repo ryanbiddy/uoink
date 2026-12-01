@@ -181,7 +181,8 @@ def _spawn_dashboard(url: str | None = None) -> None:
             import _platform
             token = _platform.app_state_path(HERE, _data_root(), "token.txt").read_text(encoding="utf-8").strip()
             request = urllib.request.Request(_install_isolation.helper_url("/helper/dashboard"),
-                data=json.dumps({"settings": "#settings" in target}).encode(),
+                data=json.dumps({"settings": "#settings" in target,
+                                 "connect_ai": target.endswith("/dashboard#connect-ai")}).encode(),
                 headers={"X-Uoink-Token": token, "Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=5) as response:
                 if json.load(response).get("ok"):
@@ -224,6 +225,11 @@ class JsApi:
 
     def open_settings(self):
         _spawn_dashboard(_dashboard_settings_url())
+        self._dismiss()
+        return True
+
+    def open_connect_settings(self):
+        _spawn_dashboard(_install_isolation.helper_url("/dashboard#connect-ai"))
         self._dismiss()
         return True
 
@@ -466,9 +472,11 @@ def main() -> int:
 
 def setup_options() -> dict:
     """One-time recipes and install paths stay out of the two-second poll."""
-    from uoink_connect import python_command, render
+    from uoink_connect import deeplink, python_command, render
     suffix = "-macos" if sys.platform == "darwin" else ""
     return {"extension": JsApi().extension_status(),
+            "install_links": {client: deeplink(client, HERE, python_command(HERE), _install_isolation.child_argv())
+                              for client in ("cursor", "vscode")},
             "claude_command": render("claude-code", HERE, python_command(HERE), _install_isolation.child_argv()),
             "mcpb_url": (f"https://github.com/ryanbiddy/uoink/releases/download/v{VERSION}/"
                          f"uoink-{VERSION}{suffix}.mcpb") if sys.platform in ("win32", "darwin") else None}
