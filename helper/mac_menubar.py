@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import shlex
 import sys
 import threading
 import urllib.request
@@ -18,6 +19,48 @@ from uoink_tray import UoinkTray
 
 log = logging.getLogger("uoink.menubar")
 TEMPLATES = ("menubar-template.png", "menubar-template@2x.png")
+
+
+def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
+    """Return the menu message and the shell command the user can copy."""
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        return "Reinstall Uoink from the DMG to restore the bundled command.", ""
+    command = f"{shlex.quote(str(launcher))} connect claude-code --write"
+    try:
+        temporary = "AppTranslocation" in launcher.parts or (
+            launcher.is_relative_to("/Volumes") and os.statvfs(launcher).f_flag & os.ST_RDONLY
+        )
+    except OSError:
+        return "Uoink couldn’t check the app’s location. Use the full command below.", command
+    if temporary:
+        return ("Move Uoink to Applications and open it there to install a lasting link. "
+                "For this session, use the command below."), command
+    directories = [Path(entry) for entry in search_path.split(os.pathsep)
+                   if entry and Path(entry).is_absolute()]
+    # Check the whole PATH before adding anything. Never shadow another install.
+    for directory in directories:
+        link = directory / "uoink"
+        if os.path.lexists(link):
+            try:
+                if link.samefile(launcher):
+                    return f"The command is already available at {link}.", command
+            except OSError:
+                pass  # A broken link belongs to its owner too.
+            return f"There is already an entry at {link}. Use the full command below.", command
+    for directory in directories:
+        try:
+            if not directory.is_dir() or directory.resolve().is_relative_to(launcher.parents[2]):
+                continue
+            if directory.stat().st_mode & 0o002 or not os.access(directory, os.W_OK | os.X_OK):
+                continue
+            link = directory / "uoink"
+            link.symlink_to(launcher)  # Atomic and refuses an occupied name.
+            return f"Installed {link}. In Terminal, run uoink status to check it.", command
+        except FileExistsError:
+            return f"There is already an entry at {link}. Use the full command below.", command
+        except (OSError, RuntimeError):
+            continue
+    return "Uoink couldn’t find a writable command folder on its PATH. Run this in Terminal.", command
 
 
 def resource_bundles(NSBundle):
@@ -188,6 +231,23 @@ def run_menu(client: MenuClient) -> None:
         def folder_(self, sender):
             threading.Thread(target=client.folder, daemon=True).start()
 
+        def installCommand_(self, sender):
+            from _platform import mac_bundle_contents
+            contents = mac_bundle_contents()
+            message, command = ("Open the installed Uoink app to find its command.", "")
+            if contents:
+                message, command = install_cli_link(contents / "Helpers/uoink", os.environ.get("PATH", ""))
+            alert = A.NSAlert.alloc().init()
+            alert.setMessageText_("Install the uoink command")
+            alert.setInformativeText_(message + ("\n\n" + command if command else ""))
+            if command:
+                alert.addButtonWithTitle_("Copy command")
+            alert.addButtonWithTitle_("Done")
+            if alert.runModal() == A.NSAlertFirstButtonReturn and command:
+                pasteboard = A.NSPasteboard.generalPasteboard()
+                pasteboard.clearContents()
+                pasteboard.setString_forType_(command, A.NSPasteboardTypeString)
+
         def update_(self, sender):
             threading.Thread(target=lambda: client.dashboard(settings=True), daemon=True).start()
 
@@ -244,6 +304,7 @@ def run_menu(client: MenuClient) -> None:
     add(menu, "Open dashboard", "dashboard:")
     add(menu, "Open folder", "folder:")
     add(menu, "Settings", "settings:")
+    add(menu, "Install the uoink command…", "installCommand:")
     update_item = add(menu, "Update available", "update:")
     update_item.setHidden_(True)
     recent_menu = A.NSMenu.alloc().init()

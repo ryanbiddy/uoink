@@ -17,6 +17,10 @@ for a default install. For a custom install, use its `cli\uoink.cmd` instead.
 Local library reads need neither a provider API key nor a running Uoink window.
 Capture and paid tools keep their own requirements.
 
+## Mac
+
+After installing the DMG, choose **Install the uoink command** in the Uoink menu bar. For an app in Applications, you can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` in Terminal.
+
 ## Linux
 
 Follow the [Linux guide](linux.md) for desktops, Docker and headless agent
@@ -32,6 +36,9 @@ and CLI tool calls work without the optional `uoink serve` helper. The Linux
 guide includes Docker config and the limits of capture from cloud IPs.
 
 ## Client recipes and documentation checks
+
+In the dashboard, open **Settings → Connect your AI**.
+On the default port, you can [open the connection card directly](http://127.0.0.1:5179/dashboard#connect-ai).
 
 Run `uoink connect claude-code --write` to add Uoink to Claude Code for your user account.
 Review the command and enter `y` to run it. If `claude` is missing from PATH,
@@ -93,10 +100,14 @@ nothing. `uoink call` still reaches every registry tool whatever the toolset.
 
 **Verified docs: Yes** means the linked official documentation establishes the
 printed format or UI route. For Ollama, Obsidian, Make and Zapier it describes
-the documented route or limit, not an MCP config file. Every client connection
-is still **not yet tested** in the actual client. A source check and a config
-parse do not establish end-to-end acceptance. **No** rows state the missing
-evidence. The documentation review is dated **2026-10-21**. Linux is listed
+the documented route or limit. **No** rows state the missing evidence.
+
+We tested stdio with Claude Desktop and Cursor. On a clean install, Claude Code
+and Codex CLI each saved a note over MCP and read it back. Claude Code also
+passed Mac acceptance. For other clients, the table lists the setup sources and
+any gaps. We haven’t run those recipes end to end.
+
+The documentation review is dated **2026-10-21**. Linux is listed
 where the recipe has a Linux path or a platform-neutral route. A missing Linux
 recipe does not establish whether the client itself supports Linux. Unless a
 row's sources name a Linux path, its Linux location reuses the documented POSIX
@@ -188,7 +199,7 @@ Detection reads global `~/.continue/config.yaml` on macOS and Linux, or
 `%USERPROFILE%/.continue/config.yaml` on Windows. If YAML is absent, it reads
 legacy `config.json` in the same directory, using
 `experimental.modelContextProtocolServers[].transport`. YAML takes precedence.
-The dashboard reports connected only when an entry's command and arguments
+The dashboard labels a client **configured** only when an entry's command and arguments
 match this Uoink install, or run `uoink mcp` as described in the next section.
 Malformed or unreadable files report disconnected
 with a reason. Detection does not scan workspace configs or resolve Continue
@@ -272,14 +283,13 @@ The client must see `uoink` on its PATH. On Windows, leave the installer's
 PATH option checked and restart the client. On a Mac, create the PATH symlink
 from [the Mac install guide](mac/INSTALL.md). Mac apps opened from the Dock
 usually do not read your shell's PATH; if the client cannot find `uoink`, use
-the symlink's full path as the command. The dashboard reports an entry as
-connected when it runs `uoink mcp` through the `uoink` name, `cmd /c`, or this
+the symlink's full path as the command. The dashboard labels an entry **configured** when it runs `uoink mcp` through the `uoink` name, `cmd /c`, or this
 install's launcher by absolute path (`cli\uoink.cmd` or the root `uoink.cmd`
 on Windows; `Contents/Helpers/uoink` or a symlink to it on a Mac). It cannot
 check which install a bare `uoink` on the client's PATH reaches. `uoink
 connect <client>` keeps printing absolute paths, which work on every release.
 The test suite drives `uoink mcp` through `cmd /c` and the POSIX launchers with
-a test MCP client; it is not yet tested in each client.
+a test MCP client. We haven’t checked this launcher in every client.
 
 ## Local-model apps
 
@@ -425,8 +435,7 @@ only the tools needed by that workflow, then check tool discovery. Use the
 configured Uoink port if different. This node has no documented stdio launch
 route. Its current reference still describes an SSE field; n8n's official
 1.114.0 release notes explicitly establish HTTP Streamable as the default.
-If your node only offers SSE, update it before trying this recipe. Client
-acceptance with Uoink's `/mcp/v1` endpoint remains not yet tested.
+If your node only offers SSE, update it before trying this recipe. We haven’t run the n8n node against Uoink’s `/mcp/v1` endpoint end to end.
 [n8n MCP Client Tool reference](https://docs.n8n.io/integrations/builtin/cluster-nodes/sub-nodes/n8n-nodes-langchain.toolmcp/),
 [official transport release note](https://github.com/n8n-io/n8n/releases/tag/n8n%401.114.0).
 
@@ -452,8 +461,7 @@ Review the path and confirm. If `odr.exe` is missing from PATH, Uoink prints
 the command for later.
 
 Keep the bundle files beside that manifest. The source tree's `.mcpb/manifest.json`
-has bundle-relative paths and is not a standalone installed package. Registration
-and client acceptance are not yet tested. Uoink's installer does not run ODR.
+has bundle-relative paths and is not a standalone installed package. We haven’t run bundle registration and a tool call through ODR yet. Uoink's installer does not run ODR.
 [Microsoft's manual registration guide](https://learn.microsoft.com/en-us/windows/ai/mcp/servers/mcp-manual).
 
 Smithery now documents local MCPB publishing, but no current local `smithery.yaml`
@@ -475,7 +483,7 @@ recipes. A local skill or file does not give a cloud runner access to this host.
 
 ## Cursor and VS Code install links
 
-The dashboard's **Settings > Agents (MCP) > Agent connection** section offers
+The dashboard's **Settings → Connect your AI** section offers
 **Add to Cursor** and **Add to VS Code**. They open each client's review flow
 with the current installation's absolute paths. Cursor receives the `core`
 toolset; `uoink connect cursor --deeplink --toolset search` prints a link with
@@ -488,7 +496,8 @@ uoink connect vscode --deeplink
 ```
 
 The client decides whether to install the server. Uoink cannot detect completion
-or a missing URL handler. Client acceptance is not yet tested.
+or a missing URL handler. These links follow the editors’ documented formats. We haven’t verified the install prompts in Cursor or VS Code.
+
 ## Agent Skills clients
 
 The same skill works with MCP tools or the CLI. `uoink skill path` prints the
@@ -502,13 +511,13 @@ Run these PowerShell commands on the Windows machine that holds the library.
 `~` in the paths below means your home directory. Restart the agent or reload
 its skills after installation.
 
-| Agent | Skill install command | Tool access | Tested |
+| Agent | Skill install command | Tool access | What we checked |
 |---|---|---|---|
-| Claude Code | `uoink skill install --to "$env:USERPROFILE\.claude\skills"` | `uoink connect claude-code`, or the plugin below. | not yet tested |
-| Codex | `uoink skill install --to "$env:USERPROFILE\.agents\skills"` | `uoink connect codex`; CLI fallback. Older setups may also use `~/.codex/skills`. | not yet tested |
-| pi | `uoink skill install --to "$env:USERPROFILE\.pi\agent\skills"` | CLI from its shell; no built-in MCP required. | not yet tested |
-| Hermes Agent | `uoink skill install --to "$env:USERPROFILE\.hermes\skills"` | CLI, or `uoink connect hermes`. | not yet tested |
-| OpenClaw | `uoink skill install --to "$env:USERPROFILE\.openclaw\skills"` | CLI from its shell. | not yet tested |
+| Claude Code | `uoink skill install --to "$env:USERPROFILE\.claude\skills"` | `uoink connect claude-code`, or the plugin below. | Standalone skill saved and listed a note through the CLI. |
+| Codex | `uoink skill install --to "$env:USERPROFILE\.agents\skills"` | `uoink connect codex`; CLI fallback. Older setups may also use `~/.codex/skills`. | Codex CLI saved and listed a note over MCP. Skill discovery still needs a client run. |
+| pi | `uoink skill install --to "$env:USERPROFILE\.pi\agent\skills"` | CLI from its shell; no built-in MCP required. | We haven’t run this skill in the client yet. |
+| Hermes Agent | `uoink skill install --to "$env:USERPROFILE\.hermes\skills"` | CLI, or `uoink connect hermes`. | We haven’t run this skill in the client yet. |
+| OpenClaw | `uoink skill install --to "$env:USERPROFILE\.openclaw\skills"` | CLI from its shell. | We haven’t run this skill in the client yet. |
 
 For an agent running elsewhere, install the skill in that agent's environment
 and arrange local execution on the Uoink machine. A copied skill alone cannot

@@ -7,6 +7,20 @@ import { test } from "node:test";
 const html = readFileSync(new URL("../../assets/dashboard/index.html", import.meta.url), "utf8");
 const source = html.slice(html.indexOf("async function connectAgent("), html.indexOf("function rawMachineDetails("));
 
+test("Continue shows its manual recipe beside clients with automatic setup", () => {
+  const markup = html.slice(html.indexOf("function agentSetupMarkup("), html.indexOf("function renderAgentSetup("));
+  const state = { agentDetectionLoaded: true, agents: [{ name: "continue", label: "Continue", installed: true }] };
+  const render = () => vm.runInNewContext(markup + "agentSetupMarkup()", {
+    state, connectedAgents: () => [], htmlEscape: String,
+  });
+  assert.match(render(), /uoink connect continue/);
+  assert.doesNotMatch(render(), /data-connect-agent|Choose your client below/);
+  state.agents.push({ name: "cursor", label: "Cursor", installed: true });
+  assert.match(render(), /data-connect-agent="cursor"/);
+  assert.match(render(), /uoink connect continue/);
+  assert.doesNotMatch(render(), /data-connect-agent="continue"/);
+});
+
 for (const count of [1, 2, 0]) {
   test(`dashboard connect with ${count} saved files`, async () => {
     const feedback = [];

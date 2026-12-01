@@ -319,7 +319,7 @@ def test_library_capture_dismissal_uses_empty_fallback_when_state_is_unset():
       state.libraryRuns = []; renderLibraryCaptures();
       return {hidden: els.libraryEmpty.classList.contains("hidden"), copy: els.libraryEmpty.innerHTML};
     })()''')
-    assert result["hidden"] is False and "No saved uoinks yet" in result["copy"]
+    assert result["hidden"] is False and "Save your first link" in result["copy"]
 
 
 @pytest.mark.parametrize("artwork", ["https://cdn.example/show.jpg", "http://cdn.example/show.jpg", ""])

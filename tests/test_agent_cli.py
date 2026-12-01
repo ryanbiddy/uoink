@@ -257,7 +257,7 @@ def test_connect_stdout_only_config_and_notes_on_stderr(tmp_path, monkeypatch, c
             continue
         assert cli.main(["connect", client]) == 0
         output = capsys.readouterr()
-        assert "File:" in output.err and "not yet tested" in output.err
+        assert "File:" in output.err and "Format:" in output.err
         assert connect.client_spec(client).location in output.err
         if client == "claude-desktop" and sys.platform == "win32":
             assert str(store / "claude_desktop_config.json") in output.err

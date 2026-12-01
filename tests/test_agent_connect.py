@@ -16,7 +16,8 @@ def test_recipe_documentation_covers_the_table():
     doc = (Path(__file__).resolve().parents[1] / "docs/connect-your-agent.md").read_text(encoding="utf-8")
     for name in connect.CLIENTS:
         assert f"uoink connect {name}`" in doc
-    assert "not yet tested" in doc
+    assert "We tested stdio with Claude Desktop and Cursor." in doc
+    assert "We haven’t run those recipes end to end." in doc
 
 
 @pytest.mark.parametrize("client", ["cursor", "vscode"])
@@ -32,7 +33,7 @@ def test_cli_dashboard_deeplinks_match_and_round_trip(tmp_path, monkeypatch, cap
     monkeypatch.setattr(connect, "python_command", lambda _: python)
     assert cli.main(["connect", client, "--deeplink"]) == 0
     output = capsys.readouterr()
-    assert "not yet tested" in output.err
+    assert "haven't verified the install prompt" in output.err
     link = output.out.strip()
     assert link == server._mcp_config_payload()["install_links"][client]
     if client == "cursor":

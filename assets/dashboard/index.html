@@ -502,19 +502,9 @@
       padding: 28px 28px 34px;
     }
 
-    /* One-time usage opt-in card: its own row above the content, styled as a card.
-       The bottom margin keeps scrolled content from looking like it runs under it. */
-    .main:has(> #usageOptInCard:not(.hidden)) {
-      grid-template-rows: auto minmax(0, 1fr);
-    }
-
-    /* Slim update notice: its own row above the content, like the usage card. */
+    /* Slim update notice: its own row above the content, when an update is available. */
     .main:has(> #updateBanner:not(.hidden)) {
       grid-template-rows: auto minmax(0, 1fr);
-    }
-
-    .main:has(> #updateBanner:not(.hidden)):has(> #usageOptInCard:not(.hidden)) {
-      grid-template-rows: auto auto minmax(0, 1fr);
     }
 
     .update-banner {
@@ -539,9 +529,9 @@
       flex: 1 1 auto;
     }
 
-    .main > #usageOptInCard {
+    #usageOptInCard {
       gap: 10px;
-      margin: 24px 28px 12px;
+      margin: 20px 0;
       padding: 18px 20px;
       border: 1px solid var(--border);
       border-left: 3px solid var(--rust);
@@ -549,22 +539,22 @@
       background: color-mix(in srgb, var(--surface) 82%, transparent);
     }
 
-    .main > #usageOptInCard h2 {
+    #usageOptInCard h2 {
       margin: 0;
       font-size: 17px;
     }
 
-    .main > #usageOptInCard .setting-copy {
+    #usageOptInCard .setting-copy {
       margin: 0;
       max-width: 80ch;
     }
 
-    .main > #usageOptInCard .inline-row {
+    #usageOptInCard .inline-row {
       flex-wrap: wrap;
       gap: 10px;
     }
 
-    .main > #usageOptInCard #usageChoiceStatus:empty {
+    #usageOptInCard #usageChoiceStatus:empty {
       display: none;
     }
 
@@ -1501,6 +1491,27 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+
+    .home-step {
+      min-width: 0;
+      margin: 0 0 18px;
+      padding: 16px 20px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--rust);
+      border-radius: var(--card-radius);
+      background: var(--surface);
+      overflow-wrap: anywhere;
+    }
+    .home-step h2 { margin: 0; font-size: 20px; }
+    .home-step p { margin: 6px 0; color: var(--muted); }
+    .home-step .inline-row { flex-wrap: wrap; }
+    #tab-library:has(#libraryEmpty[data-mode="empty"]:not(.hidden)) .library-head-actions,
+    #tab-library:has(#libraryEmpty[data-mode="empty"]:not(.hidden)) #librarySearchMode {
+      display: none;
+    }
+    .home-step .route-link { margin-top: 4px; }
+    .library-split.reading .home-step,
+    .library-split.reading #usageOptInCard { display: none; }
 
     .empty-state {
       display: grid;
@@ -4030,9 +4041,13 @@
 
     /* A block a route names (#settings/transcription-model, byo-key) lands
        with the same room above it as a section, so its heading never sits
-       on the edge under the one-time usage card. */
+       on the viewport edge. */
     #tab-settings .setting-block[id] {
       scroll-margin-top: 16px;
+    }
+
+    #tab-settings #settings-connect-ai {
+      scroll-margin-top: 0;
     }
 
     .settings-section-title {
@@ -4873,9 +4888,6 @@
       .content {
         padding: 26px 18px 34px;
       }
-      .main > #usageOptInCard {
-        margin: 18px 18px 0;
-      }
       .page-head {
         display: grid;
       }
@@ -5607,17 +5619,6 @@
         <span class="update-banner-text hidden" id="updateBannerProgress" role="status" aria-live="polite"></span>
         <button class="button ghost" type="button" id="updateBannerDismiss">Not now</button>
       </div>
-      <form class="setting-block hidden" id="usageOptInCard" aria-labelledby="usageOptInTitle">
-        <h2 id="usageOptInTitle">Help improve Uoink with usage counts</h2>
-        <p class="setting-copy">Sharing is off by default. If you turn it on, Uoink sends daily counts of tools, known MCP clients, connections, captures and searches to usage.uoink.app, along with a random ID and app and system versions. It never sends content, URLs, titles, paths, search text or account details.</p>
-        <p class="setting-copy">You can see the exact data and change your choice in Settings. This card appears only once.</p>
-        <div class="inline-row">
-          <button class="button" type="submit" id="usageNoThanks">No thanks</button>
-          <button class="button ghost" type="button" id="usageYes">Share anonymous usage counts</button>
-          <button class="button ghost" type="button" id="usageDismiss" aria-label="Dismiss usage sharing card">Dismiss</button>
-        </div>
-        <p id="usageChoiceStatus" role="status" aria-live="polite"></p>
-      </form>
       <div class="content">
         <section class="tab-panel" id="tab-for-you" data-tab-panel="for-you">
           <div class="page-head">
@@ -6056,6 +6057,21 @@
               <button class="button link" type="button" id="newYoink">Open YouTube</button>
             </div>
           </div>
+          <div id="libraryEmpty" class="home-step hidden">
+            <div>
+              <h2>Save your first link</h2>
+              <p>Paste an article or YouTube link in the box below. When Uoink recognizes it, press Enter to save it.</p>
+              <div class="inline-row" style="margin-top:12px">
+                <button class="button primary" type="button" id="emptyPasteUrl">Paste a URL to uoink</button>
+                <button class="button ghost" type="button" data-tab-button-proxy="sources">More ways to save</button>
+              </div>
+            </div>
+          </div>
+          <div class="home-step hidden" id="homeConnectAi">
+            <h2>Connect your AI</h2>
+            <p>Ask your AI to find a passage in your saves and show you where it came from.</p>
+            <a class="route-link" href="#settings/connect-ai">Choose your AI in Settings</a>
+          </div>
           <div class="library-availability-notice hidden" id="libraryAvailabilityNotice">
             <p id="libraryAvailabilityMessage" role="status" aria-live="polite"></p>
             <button class="button ghost" type="button" data-show-gone-sources>Show saved sources</button>
@@ -6140,22 +6156,24 @@
             <section class="home-shelf hidden" id="forYouShelf" aria-labelledby="forYouShelfTitle"></section>
           </div>
           <div id="libraryGrid" class="library-list"></div>
-          <div id="libraryEmpty" class="empty-state hidden">
-            <div>
-              <h2>No saved uoinks yet.</h2>
-              <p>Save a video, podcast, or article and it shows up here with transcript, screenshots when available, and creator credit. Quickest start: paste any URL in the box above and Uoink figures out the rest.</p>
-              <div class="inline-row" style="justify-content:center;margin-top:20px">
-                <button class="button primary" type="button" id="emptyPasteUrl">Paste a URL to uoink</button>
-                <button class="button ghost" type="button" data-open-extension>Get the extension</button>
-              </div>
-            </div>
-          </div>
           <div class="summary-line" style="margin-top:18px">
             <button class="button ghost" type="button" id="loadMore">Load more</button>
             <span id="pageSummary"></span>
           </div>
 
           <div class="resume-card hidden" id="resumeCard" aria-live="polite"></div>
+
+          <form class="setting-block hidden" id="usageOptInCard" aria-labelledby="usageOptInTitle">
+            <h2 id="usageOptInTitle">Help improve Uoink with usage counts</h2>
+            <p class="setting-copy">Sharing is off by default. If you turn it on, Uoink sends daily counts of tools, known MCP clients, connections, captures and searches to usage.uoink.app, along with a random ID and app and system versions. It never sends content, URLs, titles, paths, search text or account details.</p>
+            <p class="setting-copy">You can see the exact data and change your choice in Settings. This card appears only once.</p>
+            <div class="inline-row">
+              <button class="button" type="submit" id="usageNoThanks">No thanks</button>
+              <button class="button ghost" type="button" id="usageYes">Share anonymous usage counts</button>
+              <button class="button ghost" type="button" id="usageDismiss" aria-label="Dismiss usage sharing card">Dismiss</button>
+            </div>
+            <p id="usageChoiceStatus" role="status" aria-live="polite"></p>
+          </form>
 
           <!-- Re-haul: Library analytics sit below the list, collapsed. -->
           <details class="library-insights" id="libraryInsights">
@@ -6737,7 +6755,10 @@
               <h1>Settings</h1>
               <p class="lede">Changes save as you make them. Each setting shows when it is saved or needs another try.</p>
             </div>
-            <button class="button ghost" type="button" id="reloadSettings">Reload</button>
+            <div class="inline-row">
+              <a class="route-link" href="#settings/connect-ai">Connect your AI</a>
+              <button class="button ghost" type="button" id="reloadSettings">Reload</button>
+            </div>
           </div>
           <div class="learn-links" aria-label="Settings walkthrough links">
             <a href="https://uoink.app/features/byo-anthropic-key" target="_blank" rel="noreferrer">Learn: BYO Key</a>
@@ -7307,8 +7328,8 @@
           <section class="settings-section" id="settings-agents" aria-labelledby="settingsAgentsTitle">
           <h2 class="settings-section-title" id="settingsAgentsTitle" tabindex="-1">Agents (MCP)</h2>
           <div class="settings-grid">
-            <div class="setting-block">
-              <h2>Agent connection</h2>
+            <div class="setting-block" id="settings-connect-ai">
+              <h2>Connect your AI</h2>
               <div class="agent-setup-card" id="settingsAgentSetupCard" aria-describedby="settingsAgentSetupCardSaveStatus">
                 <strong>Checking installed writing agents...</strong>
                 <span class="soft-note">Uoink will offer one-click setup for clients already on this machine.</span>
@@ -8618,23 +8639,27 @@
       }
       if (connected.length) {
         return `
-          <strong>${htmlEscape(connected.map((agent) => agent.label).join(", "))} connected</strong>
-          <span class="soft-note">Uoink is ready inside that client. ${keyReady ? "Dashboard Generate will use your Anthropic key when no live agent bridge is open." : "Open the connected client to write with its model, or add an Anthropic key for dashboard generation."}</span>
+          <strong>${htmlEscape(connected.map((agent) => agent.label).join(", "))} configured</strong>
+          <span class="soft-note">Restart the client, then ask it to list your Uoink saves. ${keyReady ? "Dashboard Generate will use your Anthropic key when no live agent bridge is open." : "Open the client to write with its model, or add an Anthropic key for dashboard generation."}</span>
         `;
       }
       if (installed.length) {
+        const automatic = installed.filter((agent) => agent.name !== "continue");
         return `
-          <strong>Connect a writing agent</strong>
-          <span class="soft-note">Uoink found ${htmlEscape(installed.map((agent) => agent.label).join(", "))}. One click adds Uoink to that client's config and keeps a backup.</span>
+          <strong>Available on this computer</strong>
+          ${automatic.length ? `
+          <span class="soft-note">Choose your client below. If Uoink updates an existing configuration file, it keeps a backup.</span>
           <div class="inline-row">
-            ${installed.map((agent, index) => `<button class="button${index === 0 ? " primary" : ""}" type="button" data-connect-agent="${htmlEscape(agent.name)}">Connect ${htmlEscape(agent.label)}</button>`).join("")}
-          </div>
+            ${automatic.map((agent, index) => `<button class="button${index === 0 ? " primary" : ""}" type="button" data-connect-agent="${htmlEscape(agent.name)}">Connect ${htmlEscape(agent.label)}</button>`).join("")}
+          </div>` : ""}
+          ${installed.some((agent) => agent.name === "continue")
+            ? '<span class="soft-note">For Continue, run <code>uoink connect continue</code> to see the entry to add to its config.</span>' : ""}
           ${keyReady ? `<span class="compute-indicator">Your Anthropic key is ready as the no-agent fallback.</span>` : ""}
         `;
       }
       return `
-        <strong>No supported writing agent found</strong>
-        <span class="soft-note">${keyReady ? "Your Anthropic key can generate tweets and blogs now. Install Claude Desktop for agent-grounded scripts and critique." : "Install Claude Desktop, then return here for one-click connection."}</span>
+        <strong>Set up an AI client</strong>
+        <span class="soft-note">${keyReady ? "Your Anthropic key can generate tweets and blogs now. Install Claude Desktop for agent-grounded scripts and critique." : "If you use Claude Desktop, install it and reload this page. For other clients, run uoink connect --list to see the setup options."}</span>
         <button class="button primary" type="button" data-open-external="https://claude.ai/download" data-product-link>Install Claude Desktop</button>
       `;
     }
@@ -15191,6 +15216,35 @@
       setSidebarBadge(els.libraryNavCount, visibleCount, "saved sources", { hideWhenZero: true });
     }
 
+    function homeStep(count, seen) {
+      if (count === 0) return "first-save";
+      if (count > 0 && Array.isArray(seen) && !seen.length) return "connect-ai";
+      return "library";
+    }
+
+    function renderHomeConnection() {
+      const show = homeStep(state.corpusTotal, state.seenClients) === "connect-ai"
+        && state.libraryState === "matches" && !hasLibraryFilters();
+      document.getElementById("homeConnectAi").classList.toggle("hidden", !show);
+    }
+
+    let homeStatusPending = false;
+    let homeStatusUnavailable = false;
+    async function refreshHomeConnection() {
+      if (!(state.corpusTotal > 0) || homeStatusPending || homeStatusUnavailable || state.seenClients?.length) return;
+      homeStatusPending = true;
+      try {
+        const status = await authFetch("/setup/status");
+        state.seenClients = Array.isArray(status?.ai?.seen) ? status.ai.seen : null;
+      } catch (err) {
+        homeStatusUnavailable = err.status === 404;
+        state.seenClients = null;
+      } finally {
+        homeStatusPending = false;
+      }
+      renderHomeConnection();
+    }
+
     function setLibraryEmptyState(mode) {
       const states = {
         "no-matches": {
@@ -15199,17 +15253,19 @@
           action: `<button class="button primary" type="button" data-clear-library-filters>Clear filters</button>`,
         },
         empty: {
-          title: "No saved uoinks yet.",
-          copy: "Paste a link in the box above to uoink it, or add the Uoink button to Chrome and click Uoink on any video. Each capture lands here with its transcript, screenshots when available, and creator credit.",
-          action: `<button class="button primary" type="button" data-focus-library-box>Paste a link</button><button class="button ghost" type="button" data-open-extension>Get the extension</button><button class="button ghost" type="button" data-tab-button-proxy="sources">Open Sources</button>`,
+          title: "Save your first link",
+          copy: "Paste an article or YouTube link in the box below. When Uoink recognizes it, press Enter to save it.",
+          action: `<button class="button primary" type="button" data-focus-library-box>Paste a link</button><button class="button ghost" type="button" data-tab-button-proxy="sources">More ways to save</button>`,
         },
       };
+      if (els.libraryEmpty.dataset.mode === mode) return;
+      els.libraryEmpty.dataset.mode = mode;
       const stateCopy = states[mode] || states.empty;
       els.libraryEmpty.innerHTML = `
         <div>
           <h2>${htmlEscape(stateCopy.title)}</h2>
           <p>${htmlEscape(stateCopy.copy)}</p>
-          <div class="inline-row" style="justify-content:center;margin-top:20px">
+          <div class="inline-row" style="margin-top:12px">
             ${stateCopy.action}
           </div>
         </div>
@@ -15254,6 +15310,7 @@
     function renderLibraryUnavailable(detail, err = null) {
       scheduleLibraryAutoRetry(err);
       state.libraryState = "unavailable";
+      renderHomeConnection();
       state.libraryErrorDetail = detail || state.libraryErrorDetail || "";
       state.hasMore = false;
       setLibraryHeadline("unavailable");
@@ -15273,6 +15330,7 @@
 
     function renderLibraryInvalidRange(message = "Start date has to be before end date.") {
       state.libraryState = "invalid_range";
+      renderHomeConnection();
       state.hasMore = false;
       setLibraryDateError(message);
       setLibraryHeadline("date-error");
@@ -15364,8 +15422,10 @@
         renderLibrarySearchMode();
         const rows = Array.isArray(data.results) ? data.results : [];
         state.total = Number(data.total) || 0;
-        state.corpusTotal = Number.isFinite(Number(data.corpus_total)) ? Number(data.corpus_total) : (hasLibraryFilters() ? state.corpusTotal : state.total);
+        const hadSaves = state.corpusTotal > 0;
+        state.corpusTotal = data.corpus_total != null && Number.isFinite(Number(data.corpus_total)) ? Number(data.corpus_total) : (hasLibraryFilters() ? state.corpusTotal : state.total);
         state.libraryState = normalizeLibraryState(data, rows);
+        if (!hadSaves && state.corpusTotal > 0) refreshHomeConnection();
         state.libraryErrorDetail = "";
         state.libraryAutoRetried = false;
         state.library = reset ? rows : state.library.concat(rows);
@@ -15536,9 +15596,10 @@
     });
 
     function renderLibrary() {
+      renderHomeConnection();
       renderRemember();
       renderTopicOverview();
-      const captureCount = renderLibraryCaptures();
+      renderLibraryCaptures();
       // The helper orders every match by the Sort control (D26), so the
       // rows show in the order they arrive, Load more pages included.
       const rows = state.library.slice();
@@ -15565,17 +15626,13 @@
           els.pageSummary.textContent = "Clear filters to see the full Library.";
           els.loadMore.classList.add("hidden");
           els.libraryGrid.innerHTML = "";
-          setLibraryEmptyState("no-matches");
-          els.libraryEmpty.classList.remove("hidden");
           return;
         }
         setLibraryHeadline("empty");
-        els.resultSummary.textContent = "Save your first source to start filling Library.";
+        els.resultSummary.textContent = "Your saved links will appear here.";
         els.pageSummary.textContent = "Library is empty.";
         els.loadMore.classList.add("hidden");
         els.libraryGrid.innerHTML = "";
-        setLibraryEmptyState("empty");
-        els.libraryEmpty.classList.toggle("hidden", captureCount > 0);
         return;
       }
       setLibraryHeadline("ready", filtersActive ? state.total : navTotal);
@@ -15815,7 +15872,7 @@
         libraryCapture.detected = result || { ok: false };
         const ready = Boolean(result && result.ok && result.endpoint);
         setLibraryCaptureNote(ready
-          ? `${result.label || "Link"}. ${result.note ? `${result.note} ` : ""}Press Enter or Uoink it to capture it.`
+          ? `${result.label || "Link"}. ${result.note ? `${result.note} ` : ""}Press Enter to save it.`
           : ((result && result.note) || "Uoink can't capture that link yet. Try a YouTube, X, Reddit, podcast or article link."));
         renderLibraryCaptureButton();
         return libraryCapture.detected;
@@ -16501,11 +16558,11 @@
         + (more > 0 ? `<p class="capture-more"><a href="#activity">${more} more in Activity</a></p>` : "");
       wrap.classList.toggle("hidden", !items.length);
       const libraryState = state.libraryState || (state.library.length ? "matches" : "empty_corpus");
-      if (["no_matches", "empty_corpus"].includes(libraryState)) {
-        setLibraryEmptyState(libraryState === "no_matches" ? "no-matches" : "empty");
-      }
-      els.libraryEmpty.classList.toggle("hidden", libraryState !== "no_matches"
-        && (items.length > 0 || state.library.length > 0 || libraryState !== "empty_corpus"));
+      const noMatches = libraryState === "no_matches";
+      const firstSave = libraryState === "empty_corpus" && !items.length
+        && homeStep(state.corpusTotal ?? state.library.length, state.seenClients) === "first-save";
+      if (noMatches || firstSave) setLibraryEmptyState(noMatches ? "no-matches" : "empty");
+      els.libraryEmpty.classList.toggle("hidden", !noMatches && !firstSave);
       return items.length;
     }
 
@@ -21327,7 +21384,7 @@
         document.getElementById(id).disabled = !mcpInstallLinks[client];
       }
       document.getElementById("mcpInstallStatus").textContent = Object.keys(mcpInstallLinks).length
-        ? "Opens the client to review this local stdio connection. Not yet tested in these clients."
+        ? "These links follow the setup guides for Cursor and VS Code. We haven’t verified the install prompt in either editor."
         : "Install links are unavailable. Use the connection JSON below.";
     }
 
@@ -21336,9 +21393,9 @@
       if (!link) return;
       try {
         window.location.href = link;
-        document.getElementById("mcpInstallStatus").textContent = "Install link opened. Review it in the client; Uoink cannot confirm installation.";
+        document.getElementById("mcpInstallStatus").textContent = "If your editor opens, review the connection there. If it stays closed, use the connection JSON below.";
       } catch (err) {
-        document.getElementById("mcpInstallStatus").textContent = "Could not open the client. Use the connection JSON or uoink connect --deeplink.";
+        document.getElementById("mcpInstallStatus").textContent = "Could not open the editor. Use the connection JSON below.";
       }
     }
 
@@ -22498,6 +22555,7 @@
       yoink: "library",
       about: "settings/about",
       "byo-key": "settings/byo-key",
+      "connect-ai": "settings/connect-ai",
       "tab-activity": "activity",
     };
     // Modes #generate/<mode> can name. Research playbooks add "research"
@@ -22676,6 +22734,7 @@
       markOpenLibraryRow();
       syncSidebarTopics();
       if (tab === "library") {
+        if (state.corpusTotal > 0) refreshHomeConnection();
         loadLibraryAvailability();
         loadLibraryActivity(false);
         startLibraryActivityTimer();
@@ -23698,6 +23757,7 @@
           trapModalFocus(event, els.sourceConsentModal, closeConsentModal);
         });
       }
+      window.addEventListener("focus", refreshHomeConnection);
       window.addEventListener("beforeunload", revokeThumbs);
     }
 

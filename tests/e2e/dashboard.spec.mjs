@@ -250,7 +250,7 @@ test.describe("empty library", { tag: "@empty" }, () => {
   test("empty library state", async ({ dash: { page } }, testInfo) => {
     await gotoDashboard(page);
     await waitForLibrary(page, { empty: true });
-    await expect(page.locator("#libraryEmpty h2")).toHaveText("No saved uoinks yet.");
+    await expect(page.locator("#libraryEmpty h2")).toHaveText("Save your first link");
     await expect(page.locator("#libraryGrid .uoink-card")).toHaveCount(0);
     // The count badge hides at zero, or says 0.
     const count = page.locator("#libraryCount");

@@ -76,7 +76,12 @@ def test_platform_output_and_print_only_contract(tmp_path, monkeypatch, capsys, 
         return
     assert code == 0, out
     assert spec.checked in out.err and all(url in out.err for url in spec.sources)
-    assert "not yet tested" in out.err
+    if client in {"claude-desktop", "cursor"}:
+        assert "tested the stdio connection" in out.err
+    elif client in {"claude-code", "codex"}:
+        assert "saved and listed a note over MCP" in out.err
+    else:
+        assert "haven't run this recipe end to end" in out.err
     assert "Official docs verified:" not in out.out
     if platform in {"darwin", "linux"}:
         assert "%APPDATA%" not in connect.client_spec(client).location
