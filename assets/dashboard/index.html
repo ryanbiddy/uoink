@@ -1505,8 +1505,8 @@
     .home-step h2 { margin: 0; font-size: 20px; }
     .home-step p { margin: 6px 0; color: var(--muted); }
     .home-step .inline-row { flex-wrap: wrap; }
-    #tab-library:has(#libraryEmpty[data-mode="empty"]:not(.hidden)) .library-head-actions,
-    #tab-library:has(#libraryEmpty[data-mode="empty"]:not(.hidden)) #librarySearchMode {
+    #tab-library:has(#libraryEmpty:not(.hidden)) .library-head-actions,
+    #tab-library:has(#libraryEmpty:not(.hidden)) #librarySearchMode {
       display: none;
     }
     .home-step .route-link { margin-top: 4px; }
@@ -4046,10 +4046,6 @@
       scroll-margin-top: 16px;
     }
 
-    #tab-settings #settings-connect-ai {
-      scroll-margin-top: 0;
-    }
-
     .settings-section-title {
       color: var(--text);
       font-size: 20px;
@@ -6062,7 +6058,7 @@
               <h2>Save your first link</h2>
               <p>Paste an article or YouTube link in the box below. When Uoink recognizes it, press Enter to save it.</p>
               <div class="inline-row" style="margin-top:12px">
-                <button class="button primary" type="button" id="emptyPasteUrl">Paste a URL to uoink</button>
+                <button class="button primary" type="button" data-focus-library-box>Paste a link</button>
                 <button class="button ghost" type="button" data-tab-button-proxy="sources">More ways to save</button>
               </div>
             </div>
@@ -6148,6 +6144,13 @@
             </span>
           </div>
 
+          <div id="libraryNoMatches" class="setting-block hidden">
+            <h2>No Library matches.</h2>
+            <p class="setting-copy">Try a broader search, or clear the filters and start from the full Library.</p>
+            <div class="inline-row">
+              <button class="button primary" type="button" data-clear-library-filters>Clear filters</button>
+            </div>
+          </div>
           <!-- Captures that are still working, waiting on YouTube, or failed
                (from the jobs stream and the retry queue), above the saved list. -->
           <div class="library-captures hidden" id="libraryCaptures" role="group" aria-label="Captures in progress"></div>
@@ -7335,7 +7338,8 @@
                 <span class="soft-note">Uoink will offer one-click setup for clients already on this machine.</span>
               </div>
               <div class="setting-feedback"><span class="setting-status" id="settingsAgentSetupCardSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="settingsAgentSetupCardSaveRetry" type="button" data-setting-retry="settingsAgentSetupCard">Retry save</button></div>
-              <div class="inline-row">
+              <p class="setting-copy" id="editorInstallLabel">Open setup in your editor</p>
+              <div class="inline-row" role="group" aria-labelledby="editorInstallLabel">
                 <button class="button" type="button" id="addToCursor" disabled aria-describedby="mcpInstallStatus">Add to Cursor</button>
                 <button class="button ghost" type="button" id="addToVscode" disabled aria-describedby="mcpInstallStatus">Add to VS Code</button>
               </div>
@@ -7996,6 +8000,7 @@
       libraryCaptures: document.getElementById("libraryCaptures"),
       libraryGrid: document.getElementById("libraryGrid"),
       libraryEmpty: document.getElementById("libraryEmpty"),
+      libraryNoMatches: document.getElementById("libraryNoMatches"),
       libraryHeadline: document.getElementById("libraryHeadline"),
       libraryCount: document.getElementById("libraryCount"),
       libraryHeadlineText: document.getElementById("libraryHeadlineText"),
@@ -15230,9 +15235,13 @@
 
     let homeStatusPending = false;
     let homeStatusUnavailable = false;
+    let nextHomeStatusCheck = 0;
+    let homeStatusFailures = 0;
     async function refreshHomeConnection() {
-      if (!(state.corpusTotal > 0) || homeStatusPending || homeStatusUnavailable || state.seenClients?.length) return;
+      if (state.activeTab !== "library" || !(state.corpusTotal > 0) || state.seenClients?.length
+          || homeStatusPending || homeStatusUnavailable || homeStatusFailures >= 3 || Date.now() < nextHomeStatusCheck) return;
       homeStatusPending = true;
+      nextHomeStatusCheck = Date.now() + 10_000;
       try {
         const status = await authFetch("/setup/status");
         state.seenClients = Array.isArray(status?.ai?.seen) ? status.ai.seen : null;
@@ -15242,34 +15251,8 @@
       } finally {
         homeStatusPending = false;
       }
+      homeStatusFailures = state.seenClients === null ? homeStatusFailures + 1 : 0;
       renderHomeConnection();
-    }
-
-    function setLibraryEmptyState(mode) {
-      const states = {
-        "no-matches": {
-          title: "No Library matches.",
-          copy: "Try a broader search, or clear the filters and start from the full Library.",
-          action: `<button class="button primary" type="button" data-clear-library-filters>Clear filters</button>`,
-        },
-        empty: {
-          title: "Save your first link",
-          copy: "Paste an article or YouTube link in the box below. When Uoink recognizes it, press Enter to save it.",
-          action: `<button class="button primary" type="button" data-focus-library-box>Paste a link</button><button class="button ghost" type="button" data-tab-button-proxy="sources">More ways to save</button>`,
-        },
-      };
-      if (els.libraryEmpty.dataset.mode === mode) return;
-      els.libraryEmpty.dataset.mode = mode;
-      const stateCopy = states[mode] || states.empty;
-      els.libraryEmpty.innerHTML = `
-        <div>
-          <h2>${htmlEscape(stateCopy.title)}</h2>
-          <p>${htmlEscape(stateCopy.copy)}</p>
-          <div class="inline-row" style="margin-top:12px">
-            ${stateCopy.action}
-          </div>
-        </div>
-      `;
     }
 
     function resetLibraryFilters() {
@@ -15320,6 +15303,7 @@
       els.pageSummary.textContent = "Try again in a moment.";
       els.loadMore.classList.add("hidden");
       els.libraryEmpty.classList.add("hidden");
+      els.libraryNoMatches.classList.add("hidden");
       els.libraryGrid.innerHTML = degradedState(
         "Library needs a moment.",
         "Your saved uoinks are still here. Try again in a bit.",
@@ -15340,6 +15324,7 @@
       els.pageSummary.textContent = "Fix the dates to search Library.";
       els.loadMore.classList.add("hidden");
       els.libraryEmpty.classList.add("hidden");
+      els.libraryNoMatches.classList.add("hidden");
       els.libraryGrid.innerHTML = "";
     }
 
@@ -15630,7 +15615,7 @@
         }
         setLibraryHeadline("empty");
         els.resultSummary.textContent = "Your saved links will appear here.";
-        els.pageSummary.textContent = "Library is empty.";
+        els.pageSummary.textContent = "";
         els.loadMore.classList.add("hidden");
         els.libraryGrid.innerHTML = "";
         return;
@@ -16561,8 +16546,8 @@
       const noMatches = libraryState === "no_matches";
       const firstSave = libraryState === "empty_corpus" && !items.length
         && homeStep(state.corpusTotal ?? state.library.length, state.seenClients) === "first-save";
-      if (noMatches || firstSave) setLibraryEmptyState(noMatches ? "no-matches" : "empty");
-      els.libraryEmpty.classList.toggle("hidden", !noMatches && !firstSave);
+      els.libraryNoMatches.classList.toggle("hidden", !noMatches);
+      els.libraryEmpty.classList.toggle("hidden", !firstSave);
       return items.length;
     }
 
@@ -20973,7 +20958,10 @@
       } catch (_) { /* The cached theme stays until the helper answers. */ }
     }
 
+    let usagePromptRequested = false;
     async function showUsagePrompt() {
+      if (state.activeTab !== "library" || usagePromptRequested) return;
+      usagePromptRequested = true;
       try {
         const data = await settingsRequest("/settings/usage-prompt", { method: "POST", body: "{}" });
         document.getElementById("usageOptInCard").classList.toggle("hidden", data.show !== true);
@@ -22562,6 +22550,7 @@
     // here alongside their mode picker; the first entry is the default.
     const GENERATE_MODES = ["write"];
     let currentRoute = "";
+    let lastLocationHash = "";
 
     function routeHash(head, rest = "") {
       return rest ? `#${head}/${encodeURIComponent(rest)}` : `#${head}`;
@@ -22637,6 +22626,7 @@
       if (!hist || typeof hist.pushState !== "function" || (loc && loc.hash === hash)) return;
       try {
         hist.pushState({ uoinkDepth: historyDepth() + 1 }, "", hash);
+        lastLocationHash = hash;
       } catch (_) {}
     }
 
@@ -22663,7 +22653,10 @@
       const target = settingsSectionTarget(section);
       if (!target) return;
       const reveal = () => window.setTimeout(() => {
-        target.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+        // Connect your AI is the first block under Agents (MCP). Keep that
+        // section title in view while moving keyboard focus to the action.
+        const start = section === "connect-ai" ? document.getElementById("settings-agents") : target;
+        start.scrollIntoView({ block: "start", behavior: scrollBehavior() });
         const control = target.querySelector("[data-reveal-focus]");
         const heading = control || target.querySelector(".settings-section-title, h2") || target;
         if (!control && !heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
@@ -22734,6 +22727,7 @@
       markOpenLibraryRow();
       syncSidebarTopics();
       if (tab === "library") {
+        showUsagePrompt();
         if (state.corpusTotal > 0) refreshHomeConnection();
         loadLibraryAvailability();
         loadLibraryActivity(false);
@@ -22787,6 +22781,7 @@
         return;
       }
       if (state.activeTab !== route.tab) switchTab(route.tab, { fromRoute: true, section: route.section });
+      else if (route.tab === "library") showUsagePrompt();
       else if (route.tab === "settings" && route.section) revealSettingsSection(route.section);
       else if (route.tab === "sources" && route.section === "discover") revealSourcesDiscover();
     }
@@ -22796,7 +22791,8 @@
     function applyHashRoute() {
       const loc = window.location;
       const route = parseRoute(loc?.hash || new URLSearchParams(loc?.search).get("tab")) || parseRoute("#library");
-      if (route.hash === currentRoute) return true;
+      if (route.hash === currentRoute && (!route.section || lastLocationHash === loc?.hash)) return true;
+      lastLocationHash = loc?.hash;
       currentRoute = route.hash;
       applyRoute(route);
       return true;
@@ -23397,8 +23393,6 @@
       const extensionPlatform = helperPlatform();
       if (els.extensionPathText) els.extensionPathText.textContent = EXTENSION_PATH_COPY[extensionPlatform];
       if (els.extensionMacPickerHint) els.extensionMacPickerHint.hidden = extensionPlatform !== "mac";
-      const emptyPasteUrl = document.getElementById("emptyPasteUrl");
-      if (emptyPasteUrl) emptyPasteUrl.addEventListener("click", focusLibraryBox);
       for (const node of document.querySelectorAll("[data-this-device]")) node.textContent = thisDevice();
       // Mac words where Windows words differ ("balloon", "Autostart on login").
       if (helperPlatform() === "mac") {
@@ -24128,7 +24122,6 @@
       wireLibraryActivityEvents();
       wireForYouPod();
       wireRoutes();
-      showUsagePrompt();
       applyHashRoute();
       await refreshHealth();
       await loadLibraryFacets();

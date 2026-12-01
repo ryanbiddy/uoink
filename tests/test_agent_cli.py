@@ -258,6 +258,14 @@ def test_connect_stdout_only_config_and_notes_on_stderr(tmp_path, monkeypatch, c
         assert cli.main(["connect", client]) == 0
         output = capsys.readouterr()
         assert "File:" in output.err and "Format:" in output.err
+        evidence = {
+            ("win32", "claude-desktop"): "tested the stdio connection on Windows",
+            ("win32", "cursor"): "tested the stdio connection on Windows",
+            ("win32", "claude-code"): "saved and listed a note over MCP on a clean Windows install",
+            ("win32", "codex"): "saved and listed a note over MCP on a clean Windows install",
+            ("darwin", "claude-code"): "Claude Code passed Mac acceptance.",
+        }
+        assert evidence.get((sys.platform, client), "haven't run this recipe end to end on this platform") in output.err
         assert connect.client_spec(client).location in output.err
         if client == "claude-desktop" and sys.platform == "win32":
             assert str(store / "claude_desktop_config.json") in output.err

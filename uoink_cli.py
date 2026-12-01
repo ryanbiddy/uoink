@@ -1260,12 +1260,14 @@ def main(argv=None):
                     location += f"\nDefault location: {spec.location}"
             if ns.deeplink:
                 evidence = "This link follows the editor's documented format. We haven't verified the install prompt."
-            elif ns.client in {"claude-desktop", "cursor"}:
-                evidence = "We tested the stdio connection with this client."
-            elif ns.client in {"claude-code", "codex"}:
-                evidence = "This client saved and listed a note over MCP on a clean install."
+            elif sys.platform == "win32" and ns.client in {"claude-desktop", "cursor"}:
+                evidence = "We tested the stdio connection on Windows with this client."
+            elif sys.platform == "win32" and ns.client in {"claude-code", "codex"}:
+                evidence = "This client saved and listed a note over MCP on a clean Windows install."
+            elif sys.platform == "darwin" and ns.client == "claude-code":
+                evidence = "Claude Code passed Mac acceptance."
             else:
-                evidence = "We haven't run this recipe end to end. See the documentation check below."
+                evidence = "We haven't run this recipe end to end on this platform."
             print(f"File: {location}\nFormat: {output_format}. {evidence}", file=sys.stderr)
             verification = "yes" if spec.verified else "no: " + spec.reason
             print(f"Official docs verified: {verification}. Checked: {spec.checked}.", file=sys.stderr)

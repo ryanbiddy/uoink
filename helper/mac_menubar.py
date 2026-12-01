@@ -23,18 +23,22 @@ TEMPLATES = ("menubar-template.png", "menubar-template@2x.png")
 
 def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
     """Return the menu message and the shell command the user can copy."""
-    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+    if (not launcher.is_absolute() or launcher.parent.name != "Helpers"
+            or launcher.parent.parent.name != "Contents" or launcher.parent.parent.parent.suffix != ".app"
+            or launcher.is_symlink() or launcher.parent.is_symlink()
+            or not launcher.is_file() or not os.access(launcher, os.X_OK)):
         return "Reinstall Uoink from the DMG to restore the bundled command.", ""
-    command = f"{shlex.quote(str(launcher))} connect claude-code --write"
+    command = f"{shlex.quote(str(launcher))} connect --list"
     try:
-        temporary = "AppTranslocation" in launcher.parts or (
-            launcher.is_relative_to("/Volumes") and os.statvfs(launcher).f_flag & os.ST_RDONLY
+        resolved = launcher.resolve(strict=True)
+        bundle_root = resolved.parents[2]
+        temporary = "AppTranslocation" in resolved.parts or (
+            resolved.is_relative_to("/Volumes") and os.statvfs(resolved).f_flag & os.ST_RDONLY
         )
-    except OSError:
-        return "Uoink couldn’t check the app’s location. Use the full command below.", command
+    except (OSError, RuntimeError, IndexError):
+        return "Uoink couldn’t check the app’s location.", command
     if temporary:
-        return ("Move Uoink to Applications and open it there to install a lasting link. "
-                "For this session, use the command below."), command
+        return "Move Uoink to Applications and open it there to install a lasting link.", command
     directories = [Path(entry) for entry in search_path.split(os.pathsep)
                    if entry and Path(entry).is_absolute()]
     # Check the whole PATH before adding anything. Never shadow another install.
@@ -43,24 +47,44 @@ def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
         if os.path.lexists(link):
             try:
                 if link.samefile(launcher):
-                    return f"The command is already available at {link}.", command
+                    return f"The command is already available at {link}. In Terminal, run uoink status.", ""
             except OSError:
                 pass  # A broken link belongs to its owner too.
-            return f"There is already an entry at {link}. Use the full command below.", command
+            return f"There is already an entry at {link}.", command
     for directory in directories:
         try:
-            if not directory.is_dir() or directory.resolve().is_relative_to(launcher.parents[2]):
+            if not directory.is_dir() or directory.resolve().is_relative_to(bundle_root):
                 continue
             if directory.stat().st_mode & 0o002 or not os.access(directory, os.W_OK | os.X_OK):
                 continue
             link = directory / "uoink"
             link.symlink_to(launcher)  # Atomic and refuses an occupied name.
-            return f"Installed {link}. In Terminal, run uoink status to check it.", command
+            return f"Installed {link}. In Terminal, run uoink status.", ""
         except FileExistsError:
-            return f"There is already an entry at {link}. Use the full command below.", command
+            return f"There is already an entry at {link}.", command
         except (OSError, RuntimeError):
             continue
-    return "Uoink couldn’t find a writable command folder on its PATH. Run this in Terminal.", command
+    return "Uoink couldn’t find a writable command folder on its PATH.", command
+
+
+def show_install_command(A):
+    from _platform import mac_bundle_contents
+    contents = mac_bundle_contents()
+    message, command = ("Open the installed Uoink app to find its command.", "")
+    if contents:
+        message, command = install_cli_link(contents / "Helpers/uoink", os.environ.get("PATH", ""))
+    alert = A.NSAlert.alloc().init()
+    alert.setMessageText_("Install the uoink command")
+    if command:
+        message += f"\n\nTo list AI clients, run this in Terminal.\n{command}"
+        alert.addButtonWithTitle_("Copy command")
+    alert.setInformativeText_(message)
+    alert.addButtonWithTitle_("Done")
+    A.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    if alert.runModal() == A.NSAlertFirstButtonReturn and command:
+        pasteboard = A.NSPasteboard.generalPasteboard()
+        pasteboard.clearContents()
+        pasteboard.setString_forType_(command, A.NSPasteboardTypeString)
 
 
 def resource_bundles(NSBundle):
@@ -232,21 +256,7 @@ def run_menu(client: MenuClient) -> None:
             threading.Thread(target=client.folder, daemon=True).start()
 
         def installCommand_(self, sender):
-            from _platform import mac_bundle_contents
-            contents = mac_bundle_contents()
-            message, command = ("Open the installed Uoink app to find its command.", "")
-            if contents:
-                message, command = install_cli_link(contents / "Helpers/uoink", os.environ.get("PATH", ""))
-            alert = A.NSAlert.alloc().init()
-            alert.setMessageText_("Install the uoink command")
-            alert.setInformativeText_(message + ("\n\n" + command if command else ""))
-            if command:
-                alert.addButtonWithTitle_("Copy command")
-            alert.addButtonWithTitle_("Done")
-            if alert.runModal() == A.NSAlertFirstButtonReturn and command:
-                pasteboard = A.NSPasteboard.generalPasteboard()
-                pasteboard.clearContents()
-                pasteboard.setString_forType_(command, A.NSPasteboardTypeString)
+            show_install_command(A)
 
         def update_(self, sender):
             threading.Thread(target=lambda: client.dashboard(settings=True), daemon=True).start()

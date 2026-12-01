@@ -94,8 +94,8 @@ By default, `connect` prints the config and its destination. Run
 Cursor. Cursor's recipe uses the smaller `core` toolset. For Codex, merge
 the printed entry into your TOML file by hand.
 
-We tested stdio with Claude Desktop and Cursor. Claude Code and Codex CLI
-each saved and listed a note over MCP on a clean install.
+On Windows, we tested stdio with Claude Desktop and Cursor. Claude Code and Codex CLI
+each saved and listed a note over MCP on a clean Windows install.
 
 For other clients, the table records the documentation we checked on
 2026-10-21 and any gaps. We haven’t run those recipes end to end.

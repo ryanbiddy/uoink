@@ -26,7 +26,7 @@ these paths on a real Mac.
 
 ## Put the CLI on your PATH
 
-Choose **Install the uoink command** in the Uoink menu bar. Uoink links the bundled launcher into a writable folder on the app’s PATH when the command name is free. The menu also lets you copy the full command for Terminal. Apps opened from Finder can have a different PATH from Terminal.
+Choose **Install the uoink command** in the Uoink menu bar. Uoink links the bundled launcher into a writable folder on the app’s PATH when the command name is free. Run `uoink status` in Terminal to check the link. If Uoink can’t add it, choose **Copy command** and paste the command in Terminal to list AI clients. Apps opened from Finder can have a different PATH from Terminal.
 
 To set up a user-local command yourself, run:
 
@@ -89,7 +89,9 @@ unrelated entries. Back up the file first. Restart the client after editing.
 
 The dashboard's MCP config and Add to Cursor / VS Code links use the same
 resolver. Its Claude Desktop connect action preserves other entries and writes
-a backup. Claude Code passed Mac acceptance. We haven’t verified the Cursor and VS Code install prompts on a Mac.
+a backup when updating an existing file. Claude Code passed Mac acceptance.
+We haven’t checked Claude Desktop, Cursor, Codex CLI and VS Code end to end on
+a Mac. The Cursor and VS Code editor install prompts also await a Mac check.
 
 For Claude Desktop's extension flow, open `uoink-<VERSION>-macos.mcpb` from the
 same release. Select the installed **Uoink.app** in its Uoink app setting. The

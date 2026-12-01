@@ -103,7 +103,7 @@ You can also import YouTube Watch Later, X bookmarks and Reddit saves, and [shar
 | **Any agent with a shell** | The `uoink` command: `uoink search "working memory" --limit 5` |
 | **ChatGPT or any chat box** | Click Uoink and paste. The transcript and key screenshots land on your clipboard |
 
-The stdio transport is tested with **Claude Desktop and Cursor**, and Claude Code is checked on each release's install receipt. Cline and Continue are standard-stdio compatibility paths, not individually smoke-tested. Full list, config files and limits: [Connect your agent](docs/connect-your-agent.md).
+On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Claude Code also passed Mac acceptance. Cline and Continue are standard-stdio compatibility paths, not individually smoke-tested. Full list, config files and limits: [Connect your agent](docs/connect-your-agent.md).
 
 ## For agents and developers
 

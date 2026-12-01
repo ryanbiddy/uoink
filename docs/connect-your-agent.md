@@ -102,8 +102,8 @@ nothing. `uoink call` still reaches every registry tool whatever the toolset.
 printed format or UI route. For Ollama, Obsidian, Make and Zapier it describes
 the documented route or limit. **No** rows state the missing evidence.
 
-We tested stdio with Claude Desktop and Cursor. On a clean install, Claude Code
-and Codex CLI each saved a note over MCP and read it back. Claude Code also
+On Windows, we tested stdio with Claude Desktop and Cursor. On a clean Windows
+install, Claude Code and Codex CLI each saved and listed a note over MCP. Claude Code also
 passed Mac acceptance. For other clients, the table lists the setup sources and
 any gaps. We haven’t run those recipes end to end.
 
