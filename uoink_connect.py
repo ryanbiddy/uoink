@@ -62,7 +62,7 @@ N8N_GUIDE = (
     "MCP Client Tool (connected to an AI Agent): select HTTP Streamable and endpoint\n"
     "http://127.0.0.1:5179/mcp/v1. Select Header Auth credentials for X-Uoink-Token.\n"
     "Choose only the tools the workflow needs. No stdio route is documented for this node.\n"
-    "Use the configured port if different. Client acceptance is not yet tested.\n"
+    "Use the configured port if different. We haven't run these nodes in n8n end to end.\n"
     "Never put the token in a URL, workflow export, chat, or log. Cloud runners cannot\n"
     "reach this PC's 127.0.0.1. See docs/connect-your-agent.md for both node recipes."
 )

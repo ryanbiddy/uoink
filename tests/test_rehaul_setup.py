@@ -29,13 +29,13 @@ def test_dashboard_extension_steps_use_first_run_browser_and_finish_with_pin():
     assert "Open extensions page" in splash and "pin <strong>Uoink</strong>" in splash
 
 
-def test_dashboard_empty_state_adds_the_uoink_button_to_chrome():
-    empty_state = DASHBOARD.split('function setLibraryEmptyState(mode)', 1)[1].split('const stateCopy', 1)[0]
+def test_dashboard_empty_state_explains_how_to_save_after_pasting_a_link():
+    empty_state = DASHBOARD.split('id="libraryEmpty"', 1)[1].split('id="homeConnectAi"', 1)[0]
     assert (
-        'copy: "Paste a link in the box above to uoink it, or add the Uoink button to Chrome '
-        'and click Uoink on any video. Each capture lands here with its transcript, '
-        'screenshots when available, and creator credit."'
+        '<p>Paste an article or YouTube link in the box below. When Uoink recognizes it, press Enter to save it.</p>'
     ) in empty_state
+    assert "emptyPasteUrl" not in DASHBOARD
+    assert 'data-focus-library-box>Paste a link</button>' in empty_state
 
 
 def test_setup_explains_pinning_before_first_capture():

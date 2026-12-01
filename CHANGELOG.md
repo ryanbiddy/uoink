@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Connect Claude Desktop or ChatGPT from setup and copy a question about your latest save once the app reaches Uoink. After an update, the dashboard and menu show which apps need to reopen.
 - Setup checks when your browser button connects, when your first save lands and when your AI reaches Uoink. Copy a question about that save to try in your AI. You can skip any step and come back on the next launch.
+- The library shows how to save your first link and where to connect your AI. Open **Connect your AI** at the top of Settings to jump to the setup card.
+- The Mac menu bar can install the bundled `uoink` command. If it can’t install the command, you can copy the full path to list AI clients in Terminal.
 
 - `uoink queue` lists saves waiting to retry after a rate limit, bot check or live stream, with the next try and the reason. Add `--all` to include finished, failed and cancelled rows.
 

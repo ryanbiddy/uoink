@@ -150,9 +150,10 @@ def test_music_only_video_reads_done_with_no_speech():
     assert "found no speech, so there is no transcript." in shown["note"]
 
 
-def test_usage_card_leaves_a_gap_above_the_scrolling_content():
-    rule = _between(DASHBOARD, ".main > #usageOptInCard {", "}")
-    assert "margin: 24px 28px 12px;" in rule
+def test_usage_card_follows_saved_items_inside_the_library():
+    library = _between(DASHBOARD, 'id="tab-library"', 'id="tab-yoink"')
+    assert library.index('id="libraryGrid"') < library.index('id="usageOptInCard"')
+    assert "margin: 20px 0;" in _between(DASHBOARD, "#usageOptInCard {", "}")
 
 
 @pytest.mark.parametrize("source_type", ["x_thread", "reddit_thread"])

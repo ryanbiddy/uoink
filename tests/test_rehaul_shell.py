@@ -203,7 +203,7 @@ def test_settings_has_the_spec_sections_and_optional_search_in_order():
                     "Clipboard screenshots", "Transcript checker"),
         "ai": ("AI writing key", "Claim verification", "Entity extraction", "Writing Studio"),
         "library": ("Output folder", "Library Mirror", "Topics", "Your role", "Your channels"),
-        "agents": ("Agent connection",),
+        "agents": ("Connect your AI",),
         "app": ("Local app", "Updates", "About Uoink", "Help and releases"),
     }
     for key, titles in blocks.items():
