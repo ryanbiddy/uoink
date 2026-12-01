@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import uoink_splash  # noqa: E402
@@ -32,43 +33,40 @@ class FakeWindow:
         self.calls.append("minimize")
 
 
-def test_js_api_close_destroys_window_and_writes_sentinel():
+def test_js_api_close_destroys_window_and_preserves_unfinished_setup():
     fake = FakeWindow()
-    api = uoink_splash.JsApi()
-    api.attach(fake)
     with tempfile.TemporaryDirectory() as d:
-        sentinel = Path(d) / ".first-run-done"
-        api._sentinel = sentinel
-        api.close()
+        with patch.object(uoink_splash, "_data_root", return_value=Path(d)):
+            api = uoink_splash.JsApi()
+            api.attach(fake)
+            api.close()
+        sentinel = Path(d) / uoink_splash.COMPLETE
         time.sleep(0.2)
         _assert(api._dismissed is True, "close should mark the splash dismissed")
-        _assert(sentinel.read_text(encoding="utf-8").strip() == uoink_splash.VERSION,
-                "close should write the splash sentinel")
+        _assert(not sentinel.exists(), "closing unfinished setup must leave it available")
         _assert(fake.calls == ["destroy"], f"close should destroy, got {fake.calls}")
         api.close()
         time.sleep(0.1)
         _assert(fake.calls == ["destroy"], "close should be idempotent")
-    print("ok  JsApi.close: writes sentinel + destroys window + idempotent")
+    print("ok  JsApi.close: leaves setup unfinished + destroys window + idempotent")
 
 
 def test_splash_copy_and_dismiss_order():
     html = (Path(__file__).resolve().parent.parent
             / "assets" / "splash" / "index.html").read_text(encoding="utf-8")
     _assert("Click the rust U" not in html, "old pre-positioning-lock copy remains")
-    _assert("Save the source. Write in your <em>voice.</em>" in html,
-            "locked splash headline missing")
-    _assert("Uoink any video, audio, or article to save the source on your disk" in html,
-            "locked splash body missing")
+    _assert("Save your first video" in html and "Connect your AI" in html,
+            "setup must guide the first capture and AI connection")
     dismiss_src = html.split("function dismiss()", 1)[1].split(
         "async function openLastYoutube", 1)[0]
     _assert(dismiss_src.index("native.close") < dismiss_src.index("native.minimize"),
             "dismiss should prefer native.close over native.minimize")
     _assert('event.key === "Escape"' in html, "Escape-to-dismiss missing")
-    print("ok  splash HTML: locked copy + close-before-minimize dismiss")
+    print("ok  splash HTML: setup steps + close-before-minimize dismiss")
 
 
 def main():
-    test_js_api_close_destroys_window_and_writes_sentinel()
+    test_js_api_close_destroys_window_and_preserves_unfinished_setup()
     test_splash_copy_and_dismiss_order()
     print("\nALL SPLASH HOTFIX TESTS PASSED")
     return 0

@@ -69,6 +69,7 @@ sys.path.insert(0, str(HERE))
 # Isolation must be validated before any later import can open default data.
 import uoink_install_isolation as _install_isolation  # noqa: E402
 import uoink_usage
+import uoink_setup_status as setup_status
 _install_isolation.apply_from_process()
 
 
@@ -345,9 +346,7 @@ def _validate_facets(body: dict) -> tuple[dict, str | None]:
             return {}, "tags must be a list of strings"
         out["__tags"] = [t.strip().lower() for t in raw_tags if t and t.strip()][:32]
     return out, None
-# Tier 2 GUI: served by the /splash route and wrapped by uoink_splash.py at
-# first boot for each installed version (gated by
-# %LOCALAPPDATA%\Uoink\.first-run-done containing VERSION).
+# The /splash window opens while the checked setup is unfinished.
 SPLASH_PATH = HERE / "assets" / "splash" / "index.html"
 # Capture and routine health checks use the service worker, but content.js
 # still reads /settings directly for the screenshot picker, and its shared
@@ -408,16 +407,8 @@ SUBPROCESS_KW = ({"creationflags": CREATE_NO_WINDOW} if sys.platform == "win32"
 
 
 def _splash_should_spawn(sentinel: Path) -> bool:
-    """Show the splash once per installed version.
-
-    v2.2 visual smoke caught that a plain "file exists" sentinel suppresses the
-    splash on upgrades. Keep the same file path for compatibility, but treat its
-    contents as the last version that showed the splash.
-    """
-    try:
-        return sentinel.read_text(encoding="utf-8").strip() != VERSION
-    except OSError:
-        return True
+    """Legacy version receipts only meant the old splash had opened."""
+    return not sentinel.is_file()
 
 # ---- Hardening limits (P1-3 / P1-4) ---------------------------------------
 MAX_BODY_BYTES = 64 * 1024            # 64KB POST body cap
@@ -17077,11 +17068,11 @@ def _mcp_config_payload() -> dict:
 # Fix 4A -- one-click agent setup. Detect installed desktop AI clients and
 # write Uoink's MCP server entry into their config in place (with a backup).
 # Creator-facing: the dashboard turns these into "Connect Claude Desktop"
-# buttons instead of dumping raw JSON. Detection is read-only; connect only
-# ever edits a JSON config file -- it never installs or launches anything.
+# buttons. Detection is read-only. Claude Code registers its entry through
+# its CLI. The other writable clients use the local JSON configuration writer.
 # ---------------------------------------------------------------------------
 # Canonical client ids the connect endpoint accepts.
-AGENT_CLIENTS = ("claude-desktop", "cursor", "cline", "continue")
+AGENT_CLIENTS = ("claude-desktop", "claude-code", "cursor", "cline", "continue")
 
 
 def _agent_client_specs() -> list[dict]:
@@ -17089,13 +17080,19 @@ def _agent_client_specs() -> list[dict]:
     paths whose existence means "this client is installed". Continue's current
     YAML config needs manual merging; the JSON writer must not modify it."""
     from agent_config_writer import claude_desktop_paths, cline_config, cline_storage, roaming_dir
+    from uoink_connect import _path_executable
     home = Path.home()
     appdata = roaming_dir()
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
     if sys.platform == "darwin":
         local = home / "Applications"
     claude_paths = claude_desktop_paths()
+    claude_cli = _path_executable("claude")
     return [
+        {
+            "name": "claude-code", "label": "Claude Code", "config_path": home / ".claude.json",
+            "markers": [home / ".claude.json", *([Path(claude_cli)] if claude_cli else [])],
+        },
         {
             "name": "claude-desktop",
             "label": "Claude Desktop",
@@ -17294,12 +17291,33 @@ def _detect_ai_clients() -> list[dict]:
     return out
 
 
+_setup_clients = setup_status.DetectionCache()
+
+
+def _record_setup_seen(kind, name):
+    setup_status.record(_settings_path().parent, kind, name, _settings_file_lock, _atomic_write_text)
+
+
+def _setup_status_payload():
+    root = _settings_path().parent
+    extension, seen = setup_status.evidence(root)
+    return {"extension": extension, "saves": _get_index().setup_saves(),
+            "ai": {"seen": seen, "detected": _setup_clients.get(_detect_ai_clients)}}
+
+
 def _connect_ai_client(name: str) -> dict:
     """Merge Uoink into every active config selected by the dashboard."""
     from agent_config_writer import ConfigError, apply_edits, plan_edit
     spec = _agent_client_spec(name)
     if spec is None:
         raise ConfigError("That AI client is not supported.", 404)
+    if spec["name"] == "claude-code":
+        name = spec["name"]
+        from uoink_connect import _run_add, claude_add_argv, python_command, server_entry
+        entry = server_entry(name, HERE, python_command(HERE), _install_isolation.child_argv())
+        if _run_add(claude_add_argv(entry), spec["label"], yes=True, background=True):
+            raise ConfigError("Claude Code could not add Uoink. Copy the command and run it in your terminal.", 409)
+        return {"client": name, "label": spec["label"], "config_path": str(spec["config_path"])}
     if spec.get("manual_only"):
         raise ConfigError("Continue uses YAML configuration. Run 'uoink connect continue' "
                           "and follow its merge instructions. Nothing was changed.", 409)
@@ -21093,8 +21111,7 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/splash" or bare == "/splash/":
             # Public local UI shell, same posture as /dashboard. The splash JS
             # performs the /token handshake before reading any token-gated
-            # endpoint, and the failure/success variant is decided by the page
-            # itself via fetch("/diagnose").
+            # endpoint, including the local setup receipts.
             return self._handle_splash()
         if bare == "/token":
             return self._handle_token()
@@ -21284,6 +21301,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_yoink_markdown(bare)
         if bare.startswith("/yoinks/") and bare.endswith("/details"):
             return self._handle_yoink_details(bare)
+        if bare == "/setup/status":
+            try:
+                return self._send_json(200, _setup_status_payload())
+            except (OSError, sqlite3.Error):
+                return self._send_json(503, {"ok": False, "error": "Setup status is temporarily unavailable."})
+        if bare == "/setup/options":
+            from uoink_splash import setup_options
+            return self._send_json(200, setup_options())
         if bare == "/agents/detect":
             return self._handle_agents_detect()
         if bare == "/open-folder":
@@ -21367,6 +21392,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "error": "too many requests",
                                          "retry_after_seconds": retry_after})
         self._send_json(200, {"ok": True, "token": TOKEN})
+        origin = self.headers.get("Origin")
+        if origin:  # The origin gate above already matched the complete allowed ID.
+            _record_setup_seen("extension", "Firefox" if origin.startswith("moz-") else "Chromium")
 
     # ---- /dashboard ----
     def _handle_dashboard(self):
@@ -24268,6 +24296,17 @@ class Handler(BaseHTTPRequestHandler):
         Token-gated. CTA on the Finished/Splash screens + dashboard."""
         if not self._require_token():
             return
+        selected = parse_qs(urlparse(self.path).query).get("browser", [""])[0]
+        if selected:
+            from uoink_browser import _browser_by_id, _browser_executable
+            spec = _browser_by_id(selected)
+            executable = _browser_executable(spec) if spec else None
+            if executable:
+                try:
+                    subprocess.Popen([executable, "https://www.youtube.com"], **SUBPROCESS_KW)
+                    return self._send_json(200, {"ok": True, "action": "opened_new"})
+                except OSError:
+                    return self._send_json(503, {"ok": False, "error": "Open YouTube in your browser to continue."})
         if _focus_youtube_window():
             return self._send_json(200, {
                 "ok": True, "action": "focused_existing", "url": None})
@@ -24802,7 +24841,9 @@ class Handler(BaseHTTPRequestHandler):
                 uoink_usage.count("mcp_clients", client.get("name") if isinstance(client, dict) else None)
             except Exception:
                 pass
-            return self._send_mcp_result(request_id, _mcp_initialize_result(body))
+            reply = self._send_mcp_result(request_id, _mcp_initialize_result(body))
+            _record_setup_seen("client", client.get("name") if isinstance(client, dict) else None)
+            return reply
         if method == "notifications/initialized":
             # JSON-RPC notifications have no response id/body. Return an
             # empty 202 so strict clients don't see a non-MCP `{ok:true}`.
@@ -26140,11 +26181,7 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/agents/detect failed")
             return self._send_json(500, {
                 "ok": False, "error": "Couldn't scan for AI clients."})
-        return self._send_json(200, {
-            "ok": True,
-            "agents": agents,
-            "any_installed": any(a["installed"] for a in agents),
-        })
+        return self._send_json(200, setup_status.agents_payload(agents))
 
     def _handle_agents_connect(self, bare: str):
         """POST /agents/connect/<client> -- merge Uoink's MCP server entry
@@ -26166,6 +26203,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False,
                 "error": "Couldn't update that AI client's settings. "
                          "Nothing was changed."})
+        _setup_clients.invalidate()
         return self._send_json(200, {"ok": True, **result})
 
     def _handle_reyoink(self, bare: str):
@@ -26672,6 +26710,39 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_settings_output_folder_pick(body)
         if bare == "/settings/test-key":
             return self._handle_settings_test_key(body)
+        if bare == "/setup/browser":
+            from uoink_splash import JsApi
+            api = JsApi()
+            if not isinstance(body.get("browser"), str):
+                return self._send_json(400, {"ok": False, "error": "Choose an installed browser."})
+            if body.get("action") == "store":
+                opened = api.open_store(body.get("browser"))
+            elif body.get("action") == "extensions":
+                opened = api.open_extensions_page(body.get("browser"))
+            else:
+                opened = False
+            return self._send_json(200, {"ok": bool(opened)})
+        if bare == "/setup/progress":
+            action = body.get("action")
+            root = _settings_path().parent
+            if action == "extension":
+                if not setup_status.evidence(root)[0]["seen"]:
+                    return self._send_json(409, {"ok": False, "error": "Waiting for the extension."})
+                marker = ".extension-loaded"
+            elif action == "finish":
+                status = _setup_status_payload()
+                if not (status["extension"]["seen"] and status["saves"]["count"] and status["ai"]["seen"]):
+                    return self._send_json(409, {"ok": False, "error": "Setup still has an unfinished step."})
+                marker = setup_status.COMPLETE
+            elif action == "hide":
+                marker = setup_status.COMPLETE
+            else:
+                return self._send_json(400, {"ok": False, "error": "Unknown setup action."})
+            try:
+                _atomic_write_text(root / marker, VERSION + "\n", root=root)
+            except OSError:
+                return self._send_json(503, {"ok": False, "error": "Could not save setup progress."})
+            return self._send_json(200, {"ok": True})
         if bare.startswith("/agents/connect/"):
             return self._handle_agents_connect(bare)
         if bare == "/helper/quit":
@@ -28818,16 +28889,14 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
         except Exception as e:
             log.warning("tray: failed to start (non-fatal): %s", e)
 
-        # Tier 2 GUI: spawn the pywebview splash window once per installed
-        # version. %LOCALAPPDATA%\Uoink\.first-run-done stores the last version
-        # shown (uoink_splash.py writes it on dismiss / after its 8 s linger).
+        # Keep offering setup until it was completed or explicitly hidden.
         # Subprocess so pywebview's GUI loop doesn't fight serve_forever() for
         # the main thread; pythonw.exe so the launch doesn't flash a console.
         # Non-fatal -- if pywebview / WebView2 isn't available the boot toast is
         # the fallback.
         splash_spawned = False
         try:
-            _splash_sentinel = DATA_ROOT / ".first-run-done"
+            _splash_sentinel = DATA_ROOT / setup_status.COMPLETE
             # A quiet start leaves the sentinel alone, so the next normal
             # start still shows this version's splash.
             if not quiet and _splash_should_spawn(_splash_sentinel):
@@ -28858,7 +28927,7 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
         except Exception as exc:
             log.warning("menu bar could not start: %s", exc)
         try:
-            if not quiet and _splash_should_spawn(DATA_ROOT / ".first-run-done"):
+            if not quiet and _splash_should_spawn(DATA_ROOT / setup_status.COMPLETE):
                 mac_ui.spawn("uoink_splash")
                 splash_spawned = True
                 log.info("splash: spawned (version %s)", VERSION)

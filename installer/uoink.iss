@@ -208,6 +208,7 @@ Source: "staging\uoink_processes.py"; DestDir: "{app}"; Flags: ignoreversion
 ; opening default data. Must ship or isolated mode cannot start.
 Source: "staging\uoink_install_isolation.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_usage.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_setup_status.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_browser.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_store.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\migrate_install.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -447,6 +448,10 @@ Type: filesandordirs; Name: "{app}\models\whisper-bundled"
 Type: filesandordirs; Name: "{app}\models\embed-bundled"
 
 [UninstallDelete]
+Type: files; Name: "{localappdata}\Uoink\setup-status.json"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\setup-status.lock"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\.setup-complete"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\.extension-loaded"; Check: not IsolatedInstall
 ; Pip and the running Python create files we didn't ship (.pyc caches, the
 ; PID file, the live log). Sweep the whole install dir on uninstall.
 Type: files; Name: "{app}\server.log"

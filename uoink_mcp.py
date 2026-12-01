@@ -842,19 +842,26 @@ _active_stdio_request = contextvars.ContextVar("uoink_active_stdio_request", def
 _stdio_usage_connection = contextvars.ContextVar("uoink_stdio_usage_connection", default=None)
 
 
+def _opening_client(message):
+    if message.method == "initialize":
+        client = _stdio_param(message.params, "clientInfo")
+    else:
+        meta = _stdio_param(message.params, "_meta")
+        if _stdio_param(meta, mcp_types.PROTOCOL_VERSION_META_KEY) != LATEST_MODERN_VERSION:
+            return False, None
+        client = _stdio_param(meta, mcp_types.CLIENT_INFO_META_KEY)
+    return True, _stdio_param(client, "name")
+
+
 def _count_inbound_usage(message):
     """Count inbound attempts before admission, as in SDK 1, without affecting RPCs."""
     try:
         connection = _stdio_usage_connection.get()
         if connection is not None and not connection.get("client_counted"):
-            meta = _stdio_param(message.params, "_meta")
-            legacy = message.method == "initialize"
-            modern = _stdio_param(meta, mcp_types.PROTOCOL_VERSION_META_KEY) == LATEST_MODERN_VERSION
-            if legacy or modern:
-                client = (_stdio_param(message.params, "clientInfo") if legacy else
-                          _stdio_param(meta, mcp_types.CLIENT_INFO_META_KEY))
+            opening, name = _opening_client(message)
+            if opening:
                 connection["client_counted"] = True
-                uoink_usage.count("mcp_clients", _stdio_param(client, "name"))
+                uoink_usage.count("mcp_clients", name)
     except Exception:
         pass  # Usage failures must never change a protocol response.
     try:
@@ -998,6 +1005,17 @@ def _check_serialized_frame(message, text, scope, state):
         tool_inventory=state is not None and state.method == "tools/list")
 
 
+def _record_accepted_stdio_client(message, state):
+    """Record an accepted opening after the transport has admitted its response."""
+    connection = _stdio_usage_connection.get()
+    if (state is not None and connection is not None and not connection.get("setup_seen")
+            and isinstance(message, mcp_types.JSONRPCResponse) and not _stdio_jsonrpc_is_error(message)):
+        opening, name = _opening_client(state.message)
+        if opening and isinstance(name, str) and name:
+            server._record_setup_seen("client", name)
+            connection["setup_seen"] = True
+
+
 class _SdkOutboundSettlement:
     def model_dump_json(self, *args, **kwargs):
         state = self._uoink_frame_state
@@ -1005,7 +1023,10 @@ class _SdkOutboundSettlement:
         kwargs["by_alias"] = True
         try:
             text = super().model_dump_json(*args, **kwargs)
-            return _check_serialized_frame(self, text, scope, state)
+            frame = _check_serialized_frame(self, text, scope, state)
+            if frame is text:
+                _record_accepted_stdio_client(self, state)
+            return frame
         finally:
             if state is not None:
                 state.settle()
@@ -1221,7 +1242,7 @@ async def _deliver_bounded_outbound(session_message, stdout) -> None:
         if (state is not None and state.cancelled) or (scope is not None and scope.cancel_requested):
             return
         text = message.model_dump_json(by_alias=True, exclude_none=True)
-        text = _check_serialized_frame(message, text, scope, state)
+        frame = _check_serialized_frame(message, text, scope, state)
         # Let input already waiting on the event loop cancel prepared output.
         # Once write starts bytes may have escaped, so cancellation is too late.
         await anyio.lowlevel.checkpoint()
@@ -1229,8 +1250,10 @@ async def _deliver_bounded_outbound(session_message, stdout) -> None:
             return
         if state is not None:
             state.output_started = True
-        await stdout.write(text + "\n")
+        await stdout.write(frame + "\n")
         await stdout.flush()
+        if frame is text:
+            _record_accepted_stdio_client(message, state)
     finally:
         if state is not None:
             state.settle()

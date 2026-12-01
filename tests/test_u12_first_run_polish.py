@@ -5,8 +5,6 @@ Run: python tests/test_u12_first_run_polish.py
 from __future__ import annotations
 
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 
@@ -23,20 +21,6 @@ TRAY = (ROOT / "uoink_tray.py").read_text(encoding="utf-8")
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise AssertionError(message)
-
-
-class FakeWindow:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    def destroy(self) -> None:
-        self.calls.append("destroy")
-
-    def close(self) -> None:
-        self.calls.append("close")
-
-    def minimize(self) -> None:
-        self.calls.append("minimize")
 
 
 def test_browser_catalog_maps_common_chromium_extension_pages() -> None:
@@ -72,21 +56,16 @@ def test_extension_status_returns_browser_metadata() -> None:
     require(isinstance(status.get("browsers"), list), "extension_status missing browser list")
 
 
-def test_auto_close_does_not_write_splash_sentinel() -> None:
-    fake = FakeWindow()
+def test_extension_focus_is_once_per_window():
+    from unittest.mock import Mock
+    window = Mock(native=None)
     api = uoink_splash.JsApi()
-    api.attach(fake)
-    with tempfile.TemporaryDirectory() as d:
-        sentinel = Path(d) / ".first-run-done"
-        api._sentinel = sentinel
-        api._auto_close()
-        time.sleep(0.2)
-        require(not sentinel.exists(), "auto-close should not write the splash sentinel")
-        require(fake.calls == ["destroy"], f"auto-close should destroy, got {fake.calls}")
-        api.close()
-        time.sleep(0.2)
-        require(sentinel.read_text(encoding="utf-8").strip() == uoink_splash.VERSION,
-                "explicit close should write the splash sentinel")
+    api.attach(window)
+    assert api.focus_after_extension()
+    assert not api.focus_after_extension()
+    window.restore.assert_called_once()
+    window.show.assert_called_once()
+    window.focus.assert_called_once()
 
 
 def test_splash_extension_copy_is_browser_aware() -> None:
@@ -96,9 +75,9 @@ def test_splash_extension_copy_is_browser_aware() -> None:
         "Open chrome://extensions/ in Chrome",
     ):
         require(stale not in SPLASH_HTML, f"Chrome-only splash copy remains: {stale}")
-    require("extensionBrowser" in SPLASH_HTML, "splash does not store browser metadata")
-    require("open_extensions_page" in SPLASH_HTML, "splash does not call browser-aware native opener")
-    require("your Chromium browser" in SPLASH_HTML, "splash missing generic browser fallback")
+    require("options.extension" in SPLASH_HTML, "splash does not use browser metadata")
+    require("/setup/browser" in SPLASH_HTML, "splash does not call browser-aware native opener")
+    require("Chrome, Edge, Brave, Arc or Comet" in SPLASH_HTML, "missing supported browsers")
 
 
 def test_tray_menu_has_one_quit_action() -> None:
@@ -109,7 +88,7 @@ def test_tray_menu_has_one_quit_action() -> None:
 def main() -> int:
     test_browser_catalog_maps_common_chromium_extension_pages()
     test_extension_status_returns_browser_metadata()
-    test_auto_close_does_not_write_splash_sentinel()
+    test_extension_focus_is_once_per_window()
     test_splash_extension_copy_is_browser_aware()
     test_tray_menu_has_one_quit_action()
     print("ALL U-12 FIRST-RUN POLISH TESTS PASSED")

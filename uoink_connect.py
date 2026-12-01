@@ -461,13 +461,14 @@ def _batch_argument(arg: str) -> str:
     return '"' + arg + "\\" * trailing + '"'
 
 
-def _run_add(argv: list[str], label: str, yes: bool) -> int:
+def _run_add(argv: list[str], label: str, yes: bool, *, background: bool = False) -> int:
     executable = _path_executable(argv[0])
     if executable is None:
         print(f"{argv[0]} was not found on PATH. Run the printed command after installing it.", file=sys.stderr)
         return 1
     command = [executable, *argv[1:]]
-    options = {}
+    options = ({"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if background else {})
     if sys.platform == "win32" and Path(executable).suffix.lower() in {".bat", ".cmd"}:
         if any(c in arg for arg in command for c in ",;&|<>^%\"'!()\r\n"):
             print("Run the printed command in PowerShell to use this batch launcher with these paths.", file=sys.stderr)

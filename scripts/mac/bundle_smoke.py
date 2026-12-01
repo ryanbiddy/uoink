@@ -391,7 +391,7 @@ def smoke(app: Path, output: Path, *, scratch: Path | None = None,
             report["cocoa"] = {"import_only": True, "stdout": cocoa.stdout}
             # The runner proves the menu run loop, not a visible WebKit window.
             # A current sentinel suppresses first-run UI only in this test profile.
-            (Path(env["UOINK_ISOLATED_PROFILE"]) / ".first-run-done").write_text(
+            (Path(env["UOINK_ISOLATED_PROFILE"]) / ".setup-complete").write_text(
                 (resources / "VERSION").read_text(), encoding="utf-8")
             report["splash"] = "suppressed in disposable smoke profile; interactive acceptance required"
             with (output / "helper.txt").open("w") as log:

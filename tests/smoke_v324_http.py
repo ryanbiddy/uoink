@@ -11,6 +11,7 @@ Run: python tests/smoke_v324_http.py
 from __future__ import annotations
 
 import json
+import os
 import threading
 import tempfile
 import urllib.request
@@ -18,6 +19,7 @@ import urllib.error
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server  # noqa: E402
@@ -86,7 +88,7 @@ def main() -> int:
     if not _has_pillow():
         print("skip smoke_v324_http: Pillow not installed (dedupe/binary need it)")
         return 0
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as d, patch.dict(os.environ):
         base = Path(d)
         folder = base / "AI" / "clip"
         shots = folder / "screenshots"
@@ -113,6 +115,8 @@ def main() -> int:
         orig_roots = server._allowed_roots
         server._allowed_roots = lambda: list(orig_roots()) + [base.resolve()]
         # Point agent-connect at a temp config so we never touch a real one.
+        for name in ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+            os.environ[name] = str(base)
         cfg_dir = base / "ClientCfg"
         cfg_dir.mkdir()
         spec = {"name": "claude-desktop", "label": "Claude Desktop",
@@ -165,7 +169,8 @@ def main() -> int:
             status, _ = _req("GET", "/agents/detect", token=False)
             _assert(status == 403, f"detect without token should 403: {status}")
             status, payload = _req("GET", "/agents/detect")
-            _assert(status == 200 and len(payload["agents"]) == 4, f"detect: {payload}")
+            expected = {"claude-desktop", "claude-code", "cursor", "cline", "continue"}
+            _assert(status == 200 and {a["name"] for a in payload["agents"]} == expected, f"detect: {payload}")
 
             # agents connect happy + unknown
             status, payload = _req("POST", "/agents/connect/claude-desktop")

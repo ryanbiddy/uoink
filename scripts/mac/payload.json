@@ -88,6 +88,7 @@
     "uoink_dashboard.py",
     "uoink_install_isolation.py",
     "uoink_usage.py",
+    "uoink_setup_status.py",
     "uoink_store.py",
     "uoink_browser.py",
     "uoink_mcp.py",

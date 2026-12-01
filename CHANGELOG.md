@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Setup checks when your browser button connects, when your first save lands and when your AI reaches Uoink. Copy a question about that save to try in your AI. You can skip any step and come back on the next launch.
+
 - `uoink queue` lists saves waiting to retry after a rate limit, bot check or live stream, with the next try and the reason. Add `--all` to include finished, failed and cancelled rows.
 
 ### Fixed

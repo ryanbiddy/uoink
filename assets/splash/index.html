@@ -3,358 +3,145 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Uoink Splash</title>
-  <!-- IN-14: the splash is a first-boot window that must render on offline and
-       locked-down machines, so it fetches no web fonts. The font stacks below
-       degrade to the system UI face (Segoe UI on Windows) and Consolas for
-       mono, both always present. No external font request at runtime. -->
+  <title>Set up Uoink</title>
   <style>
-    :root {
-      --rust: #C2410C;
-      --rust-bright: #F97316;
-      --vermillion: #FF3D00;
-      --acid: #FFD23F;
-      --cream: #FFF4EC;
-      --ink: #0A0A0A;
-      --ink-warm: #15110D;
-      --border: #2C2621;
-      --muted: #C8B19F;
-      --dim: #8F7B6E;
-      --ok: #00C853;
-      --font-ui: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      --font-display: Bungee, Inter, system-ui, sans-serif;
-      --font-mono: "JetBrains Mono", Consolas, monospace;
+    @font-face { font-family: Inter; src: url("/brand/fonts/inter.woff"); font-weight: 100 900; font-display: swap }
+    @font-face { font-family: Bungee; src: url("/brand/fonts/bungee.woff"); font-display: swap }
+    :root { color-scheme: light; --bg:#fff4ec; --paper:#fff; --ink:#201710; --muted:#665147; --line:#dfc9bb; --action:#b83d0b; --on:#fff; --ok:#176735; --tint:#f9e6d8 }
+    @media (prefers-color-scheme:dark) {
+      :root { color-scheme:dark; --bg:#15110e; --paper:#211b17; --ink:#fff4ec; --muted:#cbb7aa; --line:#493a30; --action:#ff925b; --on:#23140b; --ok:#8cdb9c; --tint:#39271d }
     }
-
-    * { box-sizing: border-box; }
-
-    html,
-    body {
-      width: 100%;
-      height: 100%;
-      margin: 0;
-      overflow: hidden;
-      background: transparent;
-      color: var(--cream);
-      font-family: var(--font-ui);
-    }
-
-    /* The page fills a frameless window edge to edge. Rounded corners come
-       from the OS (Windows 11 DWM), not CSS: a CSS radius left the window's
-       own square background showing in each corner. */
-    .splash {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background:
-        radial-gradient(circle at 100% 0%, rgba(255, 210, 63, 0.18), transparent 13rem),
-        linear-gradient(180deg, #120f0d, var(--ink));
-      cursor: pointer;
-    }
-
-    /* Between a click on X and the window closing. */
-    .splash.closing {
-      opacity: 0.6;
-      pointer-events: none;
-      transition: opacity 120ms ease;
-    }
-
-    .splash.failure {
-      background:
-        radial-gradient(circle at 100% 0%, rgba(255, 61, 0, 0.16), transparent 14rem),
-        linear-gradient(180deg, #180d0a, var(--ink));
-    }
-
-    .bar {
-      flex: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 46px;
-      border-bottom: 1px solid var(--border);
-      padding: 0 16px;
-      background: var(--ink);
-    }
-
-    .wordmark {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      color: var(--vermillion);
-      font-family: var(--font-display);
-      font-size: 22px;
-      line-height: 1;
-    }
-
-    .wordmark-text {
-      font-weight: 800;
-      letter-spacing: 0.06em;
-    }
-
-    .close {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 28px;
-      height: 28px;
-      padding: 0;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: transparent;
-      color: var(--muted);
-      cursor: pointer;
-      font-size: 18px;
-      line-height: 1;
-    }
-
-    .close:hover,
-    .close:focus-visible {
-      border-color: var(--rust-bright);
-      color: var(--cream);
-      outline: none;
-    }
-
-    .close svg {
-      display: block;
-      width: 14px;
-      height: 14px;
-    }
-
-    .body {
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow-y: auto;
-      display: grid;
-      align-content: start;
-      gap: 12px;
-      padding: 24px 26px;
-    }
-
-    .eyebrow {
-      color: var(--rust-bright, #F97316);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-    }
-
-    h1 {
-      margin: 0;
-      color: var(--cream);
-      font-size: 30px;
-      line-height: 1.08;
-      letter-spacing: 0;
-    }
-
-    h1 em {
-      color: var(--vermillion);
-      font-family: Georgia, "Times New Roman", serif;
-      font-style: italic;
-    }
-
-    p {
-      max-width: 58ch;
-      margin: 0;
-      color: var(--muted);
-      line-height: 1.45;
-    }
-
-    .running-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      width: fit-content;
-      min-height: 34px;
-      border: 1px solid rgba(0, 200, 83, 0.34);
-      border-radius: 999px;
-      padding: 8px 12px;
-      background: var(--ink-warm);
-      color: var(--cream);
-      font-weight: 800;
-    }
-
-    .running-pill .pip {
-      width: 8px;
-      height: 8px;
-      border-radius: 999px;
-      background: var(--ok);
-      box-shadow: 0 0 0 0 rgba(0, 200, 83, 0.58);
-      animation: pulse 1.8s ease-out infinite;
-    }
-
-    .failure .running-pill {
-      border-color: rgba(255, 61, 0, 0.45);
-    }
-
-    .failure .running-pill .pip {
-      background: var(--vermillion);
-      animation: none;
-      box-shadow: none;
-    }
-
-    @keyframes pulse {
-      0% { box-shadow: 0 0 0 0 rgba(0, 200, 83, 0.58); }
-      70% { box-shadow: 0 0 0 8px rgba(0, 200, 83, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(0, 200, 83, 0); }
-    }
-
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-top: 4px;
-    }
-
-    .button {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 38px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0 13px;
-      background: var(--ink-warm);
-      color: var(--cream);
-      cursor: pointer;
-      font-weight: 800;
-      text-decoration: none;
-    }
-
-    .button.primary {
-      border-color: var(--vermillion);
-      background: var(--vermillion);
-      color: var(--ink);
-    }
-
-    .button.star {
-      border-color: rgba(255, 210, 63, 0.46);
-      background: transparent;
-    }
-
-    .button[hidden],
-    .steps[hidden],
-    .path-box[hidden],
-    .copy-status[hidden] {
-      display: none;
-    }
-
-    .splash.extension .body {
-      gap: 9px;
-      padding: 20px 24px;
-    }
-
-    .splash.extension h1 {
-      font-size: 24px;
-      line-height: 1.14;
-    }
-
-    .splash.extension .actions {
-      flex-wrap: wrap;
-    }
-
-    .splash.extension .button {
-      min-height: 36px;
-      padding: 0 10px;
-      font-size: 13px;
-      white-space: nowrap;
-    }
-
-    .steps {
-      display: grid;
-      gap: 4px;
-      margin: 0;
-      padding-left: 20px;
-      color: var(--muted);
-      font-size: 12px;
-      line-height: 1.35;
-    }
-
-    .path-box {
-      border: 1px solid rgba(255, 210, 63, 0.28);
-      border-radius: 8px;
-      padding: 8px 10px;
-      background: rgba(255, 210, 63, 0.08);
-      color: var(--cream);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-      user-select: text;
-      cursor: text;
-    }
-
-    .copy-status {
-      color: var(--acid);
-      font-family: var(--font-mono);
-      font-size: 11px;
-      min-height: 14px;
-    }
-
-    .footnote {
-      flex: none;
-      align-self: flex-end;
-      padding: 0 18px 12px;
-      color: var(--dim);
-      font-family: var(--font-mono);
-      font-size: 11px;
+    * { box-sizing:border-box }
+    [hidden] { display:none !important }
+    html, body { margin:0; height:100% }
+    body { background:var(--bg); color:var(--ink); font:14px/1.48 Inter,system-ui,sans-serif }
+    #splash { display:flex; flex-direction:column; height:100%; min-height:0 }
+    .closing { opacity:.65; pointer-events:none }
+    header, footer { flex:none; display:flex; align-items:center; justify-content:space-between; gap:12px }
+    header { padding:9px 22px; border-bottom:1px solid var(--line) }
+    .brand { display:flex; align-items:baseline; gap:12px; color:var(--muted); font-size:13px }
+    .brand strong { color:var(--action); font:22px/1 Bungee,system-ui,sans-serif; letter-spacing:.015em }
+    button, select, summary { font:inherit; cursor:pointer }
+    button, select { border:1px solid var(--line); border-radius:7px; color:var(--ink); background:var(--paper); padding:7px 12px; min-height:34px; font-weight:600 }
+    button:hover, summary:hover { color:var(--action) }
+    button:focus-visible, select:focus-visible, summary:focus-visible { outline:2px solid var(--action); outline-offset:3px }
+    .primary { background:var(--action); color:var(--on); border-color:var(--action) }
+    .primary:hover { color:var(--on); filter:brightness(.92) }
+    .quiet { background:transparent; border:0; color:var(--muted); font-weight:500; padding:4px 0 }
+    #dismiss { font:22px/1 system-ui; min-width:34px; border:0; background:transparent; color:var(--muted); padding:0 }
+    .scroll { overflow:auto; min-height:0; flex:1 }
+    .wrap { margin:auto; max-width:700px; padding:18px 26px 16px; overflow-wrap:anywhere }
+    #rail { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; list-style:none; margin:0 0 22px; padding:0 }
+    #rail li { border-top:3px solid var(--line); padding-top:6px; font-size:12px; color:var(--muted); display:flex; align-items:baseline; gap:6px }
+    #rail li[aria-current] { border-color:var(--action); color:var(--action); font-weight:700 }
+    #rail li.done { border-color:var(--ok); color:var(--ok) }
+    .num { font:600 11px/1.3 Consolas,monospace }
+    h1 { font-size:clamp(25px,4.8vw,32px); line-height:1.12; letter-spacing:-.035em; margin:0 0 7px; text-wrap:balance }
+    p { margin:0 0 10px; color:var(--muted) }
+    .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 }
+    .guide { margin:8px 0 10px; padding-left:22px }
+    .guide li { padding-left:3px; margin:3px 0 }
+    code, pre { font:12px/1.45 Consolas,monospace }
+    code { overflow-wrap:anywhere }
+    .box { background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:9px 12px; display:flex; align-items:center; justify-content:space-between; gap:12px }
+    .box > :first-child { min-width:0; overflow-wrap:anywhere }
+    .box button { flex:none }
+    .receipt, #reached { color:var(--ok); font-weight:600 }
+    .receipt { margin-bottom:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+    .small, summary, footer { font-size:12px }
+    .small { margin:8px 0 0 }
+    summary { color:var(--muted); width:fit-content; margin-top:8px }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; max-height:130px; overflow:auto; background:var(--paper); border:1px solid var(--line); border-radius:6px; padding:9px }
+    #aiChoice { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px }
+    #aiChoice .actions { margin:0 }
+    #manual .box { display:block; padding:8px 12px }
+    .config-head { display:flex; align-items:center; justify-content:space-between; gap:8px }
+    #snippet { background:transparent; border:0; padding:0; margin:6px 0 0; max-height:78px }
+    #question { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
+    #manualCommand { margin-top:4px }
+    select { max-width:100% }
+    label { font-weight:600; margin-right:6px }
+    #feedback { margin:8px 0 0; color:var(--action) }
+    #feedback:empty { display:none }
+    footer { padding:7px 24px; min-height:48px; border-top:1px solid var(--line); background:var(--paper); flex-wrap:wrap; gap:4px 12px }
+    #signal { color:var(--muted); display:flex; align-items:baseline; gap:7px }
+    #signal::before { content:""; border:2px solid var(--action); width:5px; height:5px; border-radius:50%; flex:none }
+    #signal.verified::before { background:var(--ok); border-color:var(--ok) }
+    #hideSetup { font-size:12px; text-decoration:underline; text-underline-offset:3px }
+    @media(max-width:440px) { header { padding:8px 16px } .wrap { padding:16px } #rail { gap:6px; margin-bottom:18px } #rail li { font-size:11px } footer { padding:6px 16px } .box { gap:8px } }
+    @media(max-height:465px) {
+      header { padding-block:5px }
+      .wrap { padding-block:10px 6px }
+      #rail { margin-bottom:12px }
+      .actions { margin-block:6px }
+      #snippet { max-height:65px }
     }
   </style>
 </head>
 <body>
-  <section class="splash" id="splash" role="button" tabindex="0" aria-label="Open Uoink dashboard">
-    <div class="bar">
-      <div class="wordmark"><span class="wordmark-text">UOINK</span></div>
-      <button class="close" type="button" aria-label="Close" id="dismiss"><svg viewBox="0 0 14 14" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M2 2 L12 12 M12 2 L2 12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
-    </div>
-    <div class="body">
-      <div class="eyebrow" id="eyebrow">You're set</div>
-      <div class="running-pill" id="pill"><span class="pip"></span><span>Uoink is running</span></div>
-      <h1 id="headline">Save the source. Write in your <em>voice.</em></h1>
-      <p id="copy">Uoink any video, audio, or article to save the source on your disk, then let your AI write drafts in your voice.</p>
-      <ol class="steps" id="steps" hidden></ol>
-      <div class="path-box" id="extensionPath" hidden></div>
-      <div class="copy-status" id="copyStatus" hidden></div>
-      <div class="actions">
-        <button class="button primary" type="button" data-primary>Open YouTube</button>
-        <button class="button" type="button" data-secondary>Open dashboard</button>
-        <button class="button" type="button" data-tertiary hidden>Done</button>
-        <button class="button star" type="button" id="starGithub">⭐ Star on GitHub</button>
+<div id="splash">
+  <header class="pywebview-drag-region"><div class="brand"><strong>UOINK</strong><span>Setup</span></div><button id="dismiss" aria-label="Close setup">×</button></header>
+  <div class="scroll"><main class="wrap">
+    <ol id="rail" aria-label="Setup steps" hidden>
+      <li><span class="num">1</span>Add the button</li><li><span class="num">2</span>Save something</li><li><span class="num">3</span>Connect your AI</li>
+    </ol>
+    <section id="loading"><h1>Opening setup…</h1></section>
+    <section id="failure" hidden><h1>Uoink couldn't open setup</h1><p id="failureText"></p><div class="actions"><button class="primary" data-act="retry">Try again</button><button data-act="diagnostics">Open diagnostics</button></div></section>
+    <section id="button" hidden><h1>Add the Uoink button</h1><p id="browserCopy"></p>
+      <div id="unpacked" hidden>
+        <ol class="guide"><li>Open <code id="extensionsUrl"></code> and turn on <strong>Developer mode</strong>.</li><li>Click <strong>Load unpacked</strong> and select this folder.</li><li>In the Extensions menu, pin <strong>Uoink</strong> to your toolbar.</li></ol>
+        <div class="box"><code id="folder"></code><button data-act="folder">Copy path</button></div>
       </div>
-    </div>
-    <div class="footnote">local helper dashboard</div>
-  </section>
+      <div class="actions"><button id="browserAction" class="primary" data-act="browser"></button><button id="advanced" class="quiet" data-act="advanced">Load unpacked instead</button></div>
+    </section>
+    <section id="save" hidden><p id="buttonReceipt" class="receipt" hidden>✓ Button connected</p><h1>Save your first video</h1>
+      <p>Open a video on YouTube and click <strong>Uoink</strong> below the player. When the save reaches your library, you'll see it here.</p>
+      <button class="primary" data-act="youtube">Open YouTube</button>
+    </section>
+    <section id="ai" hidden><p id="saveReceipt" class="receipt" hidden></p><h1>Connect your AI</h1>
+      <p id="aiIntro">Choose the app you want to ask about your library.</p>
+      <div id="aiChoice"><div id="clientPicker"><label for="client">AI app</label><select id="client"></select></div>
+      <div id="connectActions" class="actions"><button id="connect" class="primary" data-act="connect">Connect</button><button id="bundle" data-act="bundle">Get Desktop bundle (.mcpb)</button><button id="command" data-act="command">Copy Claude Code command</button></div></div>
+      <div id="manual" hidden><div class="box"><div class="config-head"><strong>MCP configuration</strong><button data-act="snippet">Copy configuration</button></div><pre id="snippet" tabindex="0"></pre></div><button class="quiet" id="manualCommand" data-act="command">Copy Claude Code command</button></div>
+      <div id="prompt" hidden><p id="restart"></p><div class="box"><span id="question"></span><button data-act="question">Copy question</button></div></div>
+      <p id="reached" class="small" role="status"></p>
+      <p class="small">ChatGPT has no local connection. After a save, choose <strong>Copy for ChatGPT</strong> and paste into your chat.</p>
+    </section>
+    <section id="done" hidden><h1 id="doneTitle"></h1><p id="doneCopy"></p>
+      <div class="actions"><button class="primary" data-act="dashboard">Open dashboard</button><button class="quiet" data-act="star">⭐ Star on GitHub</button></div>
+    </section>
+    <p id="feedback" role="status"></p>
+    <button class="quiet" id="hideSetup" data-act="hide" hidden>Don't show setup again</button>
+  </main></div>
+  <footer><span id="signal" role="status">Checking the local helper…</span><button id="finish" class="primary" data-act="finish" hidden>Finish setup</button><button id="skip" class="quiet" data-act="skip" hidden>Skip for now</button></footer>
+</div>
+<script>
+    const $ = id => document.getElementById(id);
+    const splash = $("splash");
+    let token = "", options, status, page = "loading", advanced = false, pollTimer;
+    let stopped = false, wasWaiting = false, buttonMarked = false, busy = false, finished = false;
+    let manualConfig = "", configLoading = false;
+    const skipped = new Set();
+    const configured = new Set();
+    const instructions = new Map();
 
-  <script>
-    // IN-14: the wordmark is plain "UOINK" text. The magnet-U glyph used to
-    // stand in for the leading letter, which read as a magnet and left the
-    // window saying "OINK". The magnet identity stays on the window and
-    // taskbar icon; the header spells the name so it can't be misread.
-    const splash = document.getElementById("splash");
-    const els = {
-      eyebrow: document.getElementById("eyebrow"),
-      pill: document.getElementById("pill"),
-      headline: document.getElementById("headline"),
-      copy: document.getElementById("copy"),
-      steps: document.getElementById("steps"),
-      extensionPath: document.getElementById("extensionPath"),
-      copyStatus: document.getElementById("copyStatus"),
-      primary: document.querySelector("[data-primary]"),
-      secondary: document.querySelector("[data-secondary]"),
-      tertiary: document.querySelector("[data-tertiary]"),
-      starGithub: document.getElementById("starGithub"),
-    };
-    let token = "";
-    let primaryAction = "youtube";
-    let secondaryAction = "dashboard";
-    let tertiaryAction = "";
-    let extensionPath = "";
-    let extensionBrowser = null;
-    let extensionStatus = null;
+    // Pure transitions. Only evidence can earn a check. Skips last for this window.
+    function nextStep(data, skips) {
+      if (!data.extension.seen && !skips.has("button")) return "button";
+      if (!data.saves.count && !skips.has("save")) return "save";
+      return skips.has("ai") ? "done" : "ai";
+    }
 
+    function firstQuestion(latest) {
+      const title = latest?.title?.trim();
+      return title ? `What are the main points of “${title}” in my Uoink library?`
+        : "What's in my Uoink library?";
+    }
+
+    function browserGuidance(browser) {
+      return browser?.is_default ? `Add Uoink to ${browser.name} to save what you're watching.`
+        : "The button works in Chrome, Edge, Brave, Arc or Comet.";
+    }
     function nativeApi() {
       return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
     }
@@ -391,6 +178,15 @@
       });
     }
 
+    function focusAfterExtension() {
+      const focus = () => {
+        window.removeEventListener("pywebviewready", focus);
+        callNative("focus_after_extension").catch(() => {});
+      };
+      if (nativeApi()) focus();
+      else if (inNativeWindow()) window.addEventListener("pywebviewready", focus);
+    }
+
     function openExternal(url) {
       const native = nativeApi();
       if (native && native.open_url) {
@@ -400,230 +196,191 @@
       window.open(url, "_blank", "noopener");
     }
 
-    els.starGithub.addEventListener("click", () => openExternal("https://github.com/ryanbiddy/uoink"));
-
-    async function getToken() {
-      if (token) return token;
-      const res = await fetch("/token", { headers: { "X-Uoink-Client": "uoink-splash" } });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || "token unavailable");
-      token = data.token;
-      return token;
-    }
-
-    async function authFetch(path) {
-      const res = await fetch(path, { headers: { "X-Uoink-Token": await getToken() } });
-      const data = await res.json();
-      if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    async function authFetch(path, body) {
+      if (!token) {
+        const response = await fetch("/token", {headers: {"X-Uoink-Client": "uoink-extension"}});
+        if (!response.ok) throw Error("Couldn't reach the local helper.");
+        token = (await response.json()).token;
+      }
+      const headers = {"X-Uoink-Token": token};
+      const init = {headers, cache:"no-store"};
+      if (body !== undefined) {
+        headers["Content-Type"] = "application/json";
+        Object.assign(init, {method:"POST", body:JSON.stringify(body)});
+      }
+      const response = await fetch(path, init);
+      if (response.status === 401 || response.status === 403) token = "";
+      const data = await response.json();
+      if (!response.ok || data.ok === false) throw Error(data.error || "The helper couldn't finish that action.");
       return data;
     }
 
-    function setButton(button, text, action, visible = true) {
-      button.textContent = text;
-      button.hidden = !visible;
-      if (button === els.primary) primaryAction = action;
-      if (button === els.secondary) secondaryAction = action;
-      if (button === els.tertiary) tertiaryAction = action;
+    function showPage(next) {
+      if (page === next) return;
+      $(page).hidden = true;
+      page = next;
+      $(page).hidden = false;
+      $("feedback").textContent = "";
+      document.querySelector(".scroll").scrollTop = 0;
+      const heading = $(page).querySelector("h1");
+      heading.tabIndex = -1;
+      heading.focus({preventScroll:true});
     }
 
-    function hideExtensionExtras() {
-      els.steps.hidden = true;
-      els.extensionPath.hidden = true;
-      els.copyStatus.hidden = true;
-      els.copyStatus.textContent = "";
+    function setExtensionHint() {
+      const ext = options.extension, browser = ext.browser;
+      const store = ext.store_url && !advanced;
+      const canOpen = browser?.installed || browser?.is_default;
+      $("browserCopy").textContent = browserGuidance(browser) + (store ? " On the store page, choose Add or Get." : "");
+      $("unpacked").hidden = Boolean(store);
+      $("advanced").hidden = !store;
+      $("extensionsUrl").textContent = browser?.url || "chrome://extensions/";
+      $("folder").textContent = ext.manifest_exists ? ext.path : "Extension folder missing. Reinstall Uoink to restore it.";
+      document.querySelector('[data-act="folder"]').disabled = !ext.manifest_exists;
+      $("browserAction").textContent = store ? (canOpen ? `Open store in ${browser.name}` : "Copy store link")
+        : (canOpen ? "Open extensions page" : "Copy extensions address");
     }
 
-    function escapeHtml(value) {
-      return String(value || "").replace(/[&<>"']/g, (char) => ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      }[char]));
-    }
-
-    function setMode({ mode, eyebrow, pill, headline, copy, primary, secondary, tertiary }) {
-      splash.classList.toggle("failure", mode === "failure");
-      splash.classList.toggle("extension", mode === "extension");
-      if (mode !== "extension") hideExtensionExtras();
-      // Setup needs every row for its own steps; the star is for later.
-      els.starGithub.hidden = mode === "extension";
-      els.eyebrow.textContent = eyebrow;
-      els.pill.querySelector("span:last-child").textContent = pill;
-      els.headline.innerHTML = headline;
-      els.copy.textContent = copy;
-      setButton(els.primary, primary.text, primary.action, true);
-      setButton(els.secondary, secondary.text, secondary.action, true);
-      setButton(els.tertiary, tertiary?.text || "", tertiary?.action || "", Boolean(tertiary));
-    }
-
-    function setFailure(detail) {
-      setMode({
-        mode: "failure",
-        eyebrow: "Diagnostics",
-        pill: "Uoink failed to start",
-        headline: "Uoink couldn't <em>start.</em>",
-        copy: detail || "Uoink could not start. Open it again from the Start menu. If this keeps happening, Open diagnostics shows why.",
-        primary: { text: "Open diagnostics", action: "dashboard" },
-        secondary: { text: "Dismiss", action: "dismiss" },
-      });
-    }
-
-    function setKeyNeeded() {
-      setMode({
-        mode: "key-needed",
-        eyebrow: "Setup needed",
-        pill: "Anthropic key missing",
-        headline: "Add your Anthropic <em>key.</em>",
-        copy: "Add your Anthropic key to get going.",
-        primary: { text: "Open Settings", action: "settings" },
-        secondary: { text: "Open dashboard", action: "dashboard" },
-      });
-    }
-
-    function setBadKey() {
-      setMode({
-        mode: "bad-key",
-        eyebrow: "Setup needed",
-        pill: "Key needs attention",
-        headline: "Update your Anthropic <em>key.</em>",
-        copy: "Your Anthropic key isn't working.",
-        primary: { text: "Update key", action: "settings" },
-        secondary: { text: "Open dashboard", action: "dashboard" },
-      });
-    }
-
-    function setHappy() {
-      setMode({
-        mode: "happy",
-        eyebrow: "You're set",
-        pill: "Uoink is running \u2713",
-        headline: "Save the source. Write in your <em>voice.</em>",
-        copy: "Uoink any video, audio, or article to save the source on your disk, then let your AI write drafts in your voice.",
-        primary: { text: "Open YouTube", action: "youtube" },
-        secondary: { text: "Open dashboard", action: "dashboard" },
-      });
-    }
-
-    function setExtensionHint(status, advanced = false) {
-      extensionStatus = status;
-      extensionPath = status?.path || "";
-      extensionBrowser = status?.browser || { name: "your Chromium browser", url: "chrome://extensions/" };
-      const browserName = extensionBrowser.name || "your Chromium browser";
-      const extensionUrl = extensionBrowser.url || "chrome://extensions/";
-      if (status?.store_url && !advanced) {
-        callNative("set_window_title", "Last step - add Uoink to Chrome");
-        setMode({
-          mode: "extension", eyebrow: "One-time setup", pill: "Helper ready",
-          headline: "Add the Uoink button to Chrome",
-          copy: "Open the store page and click Add to Chrome. Chrome will keep the extension up to date.",
-          primary: { text: "Add to Chrome", action: "extension-store" },
-          secondary: { text: "Advanced: load unpacked", action: "extension-advanced" },
-          tertiary: { text: "I've added it - done", action: "extension-done" },
-        });
-        hideExtensionExtras();
-        return;
+    function renderAI() {
+      const clients = status.ai.detected.agents.filter(item => item.installed);
+      const picker = $("client");
+      const previous = picker.value;
+      if (picker.dataset.clients !== JSON.stringify(clients.map(c => [c.name, c.label]))) {
+        picker.replaceChildren(...clients.map(c => new Option(c.label, c.name)));
+        const preferred = clients.find(c => c.name === previous)
+          || clients.find(c => status.ai.seen.some(receipt => receipt.label === c.label));
+        if (preferred) picker.value = preferred.name;
+        picker.dataset.clients = JSON.stringify(clients.map(c => [c.name, c.label]));
       }
-      callNative("set_window_title", `Last step - load the extension in ${browserName}`);
-      setMode({
-        mode: "extension",
-        eyebrow: "One-time setup",
-        pill: status?.manifest_exists ? "Extension folder ready" : "Extension folder missing",
-        headline: `Load the Uoink button in ${escapeHtml(browserName)} (60 sec)`,
-        copy: "Uoink is tested in Chrome. Other Chromium browsers may work.",
-        primary: { text: "Open extensions page", action: "extension-open" },
-        secondary: { text: "Copy path", action: "copy-path" },
-        tertiary: { text: "I've loaded it - done", action: "extension-done" },
-      });
-      els.steps.innerHTML = `
-        <li>Open <code>${escapeHtml(extensionUrl)}</code> in ${escapeHtml(browserName)}.</li>
-        <li>Turn on "Developer mode"</li>
-        <li>Click "Load unpacked", then select the folder shown below.</li>
-        <li>Open the Extensions menu in the toolbar and pin <strong>Uoink</strong>.</li>
-      `;
-      els.steps.hidden = false;
-      els.extensionPath.textContent = extensionPath || "Extension folder unavailable";
-      els.extensionPath.hidden = false;
-      els.copyStatus.hidden = false;
+      const selected = clients.find(c => c.name === picker.value);
+      const seen = status.ai.seen;
+      const reached = selected ? seen.find(c => c.label === selected.label) : seen[0];
+      const label = selected?.label || reached?.label || "your AI app";
+      const ready = reached || selected?.connected || configured.has(selected?.name);
+      const manual = !selected;
+      const manualContinue = selected?.name === "continue";
+      $("aiIntro").textContent = manual ? (reached ? "Your AI app has reached your library." : "Uoink couldn't find an installed AI app.") : "Choose the app you want to ask about your library.";
+      $("clientPicker").hidden = manual;
+      $("connect").hidden = manual || manualContinue || Boolean(ready);
+      $("connect").disabled = busy;
+      $("connect").textContent = busy ? "Connecting…" : "Connect";
+      picker.disabled = busy;
+      $("command").hidden = selected?.name !== "claude-code";
+      $("bundle").hidden = selected?.name !== "claude-desktop" || !options.mcpb_url || Boolean(ready);
+      $("connectActions").hidden = [$("connect"), $("command"), $("bundle")].every(el => el.hidden);
+      $("aiChoice").hidden = manual;
+      $("manual").hidden = !manual || Boolean(reached);
+      if (!$("manual").hidden && !manualConfig && !configLoading) loadConfig();
+      $("snippet").textContent = manualConfig || "Reading the local configuration…";
+      document.querySelector('[data-act="snippet"]').disabled = !manualConfig;
+      const hint = instructions.get(selected?.name || "manual");
+      $("prompt").hidden = !ready && !hint && !manualContinue;
+      $("restart").textContent = reached ? `Ask ${label}:` : hint ||
+        (manualContinue && !ready ? "Run uoink connect continue and follow the merge instructions. Restart Continue, then ask it:" : `Restart ${label}, then ask it:`);
+      $("question").textContent = firstQuestion(status.saves.latest);
+      $("question").title = $("question").textContent;
+      $("reached").textContent = seen.filter(c => c !== reached).map(c => `${c.label} reached Uoink`).join(" · ");
+      $("reached").hidden = !$("reached").textContent;
+      $("finish").hidden = !reached;
+      $("saveReceipt").hidden = !status.saves.count;
+      const savedTitle = status.saves.latest?.title;
+      $("saveReceipt").textContent = status.saves.count === 1 ? (savedTitle ? `✓ Saved “${savedTitle}”` : "✓ First save in your library") : `✓ ${status.saves.count.toLocaleString()} saves in your library`;
+      $("saveReceipt").title = $("saveReceipt").textContent;
+      return reached;
     }
 
-    async function loadDiagnostics() {
-      if (window.UOINK_SPLASH_BOOT_FAILED) {
-        setFailure(window.UOINK_SPLASH_BOOT_FAILED);
-        return;
-      }
-      const params = new URLSearchParams(location.search);
-      if (params.get("state") === "failed" || params.get("status") === "failed") {
-        setFailure(params.get("detail") || "Uoink could not start. Open it again from the Start menu. If this keeps happening, Open diagnostics shows why.");
-        return;
-      }
-
-      let health = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          health = await (await fetch("/health")).json();
-          if (health && health.ok !== false) break;
-        } catch (_) { /* helper may still be binding the port */ }
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 500));
-      }
-      if (!health || health.ok === false) {
-        setFailure("Uoink could not start. Open it again from the Start menu. If this keeps happening, Open diagnostics shows why.");
-        return;
-      }
-
-      await waitForNativeApi();
+    async function loadConfig() {
+      configLoading = true;
       try {
-        const extension = await callNative("extension_status");
-        if (extension && extension.should_show) {
-          setExtensionHint(extension);
-          return;
-        }
-      } catch (_) { /* browser fallback has no native extension helper */ }
+        manualConfig = (await authFetch("/settings/mcp-config")).mcp_config.raw;
+        $("snippet").textContent = manualConfig;
+        document.querySelector('[data-act="snippet"]').disabled = false;
+      } catch (_) {
+        $("snippet").textContent = "Couldn't read the configuration. Trying again…";
+      } finally { configLoading = false; }
+    }
 
-      let diag = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        try {
-          const auth = await (await fetch("/token", {headers: {"X-Uoink-Client": "uoink-extension"}})).json();
-          if (!auth.token) throw new Error("Helper sign-in failed");
-          diag = await (await fetch("/diagnose", {headers: {"X-Uoink-Token": auth.token}})).json();
-          if (diag && diag.ok !== false) break;
-        } catch (_) { /* network not ready yet -- retry */ }
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 500));
-      }
-      if (!diag || diag.ok === false) {
-        setFailure("Uoink could not start. Open it again from the Start menu. If this keeps happening, Open diagnostics shows why.");
-        return;
-      }
-      const keyCheck = Array.isArray(diag.checks)
-        ? diag.checks.find((check) => check.name === "anthropic_key_valid")
-        : null;
-      const keyValue = diag.anthropic_key_valid;
-      if (keyValue === true || keyCheck?.status === "ok") {
-        setHappy();
-      } else if (keyValue === false || keyCheck?.status === "error") {
-        setBadKey();
+    function draw() {
+      if (!status || stopped) return;
+      showPage(nextStep(status, skipped));
+      const steps = ["button", "save", "ai"];
+      const checks = [status.extension.seen, status.saves.count > 0, status.ai.seen.length > 0];
+      $("rail").hidden = false;
+      Array.from($("rail").children).forEach((el, i) => {
+        const step = steps[i];
+        if (page === step) el.setAttribute("aria-current", "step");
+        else el.removeAttribute("aria-current");
+        el.classList.toggle("done", checks[i]);
+        el.querySelector(".num").textContent = checks[i] ? "✓" : String(i + 1);
+        el.setAttribute("aria-label", `${el.textContent}, ${checks[i] ? "complete" : skipped.has(step) ? "skipped" : page === step ? "current" : "upcoming"}`);
+      });
+      $("skip").hidden = page === "done";
+      $("finish").hidden = true;
+      $("hideSetup").hidden = !(page === "button" || (page === "done" && !checks.every(Boolean)));
+      $("buttonReceipt").hidden = !status.extension.seen;
+      let signal;
+      if (page === "button") {
+        setExtensionHint();
+        signal = "Waiting for the button to reach Uoink";
+      } else if (page === "save") {
+        signal = "Waiting for your first save";
+      } else if (page === "ai") {
+        const reached = renderAI();
+        signal = reached ? `${reached.label} reached Uoink` : "Waiting for your AI to reach Uoink";
+        $("skip").hidden = Boolean(reached);
       } else {
-        setKeyNeeded();
+        const complete = checks.every(Boolean);
+        $("doneTitle").textContent = complete ? "Your library is ready" : "Continue in the dashboard";
+        $("doneCopy").textContent = complete ? "Open your dashboard to revisit your saves and their transcripts." : "You can use your library now. Setup will pick up where you left off next time.";
+        signal = complete ? "Setup complete" : "Setup paused";
+      }
+      $("signal").textContent = signal;
+      $("signal").classList.toggle("verified", (page === "ai" && !$("finish").hidden) || (page === "done" && checks.every(Boolean)));
+    }
+
+    async function poll() {
+      try {
+        if (!options) options = await authFetch("/setup/options");
+        const data = await authFetch("/setup/status");
+        if (stopped) return;
+        if (data.extension.seen && !buttonMarked) {
+          if (!options.extension.sentinel_exists) await authFetch("/setup/progress", {action:"extension"});
+          buttonMarked = true;
+          if (wasWaiting && page === "button") focusAfterExtension();
+        }
+        wasWaiting = !data.extension.seen;
+        status = data;
+        draw();
+        if (data.extension.seen && data.saves.count && data.ai.seen.length && !finished) {
+          await authFetch("/setup/progress", {action:"finish"});
+          finished = true;
+        }
+      } catch (error) {
+        if (stopped) return;
+        if (!status) {
+          showPage("failure");
+          $("failureText").textContent = "Check that Uoink is running. This window will try again.";
+        }
+        $("signal").textContent = "Can't reach the helper. Trying again…";
+        $("signal").classList.remove("verified");
+      } finally {
+        if (!stopped) pollTimer = window.setTimeout(poll, 2000);
       }
     }
 
-    function openDashboard() {
-      const native = nativeApi();
-      if (native && native.open_dashboard) {
-        native.open_dashboard();
-        return;
+    async function copyText(text, message) {
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch (_) {
+        if (!await callNative("copy_text", text)) throw Error("Copy failed. Select the text and copy it manually.");
       }
-      location.href = "/dashboard";
+      $("feedback").textContent = message;
     }
 
-    function openSettings() {
-      const native = nativeApi();
-      if (native && native.open_settings) {
-        native.open_settings();
-        return;
-      }
-      location.href = "/dashboard#settings/byo-key";
+    function stopPolling() {
+      stopped = true;
+      window.clearTimeout(pollTimer);
     }
 
     // Close requests made before pywebview's API was ready.
@@ -635,14 +392,13 @@
       if (!inNativeWindow()) {
         // A plain browser tab has no window to close: hide the page.
         splash.style.display = "none";
+        stopPolling();
         return;
       }
       if (closeWaiting) return;
       // The X or Escape can come before pywebview has added its API (a slow
       // first start of WebView2). Keep the page on screen, dimmed, and close
       // as soon as the API is ready. Hiding it left an empty window on top.
-      // If the API never comes, the splash process closes the window itself
-      // after its linger (uoink_splash.py), since hold-open needs the API.
       closeRequested = true;
       closeWaiting = true;
       splash.classList.add("closing");
@@ -667,94 +423,109 @@
     });
 
     async function openLastYoutube() {
-      try {
-        await authFetch("/open-last-youtube");
-      } catch (_) {
-        openExternal("https://youtube.com");
-      }
+      const browser = options.extension.browser;
+      const query = browser?.installed && !browser.is_default ? "?browser=" + encodeURIComponent(browser.id) : "";
+      await authFetch("/open-last-youtube" + query);
     }
 
-    // Browsers may open a blank tab instead of their internal extensions
-    // page when another app asks, so always hand over the address as well.
-    async function copyExtensionsUrl() {
-      const name = extensionBrowser?.name || "your browser";
-      let url = extensionBrowser?.url || "chrome://extensions/";
-      try {
-        const result = await callNative("copy_extensions_url", extensionBrowser?.id || "");
-        if (!result || result.ok === false) throw new Error("copy failed");
-        url = result.url || url;
-        els.copyStatus.textContent = `Copied ${url}. If ${name} didn't show its extensions page, click its address bar, paste and press Enter.`;
-      } catch (_) {
-        els.copyStatus.textContent = `If ${name} didn't show its extensions page, type ${url} in its address bar and press Enter.`;
+    async function completeFlow() {
+      if (!finished && status.extension.seen && status.saves.count && status.ai.seen.length) {
+        await authFetch("/setup/progress", {action:"finish"});
       }
-    }
-
-    async function copyPath() {
-      try {
-        const result = await callNative("copy_extension_path");
-        let copied = Boolean(result && result.ok !== false);
-        if (!copied && navigator.clipboard && extensionPath) {
-          await navigator.clipboard.writeText(extensionPath);
-          copied = true;
-        }
-        if (!copied) throw new Error("copy failed");
-        els.copyStatus.textContent = "Path copied.";
-      } catch (_) {
-        els.copyStatus.textContent = "Copy failed. Select the path above and copy it manually.";
-      }
+      skipped.add("ai");
+      draw();
+      stopped = true;
+      window.clearTimeout(pollTimer);
     }
 
     async function runAction(action) {
-      if (action === "dashboard") openDashboard();
-      else if (action === "settings") openSettings();
-      else if (action === "youtube") openLastYoutube();
-      else if (action === "dismiss") dismiss();
-      else if (action === "extension-store") openExternal(extensionStatus.store_url);
-      else if (action === "extension-advanced") setExtensionHint(extensionStatus, true);
-      else if (action === "extension-open") {
-        try {
-          const opened = await callNative("open_extensions_page", extensionBrowser?.id || "");
-          if (!opened) throw new Error("native open failed");
-        } catch (_) {
-          openExternal(extensionBrowser?.url || "chrome://extensions/");
+      const selected = $("client").value;
+      if (action === "skip") {
+        if (page === "ai") return completeFlow();
+        skipped.add(page);
+        draw();
+      } else if (action === "finish") {
+        await completeFlow();
+      } else if (action === "hide") {
+        await authFetch("/setup/progress", {action:"hide"});
+        stopped = true;
+        window.clearTimeout(pollTimer);
+        await dismiss();
+      } else if (action === "advanced") {
+        advanced = true;
+        setExtensionHint();
+      } else if (action === "browser") {
+        const ext = options.extension, browser = ext.browser;
+        const store = ext.store_url && !advanced, url = store || browser.url;
+        let opened = false;
+        if (browser.installed || browser.is_default) {
+          try { opened = (await authFetch("/setup/browser", {action:store ? "store" : "extensions", browser:browser.id})).ok; }
+          catch (_) { /* Give the address when the browser cannot be opened. */ }
         }
-        await copyExtensionsUrl();
-      } else if (action === "copy-path") {
-        await copyPath();
-      } else if (action === "extension-done") {
-        const native = nativeApi();
-        if (native && native.mark_extension_loaded) await native.mark_extension_loaded();
-        else dismiss();
+        if (!store || !opened) {
+          await copyText(url, store ? "Store link copied. Paste it into a supported browser." : `Address copied. If a blank tab opened, paste ${url} into its address bar.`);
+        }
+      } else if (action === "folder") {
+        await copyText(options.extension.path, "Extension folder path copied.");
+      } else if (action === "youtube") {
+        await openLastYoutube();
+      } else if (action === "connect") {
+        if (busy) return;
+        busy = true;
+        renderAI();
+        try {
+          await authFetch("/agents/connect/" + encodeURIComponent(selected), {});
+          configured.add(selected);
+          instructions.delete(selected);
+        } finally {
+          busy = false;
+          if (page === "ai") draw();
+        }
+      } else if (action === "bundle") {
+        openExternal(options.mcpb_url);
+        instructions.set(selected, "Open the downloaded .mcpb file in Claude Desktop and approve the install. Restart Claude Desktop, then ask it:");
+        draw();
+      } else if (action === "command") {
+        await copyText(options.claude_command, "Claude Code command copied.");
+        instructions.set(selected || "manual", "Run the copied command in your terminal. Restart Claude Code, then ask it:");
+        draw();
+      } else if (action === "snippet") {
+        await copyText(manualConfig, "Configuration copied.");
+        instructions.set("manual", "Paste the configuration into your app's MCP settings. Restart your app, then ask it:");
+        draw();
+      } else if (action === "question") {
+        await copyText(firstQuestion(status.saves.latest), "Question copied.");
+      } else if (action === "star") {
+        openExternal("https://github.com/ryanbiddy/uoink");
+      } else if (action === "dashboard") {
+        if (nativeApi()?.open_dashboard) await callNative("open_dashboard");
+        else location.href = "/dashboard";
+      } else if (action === "diagnostics") {
+        if (nativeApi()?.open_diagnostics) await callNative("open_diagnostics");
+        else openExternal(location.origin + "/diagnose");
+      } else if (action === "retry") {
+        if (window.UOINK_SPLASH_BOOT_FAILED && nativeApi()?.retry_setup) {
+          if (!await callNative("retry_setup")) $("feedback").textContent = "Start Uoink, then try again.";
+        } else location.reload();
       }
     }
 
-    splash.addEventListener("click", (event) => {
-      if (event.target.closest("button")) return;
-      if (!splash.classList.contains("extension")) openDashboard();
+    splash.addEventListener("click", event => {
+      const button = event.target.closest("[data-act]");
+      if (button) runAction(button.dataset.act).catch(error => { $("feedback").textContent = error.message; });
     });
-    splash.addEventListener("keydown", (event) => {
-      if ((event.key === "Enter" || event.key === " ") && !splash.classList.contains("extension")) openDashboard();
-    });
-    els.secondary.addEventListener("click", (event) => {
-      event.stopPropagation();
-      runAction(secondaryAction);
-    });
-    els.primary.addEventListener("click", (event) => {
-      event.stopPropagation();
-      runAction(primaryAction);
-    });
-    els.tertiary.addEventListener("click", (event) => {
-      event.stopPropagation();
-      runAction(tertiaryAction);
-    });
-    document.getElementById("dismiss").addEventListener("click", (event) => {
-      event.stopPropagation();
-      dismiss();
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") dismiss();
-    });
-    loadDiagnostics();
-  </script>
+    $("client").addEventListener("change", () => { $("feedback").textContent = ""; draw(); });
+    $("dismiss").addEventListener("click", dismiss);
+    document.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
+    window.addEventListener("pagehide", () => { stopped = true; window.clearTimeout(pollTimer); });
+    const query = new URLSearchParams(location.search);
+    if (window.UOINK_SPLASH_BOOT_FAILED || [query.get("state"), query.get("status")].includes("failed")) {
+      showPage("failure");
+      $("failureText").textContent = window.UOINK_SPLASH_BOOT_FAILED || query.get("detail") || "Start Uoink again and retry.";
+      $("signal").textContent = "Helper unavailable";
+    } else {
+      poll();
+    }
+</script>
 </body>
 </html>

@@ -250,7 +250,9 @@ def uninstall(app: Path, home: Path) -> dict:
     # Validate again after stopping. Never remove a link or an unrelated bundle.
     if app_path(app) != app:
         raise ValueError("App changed during removal")
+    from uoink_setup_status import reset
     shutil.rmtree(app)
+    reset(home / "Library/Application Support/Uoink")
     return plan
 
 

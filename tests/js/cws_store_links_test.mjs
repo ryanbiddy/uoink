@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {setup as openSplash} from './splash_fixture.mjs';
 
 const id = 'abcdefghijklmnopabcdefghijklmnop';
 const url = 'https://chromewebstore.google.com/detail/uoink/' + id;
 const setup = readFileSync('extension/setup.js', 'utf8');
-const splash = readFileSync('assets/splash/index.html', 'utf8');
 const links = readFileSync('extension/lib/store-links.js', 'utf8');
 
 for (const storeUrl of ['', url]) {
@@ -25,28 +25,16 @@ for (const storeUrl of ['', url]) {
     assert.equal(context.UoinkStore.url({...config, chrome_web_store_url: bad}), '');
   }
 
-  let mode;
-  const clicks = [];
-  const splashContext = vm.createContext({
-    extensionStatus: null, extensionBrowser: null, extensionPath: '',
-    els: {steps: {}, extensionPath: {}, copyStatus: {}},
-    setMode: value => {mode = value;}, hideExtensionExtras() {},
-    escapeHtml: text => text, callNative() {}, openExternal: value => clicks.push(value),
-  });
-  vm.runInContext(splash.slice(splash.indexOf('function setExtensionHint('), splash.indexOf('async function loadDiagnostics()')), splashContext);
-  vm.runInContext(splash.slice(splash.indexOf('async function runAction('), splash.indexOf('splash.addEventListener("click"')), splashContext);
-  splashContext.status = {store_url: storeUrl, manifest_exists: true, path: 'C:/Fixture/extension', browser: {id: 'chrome', name: 'Chrome', url: 'chrome://extensions/'}};
-  vm.runInContext('setExtensionHint(status)', splashContext);
-  assert.equal(mode.primary.action, storeUrl ? 'extension-store' : 'extension-open');
+  const view = await openSplash({store:storeUrl});
+  assert.equal(view.el('unpacked').hidden, Boolean(storeUrl));
   if (storeUrl) {
-    assert.equal(mode.primary.text, 'Add to Chrome');
-    await vm.runInContext('runAction("extension-store")', splashContext);
-    assert.deepEqual(clicks, [url]);
-    await vm.runInContext('runAction("extension-advanced")', splashContext);
+    await view.act('browser');
+    assert.equal(view.calls.find(c => c[0] === '/setup/browser')[1].action, 'store');
+    await view.act('advanced');
   }
-  assert.equal(mode.primary.action, 'extension-open');
-  assert.match(splashContext.els.steps.innerHTML, /Load unpacked/);
-  assert.equal(splashContext.els.extensionPath.textContent, 'C:/Fixture/extension');
+  assert.equal(view.el('unpacked').hidden, false);
+  assert.equal(view.el('browserAction').textContent, 'Open extensions page');
+  assert.equal(view.el('folder').textContent, 'fixture/extension');
 }
 console.log('PASS: setup and splash store/sideload states and advanced fallback');
 

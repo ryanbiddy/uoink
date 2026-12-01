@@ -246,10 +246,14 @@ def test_uninstall_plan_and_removal_preserve_user_data(install, monkeypatch):
     marker.write_text('{"keep": true}')
     capture = home / "capture.txt"
     capture.write_text("keep")
+    receipt = marker.with_name("setup-status.json")
+    receipt.write_text('{"clients":{}}')
     plan = life.uninstall_plan(app, home)
+    assert receipt.exists()
     assert app.exists() and not fake.calls
     assert {"captures", "settings", "Keychain"} <= set(plan["preserve"])
     life.uninstall(app, home)
+    assert not receipt.exists()
     assert not app.exists() and marker.exists() and capture.read_text() == "keep"
 
 
