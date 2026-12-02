@@ -24,7 +24,8 @@ def _(mo, os):
     ready = bool(os.getenv("OPENROUTER_API_KEY"))
     mo.md(
         "# Launch kit\n"
-        "Pick words from a saved transcript and compare the same image edit across models.\n\n"
+        "Uoink saved the video and supplies the exact words with their timestamps. Pick a line, "
+        "then compare the same image edit across models on OpenRouter.\n\n"
         + ("Each image request can cost money." if ready else
            "You can try the sample offline. Set `OPENROUTER_API_KEY` and restart to make images.")
     )
