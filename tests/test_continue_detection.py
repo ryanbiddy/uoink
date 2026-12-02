@@ -12,6 +12,7 @@ import uoink_connect as connect
 
 @pytest.fixture(autouse=True)
 def client_home(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     home = tmp_path / "client home"
     home.mkdir()
     for key, value in {"HOME": home, "USERPROFILE": home,

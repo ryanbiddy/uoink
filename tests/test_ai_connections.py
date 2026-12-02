@@ -20,6 +20,7 @@ from tests.mcp_wire_fixtures import seed_library
 
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     for key, folder in {"HOME": "home", "USERPROFILE": "home", "APPDATA": "roaming",
                         "LOCALAPPDATA": "local", "CODEX_HOME": "codex home", "ProgramFiles": "programs"}.items():
         monkeypatch.setenv(key, str(tmp_path / folder))
@@ -164,6 +165,23 @@ def test_claude_extension_is_separate_from_connected_config(home, monkeypatch):
     assert server._connect_ai_client("claude-desktop")["action"] == "extension_installed"
     assert uoink_cli.main(["connect", "claude-desktop", "--write", "--yes"]) == 0
     assert not config.exists()
+
+
+def test_dashboard_claude_repair_uses_one_launcher(home, monkeypatch):
+    config = uoink_connect.claude_config_path()
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers":{"uoink":{"command":"old"}}}')
+    launcher = str(home / "claude.exe")
+    lookup = Mock(return_value=launcher)
+    run = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(uoink_connect, "_path_executable", lookup)
+    monkeypatch.setattr(uoink_connect.subprocess, "run", run)
+
+    result = server._connect_ai_client(" Claude-Code ")
+    assert result == {"client": "claude-code", "label": "Claude Code", "config_path": str(config)}
+    lookup.assert_called_once_with("claude")
+    assert [call.args[0][:3] for call in run.call_args_list] == [
+        [launcher, "mcp", "remove"], [launcher, "mcp", "add"]]
 
 
 @pytest.mark.parametrize("client", ["claude-desktop", "codex"])

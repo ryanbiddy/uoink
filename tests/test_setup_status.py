@@ -16,6 +16,7 @@ from tests.mcp_wire_fixtures import seed_library
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     for key in ("HOME", "USERPROFILE", "APPDATA"):
         monkeypatch.setenv(key, str(tmp_path / "user"))
     return tmp_path

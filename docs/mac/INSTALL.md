@@ -18,15 +18,22 @@ Release maintainers: the `mac-sign` job builds the same DMG as the
 `uoink-macos-arm64-signed` artifact. Follow [ACCEPTANCE.md](ACCEPTANCE.md) on a
 real Mac before publishing it.
 
-The installed app starts a menu-bar process and shows the welcome window once
-per version. Open dashboard, Open folder, Settings, Recent items and Quit Uoink
+On a new install, Uoink shows the setup window at startup until you finish or
+hide it. Open dashboard, Open folder, Settings, Recent items and Quit Uoink
 are in its menu. The splash and dashboard use WKWebView, with a default-browser
 fallback if Cocoa cannot start. Follow [ACCEPTANCE.md](ACCEPTANCE.md) to check
 these paths on a real Mac.
 
 ## Put the CLI on your PATH
 
-Choose **Install the uoink command** in the Uoink menu bar. Uoink links the bundled launcher into a writable folder on the app’s PATH when the command name is free. Run `uoink status` in Terminal to check the link. If Uoink can’t add it, choose **Copy command** and paste the command in Terminal to list AI clients. Apps opened from Finder can have a different PATH from Terminal.
+Choose **Install the uoink command** in the Uoink menu bar. Uoink checks for
+an existing command before adding a link. It tries folders on the app’s PATH
+first, then `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/bin`.
+It uses the first existing folder it can safely write to.
+
+If the alert shows an `export PATH` line, add it to `~/.zshrc` and open a new
+Terminal window. Run `uoink status` to check the link. If Uoink couldn’t add
+the link, choose **Copy command** and paste it in Terminal to list AI clients.
 
 To set up a user-local command yourself, run:
 

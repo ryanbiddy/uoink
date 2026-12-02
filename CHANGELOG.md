@@ -21,7 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- Connecting an AI preserves its other settings. After an update, you can dismiss a desktop app’s reconnect reminder for that release.
+- If you finished setup in 3.18, Uoink remembers that when you upgrade. New installs still show setup until you finish or hide it.
+- Connect repairs disabled AI connections and replaces old connection settings while keeping your other preferences.
+- On Mac and Linux, Uoink finds the `uoink` and `claude` commands in the usual install folders. The Mac menu can also install `uoink` in one of those folders without replacing an existing command.
+- Connect can repair a Claude Code connection after you move Uoink or change toolsets. For example, `uoink connect claude-code --toolset full --write` switches an existing connection to the full toolset. If Claude rejects the replacement, Uoink tries to restore the previous entry and tells you whether it succeeded.
+- After an update, the library recognizes AI connections you already set up. You can dismiss a desktop app’s reconnect reminder for that release.
 - Saving a link that is already waiting to retry no longer adds a second queue entry. Uoink keeps the original entry and its next try time.
 - Pasting an X post with a video into the dashboard captures the video as well as the text, from Sources and from the Library box. Before, only the text was saved. Retrying a failed X video in Activity retries the video.
 

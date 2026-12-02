@@ -40,7 +40,80 @@ def test_json_merge_keeps_client_settings(home):
     entry = {"command": "new", "args": ["mcp"], "env": {"UPDATE": "new"}}
     edit = writer.plan_edit(cfg, "client", "mcpServers", entry)
     assert json.loads(edit.replacement)["mcpServers"]["uoink"] == {
-        **entry, "env": {"KEEP": "yes", "UPDATE": "new"}, "timeout": 11, "disabled": True}
+        **entry, "env": {"KEEP": "yes", "UPDATE": "new"}, "timeout": 11}
+
+
+def test_connect_repairs_stale_json_launch(home):
+    cfg = writer.cline_config()
+    cfg.parent.mkdir(parents=True)
+    previous = {"command": "old", "args": [], "url": "https://example.test/mcp",
+                "type": "http", "enabled": False, "disabled": True, "autoApprove": ["search_clips"],
+                "env": {"UOINK_MCP_TOOLSET": "search", "USER_SETTING": "keep"}}
+    cfg.write_text(json.dumps({"mcpServers": {"uoink": previous, "other": {"command": "keep"}}}))
+    server._connect_ai_client("cline")
+    servers = json.loads(cfg.read_bytes())["mcpServers"]
+    written = servers["uoink"]
+    assert server._entry_launches_uoink(written)
+    assert "url" not in written and "UOINK_MCP_TOOLSET" not in written["env"]
+    assert written["env"]["USER_SETTING"] == "keep"
+    assert written["autoApprove"] == previous["autoApprove"]
+    assert servers["other"] == {"command": "keep"}
+
+
+def test_merge_respects_client_specific_local_transport(home):
+    import uoink_cli
+
+    cfg = Path.home() / ".config/opencode/opencode.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"mcp": {"uoink": {"type": "remote", "url": "https://example.test",
+        "environment": {"USER_SETTING": "keep", "UOINK_MCP_TOOLSET": "core"}, "enabled": False}}}))
+    assert uoink_cli.main(["connect", "opencode", "--write", "--yes"]) == 0
+    saved = json.loads(cfg.read_bytes())["mcp"]["uoink"]
+    assert saved["type"] == "local" and isinstance(saved["command"], list) and saved["enabled"]
+    assert saved["environment"]["USER_SETTING"] == "keep"
+    assert "url" not in saved and "UOINK_MCP_TOOLSET" not in saved["environment"]
+
+
+def test_copilot_update_supplies_missing_tools_and_keeps_user_selection(home, monkeypatch):
+    import uoink_cli
+
+    cfg = home / ".copilot" / "mcp-config.json"
+    cfg.parent.mkdir()
+    monkeypatch.setenv("COPILOT_HOME", str(cfg.parent))
+    for previous, expected in [({}, ["*"]), ({"tools": ["search_clips"]}, ["search_clips"])]:
+        cfg.write_text(json.dumps({"mcpServers": {"uoink": {"command": "old", **previous}}}))
+        assert uoink_cli.main(["connect", "copilot-cli", "--write", "--yes"]) == 0
+        assert json.loads(cfg.read_bytes())["mcpServers"]["uoink"]["tools"] == expected
+
+
+def test_opencode_update_removes_stale_args_and_env(home):
+    import uoink_cli
+
+    cfg = Path.home() / ".config/opencode/opencode.json"
+    cfg.parent.mkdir(parents=True)
+    previous = {"command": "old", "args": ["old.py"], "env": {"STALE": "yes"},
+                "environment": {"KEEP": "yes"}, "timeout": 1000}
+    cfg.write_text(json.dumps({"mcp": {"uoink": previous}}))
+    assert uoink_cli.main(["connect", "opencode", "--toolset", "search", "--write", "--yes"]) == 0
+    saved = json.loads(cfg.read_bytes())["mcp"]["uoink"]
+    assert {"args", "env"}.isdisjoint(saved)
+    assert isinstance(saved["command"], list)
+    assert saved["environment"]["UOINK_MCP_TOOLSET"] == "search"
+    assert saved["environment"]["KEEP"] == "yes" and saved["timeout"] == 1000
+
+
+@pytest.mark.parametrize("url_key", ["url", "serverUrl", "httpUrl"])
+def test_remote_update_removes_endpoint_and_headers(home, url_key):
+    cfg = writer.cline_config()
+    cfg.parent.mkdir(parents=True)
+    remote = {url_key: "https://example.test/mcp", "headers": {"X-Example": "value"},
+              "autoApprove": ["search_clips"]}
+    cfg.write_text(json.dumps({"mcpServers": {"uoink": remote}}))
+    server._connect_ai_client("cline")
+    saved = json.loads(cfg.read_bytes())["mcpServers"]["uoink"]
+    assert {url_key, "headers"}.isdisjoint(saved)
+    assert server._entry_launches_uoink(saved)
+    assert saved["autoApprove"] == remote["autoApprove"]
 
 
 @pytest.mark.parametrize("bom,inline", [(True, False), (False, True), (True, True)])
@@ -99,6 +172,45 @@ def test_notices_only_for_configured_desktops_and_carry_across_upgrades(home, mo
         monkeypatch.setattr(server, "VERSION", version)
         server._dismiss_reconnect("vscode", version)
         assert [row["name"] for row in server._reconnect_notices()] == ["claude-desktop"]
+
+
+def test_dismiss_uses_detected_codex_identity(home, monkeypatch):
+    monkeypatch.setattr(server, "_settings_path", lambda: home / "settings.json")
+    agent = dict(name="codex", label="Codex", installed=True, connected=True)
+    cache = setup.DetectionCache()
+    monkeypatch.setattr(server, "_setup_clients", cache)
+    monkeypatch.setattr(server, "_detect_ai_clients", lambda: [agent])
+    path = home / setup.FILENAME
+    path.write_text(json.dumps({"helper_version": server.VERSION, "previous_clients": {"ChatGPT": 1}}))
+
+    assert server._reconnect_notices() == []
+    with pytest.raises(ValueError):
+        server._dismiss_reconnect("codex", server.VERSION)
+    assert apps.reconnect_ids(home) == {"chatgpt"}
+
+    agent["label"] = "ChatGPT"
+    cache.invalidate()
+    notice, = server._reconnect_notices()
+    server._dismiss_reconnect(notice["name"], notice["release"])
+    cache.invalidate()
+    assert server._reconnect_notices() == []
+    assert setup._read(path)["dismissed"] == ["chatgpt"]
+
+
+def test_status_uses_detected_labels_only_for_matching_receipts(home, monkeypatch):
+    monkeypatch.setattr(server, "_settings_path", lambda: home / "settings.json")
+    monkeypatch.setattr(server, "_get_index", Mock())
+    monkeypatch.setattr(server, "_setup_clients", setup.DetectionCache())
+    monkeypatch.setattr(server, "_detect_ai_clients", lambda: [
+        dict(name="codex", label="ChatGPT", installed=True),
+        dict(name="vscode", label="VS Code - Insiders", installed=True)])
+    (home / setup.FILENAME).write_text(json.dumps({"clients": {
+        "chatgpt": 1, "codex-mcp-client": 2, "code - insiders": 3, "Other": 4}}))
+
+    seen = server._setup_status_payload()["ai"]["seen"]
+    assert {r["name"]: r["label"] for r in seen} == {
+        "chatgpt": "ChatGPT", "codex-mcp-client": "Codex",
+        "code - insiders": "VS Code - Insiders", "Other": "Other"}
 
 
 def test_empty_store_and_older_squirrel_image(home, monkeypatch):

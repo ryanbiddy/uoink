@@ -10,15 +10,17 @@ import re
 import threading
 import time
 
-from uoink_usage import CLIENTS
+from uoink_core.storage import read_checked_bytes
+from uoink_usage import CLIENTS, SEMVER
 
 log = logging.getLogger(__name__)
 FILENAME = "setup-status.json"
 COMPLETE = ".setup-complete"
+LEGACY_COMPLETE = ".first-run-done"
 MAX_CLIENTS = 32
 LABELS = {"claude-desktop": "Claude Desktop", "claude-code": "Claude Code",
           "cursor": "Cursor", "cline": "Cline", "continue": "Continue",
-          "codex": "Codex", "vscode": "VS Code"}
+          "codex": "Codex", "chatgpt": "ChatGPT", "vscode": "VS Code"}
 _queue = queue.SimpleQueue()
 _worker = None
 _pending = set()
@@ -120,9 +122,31 @@ def evidence(root):
         seen, key=lambda item: item["last_seen_at"], reverse=True)
 
 
+def setup_complete(sentinel: Path) -> bool:
+    return sentinel.is_file() or sentinel.with_name(LEGACY_COMPLETE).is_file()
+
+
+def migrate_legacy_completion(root, atomic_write):
+    """Carry the old splash version into the setup marker under the receipt lock."""
+    complete = root / COMPLETE
+    legacy = root / LEGACY_COMPLETE
+    if not legacy.is_file():
+        return
+    if not complete.is_file():
+        try:
+            version = read_checked_bytes(root, legacy, limit=1024).decode("utf-8-sig").strip()
+        except (OSError, ValueError):
+            version = ""
+        atomic_write(complete, version + "\n" if SEMVER.fullmatch(version) else "", root=root)
+    try:
+        legacy.unlink()
+    except OSError:
+        pass  # Retry cleanup on the next startup.
+
+
 def reset(root: Path):
     """Called after stopping the helper during uninstall."""
-    for name in (FILENAME, "setup-status.lock", COMPLETE, ".extension-loaded"):
+    for name in (FILENAME, "setup-status.lock", COMPLETE, LEGACY_COMPLETE, ".extension-loaded"):
         (root / name).unlink(missing_ok=True)
 
 

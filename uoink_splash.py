@@ -22,7 +22,7 @@ HERE = Path(__file__).parent.resolve()
 sys.path.insert(0, str(HERE))
 import uoink_install_isolation as _install_isolation  # noqa: E402
 _install_isolation.apply_from_process()
-from uoink_setup_status import COMPLETE
+from uoink_setup_status import COMPLETE, setup_complete
 from uoink_browser import (BROWSER_CATALOG, _available_browsers, _browser_by_id, _browser_descriptor,
                            _browser_executable, _browser_from_prog_id, _preferred_browser)
 
@@ -419,7 +419,7 @@ def main() -> int:
     if sys.platform == "darwin":
         return _main_mac()
     sentinel = _sentinel_path()
-    if sentinel.is_file():
+    if setup_complete(sentinel):
         return 0
     try:
         import webview  # pywebview
@@ -503,7 +503,7 @@ def _main_mac() -> int:
     from helper.mac_ui import watch_parent
     watch_parent()
     sentinel = _sentinel_path()
-    if sentinel.is_file():
+    if setup_complete(sentinel):
         return 0
     # HTTP serving starts after the subprocess is admitted. Wait briefly for
     # it instead of showing a startup error during that ordinary race.

@@ -305,10 +305,114 @@ def deeplink(client: str, app_dir: Path, python: Path, isolation_args=(), toolse
     raise ValueError("deeplinks require cursor or vscode")
 
 
+def entry_runs_uoink_mcp(command: str, args: list[str], app_dir: Path, isolation_args) -> bool:
+    """Match `uoink mcp` by its PATH name, through `cmd /c`, or by this install's launcher."""
+    import ntpath
+    import posixpath
+    windows = sys.platform == "win32"
+    paths = ntpath if windows else posixpath
+    if (windows and len(args) > 1 and args[0].lower() == "/c"
+            and paths.normcase(paths.basename(command)) in ("cmd", "cmd.exe")):
+        # Clients that start no shell reach the .cmd launcher through cmd /c.
+        command, args = args[1], args[2:]
+    if args != ["mcp", *isolation_args]:
+        return False
+    if paths.normcase(command) in (("uoink", "uoink.cmd") if windows else ("uoink",)):
+        command = _path_executable(command)
+        if not command:
+            return False
+    elif not paths.isabs(command):
+        return False
+    resources = bundle_resources(app_dir)
+    if resources is not None:
+        # The bundle's Resources/uoink starts the app, which never routes to the CLI.
+        launchers = [resources.parent / "Helpers/uoink"]
+    else:
+        name = "uoink.cmd" if windows else "uoink"
+        launchers = [app_dir / "cli" / name, app_dir / name]
+    # Follow a PATH symlink back to the launcher, like the one the Mac guide creates.
+    actual = paths.normcase(paths.realpath(command))
+    return any(actual == paths.normcase(paths.realpath(str(launcher))) for launcher in launchers)
+
+
+REMOTE_KEYS = ("url", "serverUrl", "httpUrl", "headers")
+
+
+def entry_launches_uoink(entry, runs_uoink_mcp, stdio_command) -> bool:
+    """Match this install's stdio launch, regardless of the user's entry name."""
+    if not isinstance(entry, dict) or entry.get("disabled") is True or entry.get("enabled") is False:
+        return False
+    if any(key in entry for key in REMOTE_KEYS):
+        return False  # Half remote, half stdio: Connect rewrites it.
+    actual_args = entry.get("args")
+    if not isinstance(entry.get("command"), str) or not isinstance(actual_args, list):
+        return False
+    if not all(isinstance(arg, str) for arg in actual_args) or entry.get("type", "stdio") != "stdio":
+        return False
+    if runs_uoink_mcp(entry["command"], actual_args):
+        return True
+    try:
+        command, args = stdio_command()
+    except OSError:
+        # An incomplete app bundle has no launcher to match; detection must not fail the scan.
+        return False
+    if len(actual_args) != len(args):
+        return False
+    import ntpath
+    import posixpath
+    paths = ntpath if sys.platform == "win32" else posixpath
+    normalize = lambda value: paths.normcase(paths.normpath(value))
+    return (normalize(entry["command"]) == normalize(command)
+            and all(normalize(actual) == normalize(expected) if paths.isabs(expected)
+                    else actual == expected for actual, expected in zip(actual_args, args)))
+
+
 def claude_add_argv(entry: dict) -> list[str]:
     env_flags = [part for key, value in entry["env"].items() for part in ("-e", f"{key}={value}")]
     return ["claude", "mcp", "add", "--scope", "user", *env_flags, "--transport", "stdio",
             "uoink", "--", entry["command"], *entry["args"]]
+
+
+def claude_config_path() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+
+
+def _claude_user_entry() -> dict | None:
+    from agent_config_writer import ConfigError
+    try:
+        config = json.loads(claude_config_path().read_text(encoding="utf-8-sig"))
+        servers = config.get("mcpServers", {}) if isinstance(config, dict) else None
+        if not isinstance(servers, dict) or ("uoink" in servers and not isinstance(servers["uoink"], dict)):
+            raise ValueError
+        return servers.get("uoink")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        raise ConfigError("Could not read the MCP servers in your Claude Code settings.", 409) from None
+
+
+def connect_claude_code(entry: dict, app_dir: Path, isolation_args, yes: bool, *, background=False,
+                        toolset_chosen=False) -> int:
+    """Add or repair the user-scope entry. A working entry keeps its toolset unless one was chosen."""
+    previous = _claude_user_entry()
+    add = claude_add_argv(entry)
+    if previous is None:
+        return _run_add(add, "Claude Code", yes=yes, background=background)
+
+    def runs_uoink_mcp(command, args):
+        return entry_runs_uoink_mcp(command, args, app_dir, isolation_args)
+
+    previous_env = previous.get("env", {})
+    if (isinstance(previous_env, dict)
+            and (not toolset_chosen or previous_env.get("UOINK_MCP_TOOLSET", "full")
+                 == entry["env"].get("UOINK_MCP_TOOLSET", "full"))
+            and entry_launches_uoink(previous, runs_uoink_mcp, lambda: (entry["command"], entry["args"]))):
+        if not background:
+            print("Claude Code is already connected to Uoink.")
+        return 0
+    if not background:
+        print("Replace the uoink server in your Claude Code user settings.", file=sys.stderr)
+    return _run_add(add, "Claude Code", yes=yes, background=background, previous=previous)
 
 
 def render(client: str, app_dir: Path, python: Path, isolation_args=(), toolset=None) -> str:
@@ -392,14 +496,51 @@ def _confirmed(yes: bool) -> bool:
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
-def _path_folders():
-    cwd = Path.cwd().resolve()
-    for entry in os.get_exec_path():
+SYSTEM_COMMAND_FOLDERS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
+
+
+def _resolved_cwd() -> Path | None:
+    try:
+        return Path.cwd().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def command_folders(search_path: str | None = None, *, for_link_install: bool = False) -> list[Path]:
+    """Search PATH first, then common command locations omitted by GUI launches."""
+    entries = os.get_exec_path() if search_path is None else search_path.split(os.pathsep)
+    path_count = len(entries)
+    if sys.platform in ("darwin", "linux"):
+        try:
+            home = Path.home()
+        except (OSError, RuntimeError):
+            pass
+        else:
+            user_bins = (home / ".local/bin", home / "bin")
+            usual = (*SYSTEM_COMMAND_FOLDERS, *user_bins) if for_link_install else (*user_bins, *SYSTEM_COMMAND_FOLDERS)
+            entries.extend(map(str, usual))
+    folders = []
+    seen = {_resolved_cwd()}
+    for index, entry in enumerate(entries):
         if os.name == "nt" and entry.startswith('"') and entry.endswith('"'):
             entry = entry[1:-1]
         folder = Path(entry)
-        if folder.is_absolute() and folder.resolve() != cwd:
-            yield folder
+        if not folder.is_absolute():
+            continue
+        try:
+            resolved = folder.resolve()
+            if index >= path_count:
+                if not folder.is_dir():
+                    continue
+                # The link installer checks all names for conflicts before checking write permissions.
+                if not for_link_install and (folder.stat().st_mode | resolved.stat().st_mode) & 0o002:
+                    continue
+        except (OSError, RuntimeError):
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            folders.append(folder)
+    return folders
 
 
 def _path_executable(name: str) -> str | None:
@@ -408,8 +549,8 @@ def _path_executable(name: str) -> str | None:
         # Python 3.11's which() does not apply PATHEXT to absolute paths.
         extensions = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
         names = [name + ext for ext in extensions if ext in {".exe", ".com", ".bat", ".cmd"}]
-    cwd = Path.cwd().resolve()
-    for folder in _path_folders():
+    cwd = _resolved_cwd()
+    for folder in command_folders():
         for candidate in names:
             path = folder / candidate
             if (path.is_file() and shutil.which(str(path))
@@ -449,7 +590,7 @@ def _npm_claude_command(shim: Path) -> list[str] | None:
             return None
     local_node = shim.with_name("node.exe")
     node = str(local_node) if local_node.is_file() else _path_executable("node.exe")
-    if not node or Path(node).resolve().parent == Path.cwd().resolve():
+    if not node or Path(node).resolve().parent == _resolved_cwd():
         raise ValueError("The npm launcher needs node.exe. Add Node to PATH and try again.")
     return [node, str(script)]
 
@@ -461,46 +602,95 @@ def _batch_argument(arg: str) -> str:
     return '"' + arg + "\\" * trailing + '"'
 
 
-def _run_add(argv: list[str], label: str, yes: bool, *, background: bool = False) -> int:
-    executable = _path_executable(argv[0])
+def _client_launcher(name: str) -> list[str]:
+    executable = _path_executable(name)
     if executable is None:
-        print(f"{argv[0]} was not found on PATH. Run the printed command after installing it.", file=sys.stderr)
-        return 1
-    command = [executable, *argv[1:]]
+        raise ValueError(f"{name} was not found on PATH. Run the printed command after installing it.")
+    if sys.platform == "win32" and Path(executable).suffix.lower() in {".bat", ".cmd"}:
+        return _npm_claude_command(Path(executable)) or [executable]
+    return [executable]
+
+
+class _BatchArgumentError(ValueError):
+    """The Windows batch launcher cannot forward an argument safely."""
+
+
+def _client_command(command: list[str], background: bool):
     options = ({"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if background else {})
-    if sys.platform == "win32" and Path(executable).suffix.lower() in {".bat", ".cmd"}:
+    if sys.platform == "win32" and Path(command[0]).suffix.lower() in {".bat", ".cmd"}:
         if any(c in arg for arg in command for c in ",;&|<>^%\"'!()\r\n"):
-            print("Run the printed command in PowerShell to use this batch launcher with these paths.", file=sys.stderr)
-            return 1
-        native = _npm_claude_command(Path(executable))
-        if native:
-            command = [*native, *argv[1:]]
-        else:
-            # /s removes the outer quote pair, leaving the shim and argument quotes intact.
-            system_root = Path(os.environ.get("SystemRoot", ""))
-            if not system_root.is_absolute():
-                raise ValueError("Couldn't locate the Windows command processor.")
-            options["executable"] = str(system_root / "System32/cmd.exe")
-            options["env"] = {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1",
-                              "PATH": os.pathsep.join(map(str, _path_folders()))}
-            inner = " ".join(_batch_argument(arg) for arg in command)
-            command = f'cmd.exe /d /s /c "{inner}"'
-    if not _confirmed(yes):
-        print("Cancelled.", file=sys.stderr)
-        return 1
+            raise _BatchArgumentError("Run the printed command in PowerShell to use this batch launcher with these paths.")
+        # /s removes the outer quote pair, leaving the shim and argument quotes intact.
+        system_root = Path(os.environ.get("SystemRoot", ""))
+        if not system_root.is_absolute():
+            raise ValueError("Couldn't locate the Windows command processor.")
+        options["executable"] = str(system_root / "System32/cmd.exe")
+        options["env"] = {**os.environ, "NoDefaultCurrentDirectoryInExePath": "1",
+                          "PATH": os.pathsep.join(map(str, command_folders()))}
+        inner = " ".join(_batch_argument(arg) for arg in command)
+        command = f'cmd.exe /d /s /c "{inner}"'
+    return command, options
+
+
+def _run_client_command(prepared, label: str, background: bool) -> int:
+    command, options = prepared
     try:
         result = subprocess.run(command, shell=False, timeout=30, **options)
     except subprocess.TimeoutExpired:
-        print(f"{label} did not finish within 30 seconds. Check its server list before retrying.", file=sys.stderr)
-        return 1
-    if result.returncode:
-        print(f"{label} could not add Uoink (exit {result.returncode}).", file=sys.stderr)
-        return 1
-    if label == "Claude Code":
-        print("Restart Claude Code, then ask it: what's in my Uoink library?")
+        error = f"{label} did not finish within 30 seconds. Check its server list before retrying."
+    except OSError:
+        error = f"Could not start {label}."
     else:
-        print("Run odr.exe list to check that Uoink is registered.")
+        if not result.returncode:
+            return 0
+        error = f"{label} exited with code {result.returncode}."
+    if not background:
+        print(error, file=sys.stderr)
+    return 1
+
+
+def _run_add(argv: list[str], label: str, yes: bool, *, background: bool = False, previous: dict | None = None) -> int:
+    from agent_config_writer import ConfigError
+    if background and not yes:
+        return 1
+    try:
+        launcher = _client_launcher(argv[0])
+        add = _client_command([*launcher, *argv[1:]], background)
+        if previous is not None:
+            scope = ["--scope", "user", "uoink"]
+            remove = _client_command([*launcher, "mcp", "remove", *scope], background)
+            # Check that this launcher can pass the original JSON before removing anything.
+            # Claude may echo its arguments, so silence its output during restoration.
+            restore = _client_command([*launcher, "mcp", "add-json", *scope, json.dumps(previous)], True)
+    except (ValueError, OSError) as exc:
+        if isinstance(exc, _BatchArgumentError) and previous is not None:
+            hint = "Run uoink connect claude-code to print the add command. " if background else ""
+            raise ConfigError(hint + "In PowerShell, run claude mcp remove --scope user uoink, "
+                              "then run the printed add command.", 409) from None
+        if not background:
+            print(str(exc), file=sys.stderr)
+        return 1
+    if not _confirmed(yes):
+        print("Cancelled.", file=sys.stderr)
+        return 1
+    if previous is not None:
+        if _claude_user_entry() != previous:
+            raise ConfigError("The uoink entry in Claude Code changed. Try connecting again.", 409)
+        if _run_client_command(remove, label, background):
+            return 1
+    if _run_client_command(add, label, background):
+        if previous is not None:
+            if _run_client_command(restore, label, background):
+                raise ConfigError("Claude Code could not add Uoink or restore its previous entry. Check its server list.", 409)
+            if not background:
+                print("The previous entry was put back.", file=sys.stderr)
+        return 1
+    if not background:
+        if label == "Claude Code":
+            print("Restart Claude Code, then ask it: what's in my Uoink library?")
+        else:
+            print("Run odr.exe list to check that Uoink is registered.")
     return 0
 
 
@@ -560,8 +750,7 @@ def connect_recipe(client: str, app_dir: Path, python: Path, isolation_args, too
     if client == "claude-code":
         print(recipe_text, flush=True)
         entry = server_entry(client, app_dir, python, isolation_args, toolset)
-        print("+ Add the uoink server to your Claude Code user settings.", file=sys.stderr)
-        return _run_add(claude_add_argv(entry), label, yes)
+        return connect_claude_code(entry, app_dir, isolation_args, yes, toolset_chosen=toolset is not None)
     paths = claude_desktop_paths() if client == "claude-desktop" else [path]
     if client == "claude-desktop" and claude_extension_installed():
         print("The Uoink extension is already installed in Claude Desktop.")

@@ -407,8 +407,7 @@ SUBPROCESS_KW = ({"creationflags": CREATE_NO_WINDOW} if sys.platform == "win32"
 
 
 def _splash_should_spawn(sentinel: Path) -> bool:
-    """Legacy version receipts only meant the old splash had opened."""
-    return not sentinel.is_file()
+    return not setup_status.setup_complete(sentinel)
 
 # ---- Hardening limits (P1-3 / P1-4) ---------------------------------------
 MAX_BODY_BYTES = 64 * 1024            # 64KB POST body cap
@@ -17081,7 +17080,7 @@ def _agent_client_specs() -> list[dict]:
     paths whose existence means "this client is installed". Continue's current
     YAML config needs manual merging; the JSON writer must not modify it."""
     from agent_config_writer import claude_desktop_paths, cline_config, cline_storage, roaming_dir
-    from uoink_connect import _path_executable
+    from uoink_connect import _path_executable, claude_config_path
     from agent_config_writer import codex_config
     from uoink_client_apps import launch_target, mac_bundles
     home = Path.home()
@@ -17094,7 +17093,7 @@ def _agent_client_specs() -> list[dict]:
     desktop = mac_bundles("codex") if sys.platform == "darwin" else launch_target("codex")
     return [
         {
-            "name": "claude-code", "label": "Claude Code", "config_path": home / ".claude.json",
+            "name": "claude-code", "label": "Claude Code", "config_path": claude_config_path(),
             "markers": [Path(claude_cli)] if claude_cli else [],
             "cli": claude_cli,
         },
@@ -17163,62 +17162,13 @@ def _uoink_mcp_entry() -> dict:
 
 
 def _entry_runs_uoink_mcp(command: str, args: list[str]) -> bool:
-    """Match `uoink mcp` by its PATH name, through `cmd /c`, or by this install's launcher."""
-    import ntpath
-    import posixpath
-    windows = sys.platform == "win32"
-    paths = ntpath if windows else posixpath
-    if (windows and len(args) > 1 and args[0].lower() == "/c"
-            and paths.normcase(paths.basename(command)) in ("cmd", "cmd.exe")):
-        # Clients that start no shell reach the .cmd launcher through cmd /c.
-        command, args = args[1], args[2:]
-    if args != ["mcp", *_install_isolation.child_argv()]:
-        return False
-    if paths.normcase(command) in (("uoink", "uoink.cmd") if windows else ("uoink",)):
-        from uoink_connect import _path_executable
-        command = _path_executable(command)
-        if not command:
-            return False
-    elif not paths.isabs(command):
-        return False
-    from uoink_connect import bundle_resources
-    resources = bundle_resources(HERE)
-    if resources is not None:
-        # The bundle's Resources/uoink starts the app, which never routes to the CLI.
-        launchers = [resources.parent / "Helpers/uoink"]
-    else:
-        name = "uoink.cmd" if windows else "uoink"
-        launchers = [HERE / "cli" / name, HERE / name]
-    # Follow a PATH symlink back to the launcher, like the one the Mac guide creates.
-    actual = paths.normcase(paths.realpath(command))
-    return any(actual == paths.normcase(paths.realpath(str(launcher))) for launcher in launchers)
+    from uoink_connect import entry_runs_uoink_mcp
+    return entry_runs_uoink_mcp(command, args, HERE, _install_isolation.child_argv())
 
 
 def _entry_launches_uoink(entry) -> bool:
-    """Match this install's stdio launch, regardless of the user's entry name."""
-    if not isinstance(entry, dict) or entry.get("disabled") is True or entry.get("enabled") is False:
-        return False
-    actual_args = entry.get("args")
-    if not isinstance(entry.get("command"), str) or not isinstance(actual_args, list):
-        return False
-    if not all(isinstance(arg, str) for arg in actual_args) or entry.get("type", "stdio") != "stdio":
-        return False
-    if _entry_runs_uoink_mcp(entry["command"], actual_args):
-        return True
-    try:
-        command, args = _mcp_stdio_command()
-    except OSError:
-        # An incomplete app bundle has no launcher to match; detection must not fail the scan.
-        return False
-    if len(actual_args) != len(args):
-        return False
-    import ntpath
-    import posixpath
-    paths = ntpath if sys.platform == "win32" else posixpath
-    normalize = lambda value: paths.normcase(paths.normpath(value))
-    return (normalize(entry["command"]) == normalize(command)
-            and all(normalize(actual) == normalize(expected) if paths.isabs(expected)
-                    else actual == expected for actual, expected in zip(actual_args, args)))
+    from uoink_connect import entry_launches_uoink
+    return entry_launches_uoink(entry, _entry_runs_uoink_mcp, _mcp_stdio_command)
 
 
 def _client_is_connected(config_path: Path, section="mcpServers") -> bool:
@@ -17356,13 +17306,13 @@ def _record_setup_seen(kind, name):
 
 
 def _reconnect_notices():
-    from uoink_client_apps import DESKTOP_IDS, reconnect_ids
+    from uoink_client_apps import DESKTOP_IDS, reconnect_ids, reconnect_key
     pending = reconnect_ids(_settings_path().parent)
     if not pending:
         return []
     notices = []
     for agent in _setup_clients.get(_detect_ai_clients)["agents"]:
-        key = "chatgpt" if agent["name"] == "codex" and agent["label"] == "ChatGPT" else agent["name"]
+        key = reconnect_key(agent)
         if (key in DESKTOP_IDS and key in pending and agent["installed"]
                 and (agent["connected"] or agent.get("extension_installed"))):
             notices.append(dict(agent, release=VERSION))
@@ -17370,9 +17320,12 @@ def _reconnect_notices():
 
 
 def _dismiss_reconnect(name, release):
-    from uoink_client_apps import DESKTOP_IDS
-    key = "chatgpt" if name == "codex" else name
-    if not isinstance(key, str) or key not in DESKTOP_IDS or release != VERSION:
+    from uoink_client_apps import DESKTOP_IDS, reconnect_key
+    if release != VERSION or name not in AGENT_CLIENTS:
+        raise ValueError("The reconnect notice changed. Refresh and try again.")
+    agents = _setup_clients.get(_detect_ai_clients)["agents"]
+    key = next((reconnect_key(agent) for agent in agents if agent["name"] == name), None)
+    if key not in DESKTOP_IDS:
         raise ValueError("The reconnect notice changed. Refresh and try again.")
     root = _settings_path().parent
     path = root / setup_status.FILENAME
@@ -17386,19 +17339,34 @@ def _dismiss_reconnect(name, release):
 
 
 def _setup_status_payload():
+    from uoink_client_apps import reconnect_key
     root = _settings_path().parent
     extension, seen = setup_status.evidence(root)
+    detected = _setup_clients.get(_detect_ai_clients)
+    labels = {reconnect_key(agent): agent["label"] for agent in detected["agents"]}
     for receipt in seen:
-        if receipt["name"].lower() == "chatgpt":
-            receipt["label"] = "ChatGPT"
+        key = uoink_usage.CLIENTS.get(receipt["name"].lower())
+        receipt["label"] = labels.get(key, receipt["label"])
     return {"extension": extension, "saves": _get_index().setup_saves(),
-            "ai": {"seen": seen, "detected": _setup_clients.get(_detect_ai_clients)}}
+            "ai": {"seen": seen, "detected": detected}}
 
 
 def _connect_ai_client(name: str) -> dict:
     """Merge Uoink into every active config selected by the dashboard."""
     from agent_config_writer import ConfigError, apply_edits, plan_edit, plan_codex_edit, claude_extension_installed
     from uoink_connect import python_command, server_entry
+    # Claude manages its own settings. Scanning the other clients here also looks up its CLI twice.
+    if (name or "").strip().lower() == "claude-code":
+        from uoink_connect import claude_config_path, connect_claude_code
+        flags = _install_isolation.child_argv()
+        entry = server_entry("claude-code", HERE, python_command(HERE), flags)
+        if connect_claude_code(entry, HERE, flags, yes=True, background=True):
+            from uoink_connect import _claude_user_entry
+            if _claude_user_entry() is not None:
+                raise ConfigError("Claude Code could not replace its Uoink entry. The earlier entry is still there. "
+                                  "Run uoink connect claude-code in your terminal to see the steps.", 409)
+            raise ConfigError("Claude Code could not add Uoink. Copy the command and run it in your terminal.", 409)
+        return {"client": "claude-code", "label": "Claude Code", "config_path": str(claude_config_path())}
     spec = _agent_client_spec(name)
     if spec is None:
         raise ConfigError("That AI client is not supported.", 404)
@@ -17406,13 +17374,6 @@ def _connect_ai_client(name: str) -> dict:
         return {"client": name, "label": spec["label"], "action": "extension_installed"}
     if name == "vscode":
         return {"client": name, "label": spec["label"], "install_link": _mcp_config_payload()["install_links"][name]}
-    if spec["name"] == "claude-code":
-        name = spec["name"]
-        from uoink_connect import _run_add, claude_add_argv
-        entry = server_entry(name, HERE, python_command(HERE), _install_isolation.child_argv())
-        if _run_add(claude_add_argv(entry), spec["label"], yes=True, background=True):
-            raise ConfigError("Claude Code could not add Uoink. Copy the command and run it in your terminal.", 409)
-        return {"client": name, "label": spec["label"], "config_path": str(spec["config_path"])}
     if spec.get("manual_only"):
         raise ConfigError("Continue uses YAML configuration. Run 'uoink connect continue' "
                           "and follow its merge instructions. Nothing was changed.", 409)
@@ -29032,8 +28993,6 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
         splash_spawned = False
         try:
             _splash_sentinel = DATA_ROOT / setup_status.COMPLETE
-            # A quiet start leaves the sentinel alone, so the next normal
-            # start still shows this version's splash.
             if not quiet and _splash_should_spawn(_splash_sentinel):
                 _splash_script = str(HERE / "uoink_splash.py")
                 _splash_pyw = str(_bundled_interpreter(gui=True) or sys.executable)

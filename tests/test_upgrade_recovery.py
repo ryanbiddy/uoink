@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('scenario,exit_code,events', [
     ('stop-fails', 1, ['stop-intent']),
     ('still-bound', 1, ['stop-intent', 'process-query', 'kill-owned']),
-    ('kill-frees', 0, ['stop-intent', 'process-query', 'kill-owned', 'clear-sentinel']),
-    ('free', 0, ['stop-intent', 'process-query', 'kill-owned', 'clear-sentinel']),
+    ('kill-frees', 0, ['stop-intent', 'process-query', 'kill-owned']),
+    ('free', 0, ['stop-intent', 'process-query', 'kill-owned']),
 ])
 def test_upgrade_prep_blocks_setup_when_stop_or_port_release_fails(tmp_path, scenario, exit_code, events):
     app = tmp_path / 'Install with spaces'

@@ -32,6 +32,8 @@ def test_dashboard_connect_feedback():
 def home(tmp_path, monkeypatch):
     root = tmp_path / "client home"
     root.mkdir()
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(recipes, "SYSTEM_COMMAND_FOLDERS", (root / "opt/homebrew/bin", root / "usr/local/bin"))
     for key, path in {"HOME": root, "USERPROFILE": root, "APPDATA": root / "Roaming",
                       "LOCALAPPDATA": root / "Local", "XDG_CONFIG_HOME": root / ".config",
                       "COPILOT_HOME": root / ".copilot"}.items():
@@ -214,6 +216,253 @@ def test_missing_claude_prints_command(home, monkeypatch, capsys):
     assert "Restart" not in output.out
 
 
+@pytest.mark.parametrize("surface", ["dashboard", "cli"])
+@pytest.mark.parametrize("case", ["current", "launcher", "stale", "add_failed", "remove_failed", "restore_failed"])
+def test_claude_repairs_user_entry(home, monkeypatch, capsys, surface, case):
+    from types import SimpleNamespace
+
+    # Another server and a project-scoped entry must never affect the user-scope repair.
+    path = home / ".claude.json"
+    if case == "launcher":
+        config_dir = home / "claude settings"
+        config_dir.mkdir()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        path = config_dir / ".claude.json"
+    expected = recipes.server_entry("claude-code", cli.APP_DIR, recipes.python_command(cli.APP_DIR),
+                                    cli.isolation.child_argv())
+    old = {"type": "http", "url": "https://old.example.test", "headers": {"X-Option": "fixture-private"}}
+    if case == "current":
+        old = dict(expected, autoApprove=["search"])
+    elif case == "launcher":
+        old = {"command": "uoink", "args": ["mcp", *cli.isolation.child_argv()]}
+    path.write_text(json.dumps({"mcpServers": {"other": expected, "uoink": old},
+                                "projects": {"sample": {"mcpServers": {"uoink": expected}}}}),
+                    encoding="utf-8")
+    before = path.read_bytes()
+    launcher = cli.APP_DIR / "cli" / ("uoink.cmd" if os.name == "nt" else "uoink")
+    lookups = []
+
+    def executable(name):
+        if name == "uoink":
+            return str(launcher)
+        assert name == "claude"
+        lookups.append(name)
+        return str(home / f"claude-{len(lookups)}.exe")
+
+    monkeypatch.setattr(recipes, "_path_executable", executable)
+    calls = []
+
+    def run(argv, **options):
+        assert options["shell"] is False
+        assert argv[0] == str(home / "claude-1.exe")
+        assert argv[1] == "mcp" and argv[3:5] == ["--scope", "user"]
+        calls.append(argv[2:])
+        if argv[2] == "remove":
+            assert argv[5:] == ["uoink"]
+            return SimpleNamespace(returncode=int(case == "remove_failed"))
+        if argv[2] == "add-json":
+            assert argv[5] == "uoink" and json.loads(argv[6]) == old
+            assert options["stdout"] == options["stderr"] == subprocess.DEVNULL
+            return SimpleNamespace(returncode=int(case == "restore_failed"))
+        assert argv[2:] == recipes.claude_add_argv(expected)[2:]
+        return SimpleNamespace(returncode=int(len(calls) == 1 or case in {"add_failed", "restore_failed"}))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    failed = case in {"add_failed", "remove_failed", "restore_failed"}
+    restore_error = "or restore its previous entry"
+    if surface == "cli":
+        assert connect("claude-code", "--write", "--yes") == int(failed)
+    elif failed:
+        # The earlier entry is still in the file, so the dashboard must not suggest a bare add.
+        with pytest.raises(writer.ConfigError, match=restore_error if case == "restore_failed"
+                           else "earlier entry is still there.*uoink connect claude-code"):
+            server._connect_ai_client("claude-code")
+    else:
+        assert server._connect_ai_client("claude-code")["client"] == "claude-code"
+    operations = {"current": [], "launcher": [], "stale": ["remove", "add"],
+                  "add_failed": ["remove", "add", "add-json"], "remove_failed": ["remove"],
+                  "restore_failed": ["remove", "add", "add-json"]}
+    assert [argv[0] for argv in calls] == operations[case]
+    assert lookups == (["claude"] if calls else [])
+    assert path.read_bytes() == before  # Only the Claude CLI may write this file.
+    output = capsys.readouterr()
+    assert "fixture-private" not in output.out + output.err
+    if surface == "dashboard":
+        assert output.out == output.err == ""
+    elif case == "add_failed":
+        assert "previous entry was put back" in output.err
+    elif case == "restore_failed":
+        assert restore_error in output.err
+        calls.clear()
+        lookups.clear()
+        with pytest.raises(writer.ConfigError, match=restore_error):
+            recipes.connect_recipe("claude-code", cli.APP_DIR, recipes.python_command(cli.APP_DIR),
+                                   cli.isolation.child_argv(), None, write=True, yes=True)
+
+
+@pytest.mark.parametrize("old_toolset,requested,has_url", [
+    ("search", "full", False), ("full", "search", False), ("full", "full", True),
+])
+def test_claude_updates_toolset_or_mixed_transport(home, monkeypatch, old_toolset, requested, has_url):
+    path = home / ".claude.json"
+
+    def entry(toolset):
+        return recipes.server_entry("claude-code", cli.APP_DIR, recipes.python_command(cli.APP_DIR),
+                                    cli.isolation.child_argv(), toolset)
+
+    old = entry(old_toolset)
+    if has_url:
+        old["url"] = "https://old.example.test"
+    path.write_text(json.dumps({"mcpServers": {"uoink": old}}))
+    calls = []
+    expected = entry(requested)
+
+    def run(argv, **_options):
+        calls.append(argv[2])
+        if argv[2] == "add":
+            assert argv[1:] == recipes.claude_add_argv(expected)[1:]
+            path.write_text(json.dumps({"mcpServers": {"uoink": expected}}))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(recipes, "_path_executable", lambda _: str(home / "claude.exe"))
+    monkeypatch.setattr(subprocess, "run", run)
+    for _ in range(2):
+        assert connect("claude-code", "--toolset", requested, "--write", "--yes") == 0
+    assert calls == ["remove", "add"]
+
+
+@pytest.mark.parametrize("toolset,extra,flags,calls_expected", [
+    # No --toolset, from the CLI or the dashboard: a working entry keeps the toolset its owner picked.
+    ("search", {}, (), []),
+    ("search", {}, "dashboard", []),
+    # An explicit full matches an entry with no toolset variable and one that spells full out.
+    ("full", {}, ("--toolset", "full"), []),
+    ("full", {"env": {"UOINK_MCP_TOOLSET": "full", "KEEP": "1"}}, ("--toolset", "full"), []),
+    # Same toolset, but half remote: always rewritten.
+    ("full", {"headers": {"X": "1"}}, (), ["remove", "add"]),
+    ("full", {"serverUrl": "https://old.example.test"}, (), ["remove", "add"]),
+    ("full", {"httpUrl": "https://old.example.test"}, "dashboard", ["remove", "add"]),
+])
+def test_claude_keeps_chosen_toolset_unless_one_is_requested(home, monkeypatch, toolset, extra, flags, calls_expected):
+    path = home / ".claude.json"
+    old = recipes.server_entry("claude-code", cli.APP_DIR, recipes.python_command(cli.APP_DIR),
+                               cli.isolation.child_argv(), toolset)
+    old = old | extra | {"env": old["env"] | extra.get("env", {})}
+    path.write_text(json.dumps({"mcpServers": {"uoink": old}}))
+    calls = []
+
+    def run(argv, **_options):
+        calls.append(argv[2])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(recipes, "_path_executable", lambda _: str(home / "claude.exe"))
+    monkeypatch.setattr(subprocess, "run", run)
+    if flags == "dashboard":
+        assert server._connect_ai_client("claude-code")["client"] == "claude-code"
+    else:
+        assert connect("claude-code", *flags, "--write", "--yes") == 0
+    assert calls == calls_expected
+
+
+@pytest.mark.parametrize("surface", ["cli", "dashboard"])
+def test_claude_batch_repair_gives_both_commands(home, monkeypatch, capsys, surface):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(home / "windows"))
+    path = home / ".claude.json"
+    before = b'{"mcpServers":{"uoink":{"command":"old","args":["fixture-private"]}}}'
+    path.write_bytes(before)
+    monkeypatch.setattr(recipes, "_path_executable", lambda _: str(home / "claude.bat"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("ran the batch launcher"))
+    if surface == "cli":
+        assert connect("claude-code", "--write", "--yes") == 1
+        output = capsys.readouterr()
+        assert "claude mcp add --scope user" in output.out
+        message = output.err
+    else:
+        with pytest.raises(writer.ConfigError) as error:
+            server._connect_ai_client("claude-code")
+        message = str(error.value)
+        assert "uoink connect claude-code" in message
+        output = capsys.readouterr()
+        assert output.out == output.err == ""
+    assert "PowerShell" in message and "claude mcp remove --scope user uoink" in message
+    assert "then run the printed add command" in message
+    assert "fixture-private" not in message
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("unreadable", [False, True], ids=["malformed", "unreadable"])
+def test_claude_rejects_unreadable_settings(home, monkeypatch, capsys, unreadable):
+    path = home / ".claude.json"
+    original = b"{}" if unreadable else b'{"mcpServers":!'
+    path.write_bytes(original)
+    if unreadable:
+        read = Path.read_text
+
+        def deny_config(p, *args, **kwargs):
+            if p == path:
+                raise PermissionError("fixture-private")
+            return read(p, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny_config)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("ran Claude"))
+    assert connect("claude-code", "--write", "--yes") == 1
+    message = capsys.readouterr().err
+    assert "Could not read the MCP servers in your Claude Code settings." in message
+    assert "fixture-private" not in message
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("case", ["success", "not_confirmed", "no_executable", "timeout", "os_error", "nonzero"])
+def test_claude_background_add_is_quiet(home, monkeypatch, capsys, case):
+    entry = recipes.server_entry("claude-code", cli.APP_DIR, recipes.python_command(cli.APP_DIR),
+                                 cli.isolation.child_argv())
+    monkeypatch.setattr(recipes, "_path_executable", lambda _: None if case == "no_executable" else str(home / "claude.exe"))
+    monkeypatch.setattr(sys, "stdin", Terminal("yes\n"))
+
+    def run(argv, **options):
+        assert case not in {"not_confirmed", "no_executable"}
+        assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
+        if case == "timeout":
+            raise subprocess.TimeoutExpired(argv, 30)
+        if case == "os_error":
+            raise OSError("cannot start")
+        return subprocess.CompletedProcess(argv, int(case == "nonzero"))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert recipes.connect_claude_code(entry, cli.APP_DIR, cli.isolation.child_argv(),
+                                       yes=case != "not_confirmed", background=True) == int(case != "success")
+    assert sys.stdin.tell() == 0
+    output = capsys.readouterr()
+    assert output.out == output.err == ""
+
+
+def test_claude_rechecks_user_entry_after_confirmation(home, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    config = home / ".claude.json"
+    config.write_text('{"mcpServers": {"uoink": {"command": "old"}}}')
+    changed = '{"mcpServers": {"uoink": {"command": "changed-elsewhere"}}}'
+    calls = []
+
+    def confirm(yes):
+        assert not yes
+        config.write_text(changed)
+        return True
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(recipes, "_path_executable", lambda _: str(home / "claude.exe"))
+    monkeypatch.setattr(recipes, "_confirmed", confirm)
+    monkeypatch.setattr(subprocess, "run", run)
+    assert connect("claude-code", "--write") == 1
+    assert calls == [] and config.read_text() == changed
+    assert "changed" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_claude_on_path_receives_exact_arguments(home, monkeypatch, capsys, exit_code):
     bin_dir = home / "bin"
@@ -392,6 +641,56 @@ def test_lookup_skips_cwd_and_relative_entries(home, monkeypatch, capsys):
     monkeypatch.setattr(shutil, "which", lambda *a, **kw: pytest.fail("searched outside an absolute PATH directory"))
     assert recipes._run_add(["claude"], "Claude Code", True) == 1
     assert "not found on PATH" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_bare_commands_with_a_gui_path(home, monkeypatch, platform):
+    from unittest.mock import Mock
+    import uoink_client_apps
+
+    system = home / "system-bin"
+    local = home / ".local/bin"
+    system.mkdir()
+    local.mkdir(parents=True)
+    for name in ("uoink", "claude"):
+        (local / name).touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(system))
+    monkeypatch.setattr(sys, "platform", platform)
+    # Model private POSIX directories and executable lookup even on a Windows host.
+    original_stat = Path.stat
+
+    def posix_stat(path, *args, **kwargs):
+        fields = list(original_stat(path, *args, **kwargs))
+        fields[0] &= ~0o002
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", posix_stat)
+    posix = Mock(wraps=os)
+    posix.name = "posix"
+    monkeypatch.setattr(recipes, "os", posix)
+    monkeypatch.setattr(shutil, "which", lambda path: path if Path(path).is_file() else None)
+    monkeypatch.setattr(uoink_client_apps, "mac_bundles", lambda _: [])
+    monkeypatch.setattr(server, "HERE", local)
+    args = ["mcp", *server._install_isolation.child_argv()]
+    config = home / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"uoink": {"command": "uoink", "args": args}}}))
+    assert server._client_is_connected(config)
+    assert server._agent_client_spec("claude-code")["cli"] == str(local / "claude")
+    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+    monkeypatch.setattr(subprocess, "run", run)
+    assert recipes._run_add(["claude", "mcp", "list"], "Claude Code", True) == 0
+    assert run.call_args.args[0] == [str(local / "claude"), "mcp", "list"]
+
+    # A different uoink earlier on PATH must still fail the install identity check.
+    (system / "uoink").touch(mode=0o755)
+    assert not server._client_is_connected(config)
+    for folder in (home / "bin", *recipes.SYSTEM_COMMAND_FOLDERS):
+        folder.mkdir(parents=True)
+    monkeypatch.setenv("PATH", os.pathsep.join(("", ".", str(system), str(home), str(local))))
+    assert recipes.command_folders() == [system, local, home / "bin", *recipes.SYSTEM_COMMAND_FOLDERS]
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PATH", str(system))
+    assert recipes._path_executable("claude") is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="npm Windows launcher")

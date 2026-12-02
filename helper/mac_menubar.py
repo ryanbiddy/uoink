@@ -14,6 +14,7 @@ import threading
 import webbrowser
 
 from helper import mac_ui
+import uoink_connect
 from uoink_tray import UoinkTray
 
 log = logging.getLogger("uoink.menubar")
@@ -38,32 +39,43 @@ def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
         return "Uoink couldn’t check the app’s location.", command
     if temporary:
         return "Move Uoink to Applications and open it there to install a lasting link.", command
-    directories = [Path(entry) for entry in search_path.split(os.pathsep)
-                   if entry and Path(entry).is_absolute()]
-    # Check the whole PATH before adding anything. Never shadow another install.
+    directories = uoink_connect.command_folders(search_path, for_link_install=True)
+    terminal_folders = {Path(entry) for entry in search_path.split(os.pathsep)}
+    # /etc/paths puts /usr/local/bin on every Terminal PATH. Homebrew's folder needs its shell setup.
+    terminal_folders.update(uoink_connect.SYSTEM_COMMAND_FOLDERS[1:])
+
+    def success(message, directory):
+        if directory in terminal_folders:
+            return f"{message}. In Terminal, run uoink status.", ""
+        export = f'export PATH={shlex.quote(str(directory))}:"$PATH"'
+        return f"{message} (add its folder to Terminal's PATH in ~/.zshrc).\n{export}", ""
+
+    # Check every folder before adding anything. Never shadow another install.
     for directory in directories:
         link = directory / "uoink"
         if os.path.lexists(link):
             try:
                 if link.samefile(launcher):
-                    return f"The command is already available at {link}. In Terminal, run uoink status.", ""
+                    return success(f"The command is already available at {link}", directory)
             except OSError:
                 pass  # A broken link belongs to its owner too.
             return f"There is already an entry at {link}.", command
     for directory in directories:
         try:
-            if not directory.is_dir() or directory.resolve().is_relative_to(bundle_root):
+            resolved_dir = directory.resolve()
+            if not directory.is_dir() or resolved_dir.is_relative_to(bundle_root):
                 continue
-            if directory.stat().st_mode & 0o002 or not os.access(directory, os.W_OK | os.X_OK):
+            mode = directory.stat().st_mode | resolved_dir.stat().st_mode
+            if mode & 0o002 or not os.access(directory, os.W_OK | os.X_OK):
                 continue
             link = directory / "uoink"
             link.symlink_to(launcher)  # Atomic and refuses an occupied name.
-            return f"Installed {link}. In Terminal, run uoink status.", ""
+            return success(f"Installed {link}", directory)
         except FileExistsError:
             return f"There is already an entry at {link}.", command
         except (OSError, RuntimeError):
             continue
-    return "Uoink couldn’t find a writable command folder on its PATH.", command
+    return "Uoink couldn’t find a writable folder on PATH or in the usual command folders.", command
 
 
 def show_install_command(A):

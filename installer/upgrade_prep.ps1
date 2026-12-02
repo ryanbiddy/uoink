@@ -1,25 +1,9 @@
-# Uoink installer upgrade prep -- stop the old helper + clear the splash
-# sentinel BEFORE the new files land. Invoked from installer\uoink.iss's
-# PrepareToInstall hook via Exec(powershell.exe). Shipped as Flags: dontcopy
-# so it lives in {tmp} during install and is never deployed to {app}.
+# The Windows installer's PrepareToInstall hook runs this script from {tmp}
+# before copying the new helper into {app}.
 #
-# Why this exists (two related v2.2.0 bugs both rooted in stale state):
-#
-#   Bug 1 -- the old pythonw.exe helper from the prior install keeps holding
-#   127.0.0.1:5179 after the user clicks Install. The new helper [Run]
-#   launches into a bound port, exits silently, and the user is stuck on
-#   the previous build until the next reboot. Hit on 2.1.0->2.1.1 and
-#   2.1.1->2.2.0.
-#
-#   Bug 2 -- the .first-run-done sentinel from the previous install lives at
-#   %LOCALAPPDATA%\Uoink\.first-run-done. The new helper sees it and skips
-#   the splash, so upgraders never get the "Uoink is running" confirmation.
-#
-# This script handles both. Failure to stop recovery or release the port
-# returns a nonzero exit so setup stops before replacing files. All actions
-# are logged to %TEMP%\uoink-upgrade-prep.log for post-mortem if a user
-# reports the new helper still not starting.
-
+# The old helper must release its port so the new helper can bind it.
+# Failure to stop recovery or release the port stops setup before it
+# replaces files. See %TEMP%\uoink-upgrade-prep.log for the result.
 #
 # Silent installs skip the finish page checkbox that starts the new helper.
 # When the old helper was answering on 5179 before this script stopped it,
@@ -185,23 +169,7 @@ if (-not $freedAfterKill) {
     exit 1
 }
 
-# ---- Step 4: clear the splash sentinel ------------------------------------
-# Force the splash to fire on first launch after upgrade, same as a clean
-# install. Pascal also runs DeleteFile() against this path as a belt-and-
-# suspenders backup in case PowerShell itself failed to launch.
-$sentinel = Join-Path $env:LOCALAPPDATA 'Uoink\.first-run-done'
-if (Test-Path $sentinel) {
-    try {
-        Remove-Item -Path $sentinel -Force -ErrorAction Stop
-        Write-PrepLog ("removed first-run sentinel: {0}" -f $sentinel)
-    } catch {
-        Write-PrepLog ("could not remove first-run sentinel: {0}" -f $_.Exception.Message)
-    }
-} else {
-    Write-PrepLog 'no first-run sentinel present (clean install or already cleared)'
-}
-
-# ---- Step 5: hand the stop back to setup ---------------------------------
+# ---- Step 4: hand the stop back to setup ---------------------------------
 # The stop file now on disk was written for this upgrade, by --stop or by the
 # old helper's /helper/quit. Relabel it so a later login start is not held
 # back. BOM-less UTF-8, because the supervisor reads it with Python's json.

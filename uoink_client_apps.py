@@ -21,6 +21,8 @@ def rotate_receipts(root, version, atomic_write, *, startup=False):
     path = root / setup.FILENAME
     data = setup._read(path)
     previous = data.get("helper_version")
+    if startup or previous != version:
+        setup.migrate_legacy_completion(root, atomic_write)
     if previous == version:
         return
     def release_number(value):
@@ -59,6 +61,11 @@ def reconnect_ids(root):
 
 
 DESKTOP_IDS = {"chatgpt", "claude-desktop", "cursor", "vscode"}
+
+
+def reconnect_key(agent):
+    """Match a detected app to its receipt even when it shares the Codex config."""
+    return "chatgpt" if agent["name"] == "codex" and agent["label"] == "ChatGPT" else agent["name"]
 
 
 STORE = {

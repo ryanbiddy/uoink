@@ -2,11 +2,13 @@
 import os
 from pathlib import Path
 import shlex
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
 
+import uoink_connect
 from helper.mac_menubar import install_cli_link
 
 
@@ -16,10 +18,12 @@ def layout(tmp_path, monkeypatch):
     command = home / "My Apps/Uoink.app/Contents/Helpers/uoink"
     command.parent.mkdir(parents=True)
     command.touch(mode=0o755)
-    folder = home / ".local/bin"
+    folder = home / "terminal-commands"
     folder.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PATH", str(folder))
+    monkeypatch.setattr(uoink_connect, "SYSTEM_COMMAND_FOLDERS", ())
     # Simulate POSIX permissions and link creation even on a Windows test host.
     stat = Path.stat
 
@@ -35,6 +39,18 @@ def layout(tmp_path, monkeypatch):
     return command, folder, symlink
 
 
+def mark_world_writable(monkeypatch, folder):
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        fields = list(original_stat(path, *args, **kwargs))
+        if path == folder:
+            fields[0] |= 0o002
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
 def test_install_in_existing_path(layout, monkeypatch):
     command, folder, symlink = layout
     denied = folder.parent / "denied"
@@ -47,6 +63,40 @@ def test_install_in_existing_path(layout, monkeypatch):
     assert calls == [(folder / "uoink", command)]
     assert f"Installed {folder / 'uoink'}" in message
     assert "uoink status" in message and fallback == ""
+
+
+def test_menu_installs_in_existing_user_bin_with_a_gui_path(layout, monkeypatch):
+    from helper import mac_menubar
+    import _platform
+
+    command, protected, symlink = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "access", lambda path, mode: path != protected)
+    monkeypatch.setattr(_platform, "mac_bundle_contents", lambda: command.parents[1])
+    local = Path.home() / ".local/bin"
+    appkit = Mock()
+    alert = appkit.NSAlert.alloc.return_value.init.return_value
+    mac_menubar.show_install_command(appkit)
+    symlink.assert_not_called()
+    assert not local.exists()
+    local.mkdir(parents=True)
+    mac_menubar.show_install_command(appkit)
+    symlink.assert_called_once_with(command)
+    assert f"Installed {local / 'uoink'}" in alert.setInformativeText_.call_args.args[0]
+
+
+def test_install_checks_user_bin_before_writing_to_path(layout, monkeypatch):
+    command, writable, symlink = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    occupied = Path.home() / "bin/uoink"
+    occupied.parent.mkdir()
+    occupied.write_text("another install")
+    # A folder excluded from executable discovery still counts as a name conflict.
+    mark_world_writable(monkeypatch, occupied.parent)
+    message, fallback = install_cli_link(command, str(writable))
+    symlink.assert_not_called()
+    assert str(occupied) in message and shlex.split(fallback)[0] == str(command)
+    assert occupied.read_text() == "another install"
 
 
 @pytest.mark.parametrize("kind", ["other", "same", "broken"])
@@ -83,13 +133,82 @@ def test_write_failure_returns_quoted_command(layout, failure):
     assert shlex.split(fallback) == [str(command), "connect", "--list"]
 
 
-def test_no_path_and_missing_launcher(layout):
+def test_no_path_and_missing_launcher(layout, monkeypatch):
     command, folder, symlink = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
     message, fallback = install_cli_link(command, "")
     assert "PATH" in message and shlex.split(fallback)[0] == str(command)
     message, fallback = install_cli_link(command.with_name("missing"), str(folder))
     assert "Reinstall" in message and not fallback
     symlink.assert_not_called()
+
+    user_bin = Path.home() / "bin"
+    user_bin.mkdir()
+    message, fallback = install_cli_link(command, "")
+    symlink.assert_called_once_with(command)
+    assert f"Installed {user_bin / 'uoink'}" in message and fallback == ""
+    assert "add its folder to Terminal's PATH in ~/.zshrc" in message
+    export = next(line for line in message.splitlines() if line.startswith("export PATH="))
+    assert shlex.split(export) == ["export", f"PATH={user_bin}:$PATH"]
+
+
+@pytest.mark.parametrize("unsafe", ["folder", "resolved"])
+def test_command_search_skips_world_writable_fallbacks(layout, monkeypatch, unsafe):
+    _, terminal, _ = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    user_bin = Path.home() / "bin"
+    target = Path.home() / "shared"
+    user_bin.mkdir()
+    target.mkdir()
+    original_resolve = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda path: target if path == user_bin else original_resolve(path))
+    mark_world_writable(monkeypatch, user_bin if unsafe == "folder" else target)
+    assert uoink_connect.command_folders(str(terminal)) == [terminal]
+    assert uoink_connect.command_folders(str(user_bin)) == [user_bin]
+
+
+def test_missing_home_uses_only_path(layout, monkeypatch):
+    _, terminal, _ = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    system = terminal.parent / "system"
+    system.mkdir()
+    monkeypatch.setattr(uoink_connect, "SYSTEM_COMMAND_FOLDERS", (system,))
+    monkeypatch.setattr(Path, "home", Mock(side_effect=RuntimeError("no home")))
+    assert uoink_connect.command_folders(str(terminal)) == [terminal]
+
+
+def test_deleted_cwd_keeps_absolute_commands(layout, monkeypatch):
+    _, terminal, _ = layout
+    launcher = terminal / "example.exe"
+    launcher.touch(mode=0o755)
+    monkeypatch.setattr(uoink_connect.shutil, "which", lambda path: path)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "cwd", Mock(side_effect=FileNotFoundError("deleted cwd")))
+        folders = uoink_connect.command_folders(str(terminal))
+        found = uoink_connect._path_executable(launcher.name)
+    assert folders == [terminal]
+    assert found == str(launcher)
+
+
+def test_install_prefers_terminal_then_system_then_home(layout, monkeypatch):
+    command, terminal, _ = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    home = Path.home()
+    system = (home / "opt/homebrew/bin", home / "usr/local/bin")
+    preference = [terminal, *system, home / ".local/bin", home / "bin"]
+    monkeypatch.setattr(uoink_connect, "SYSTEM_COMMAND_FOLDERS", system)
+    for folder in preference[1:]:
+        folder.mkdir(parents=True)
+    denied = set()
+    monkeypatch.setattr(os, "access", lambda path, mode: path not in denied)
+    installed = []
+    monkeypatch.setattr(Path, "symlink_to", lambda link, target: installed.append(link))
+    for expected in preference:
+        message, fallback = install_cli_link(command, str(terminal))
+        assert installed[-1] == expected / "uoink" and fallback == ""
+        # Only the given PATH and /usr/local/bin are sure to be on Terminal's PATH.
+        assert ("export PATH=" in message) == (expected in (system[0], *preference[-2:]))
+        denied.add(expected)
 
 
 def test_translocated_app_does_not_install_a_temporary_link(layout):
@@ -114,15 +233,7 @@ def test_no_writes_inside_bundle(layout):
 
 def test_skip_world_writable_path(layout, monkeypatch):
     command, folder, symlink = layout
-    base_stat = Path.stat
-
-    def stat(path, *args, **kwargs):
-        fields = list(base_stat(path, *args, **kwargs))
-        if path == folder:
-            fields[0] |= 0o002
-        return os.stat_result(fields)
-
-    monkeypatch.setattr(Path, "stat", stat)
+    mark_world_writable(monkeypatch, folder)
     message, fallback = install_cli_link(command, str(folder))
     assert "PATH" in message and shlex.split(fallback) == [str(command), "connect", "--list"]
     symlink.assert_not_called()

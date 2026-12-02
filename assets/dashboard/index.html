@@ -15333,14 +15333,23 @@
       setSidebarBadge(els.libraryNavCount, visibleCount, "saved sources", { hideWhenZero: true });
     }
 
-    function homeStep(count, seen) {
+    function homeStep(count, ai) {
       if (count === 0) return "first-save";
-      if (count > 0 && Array.isArray(seen) && !seen.length) return "connect-ai";
-      return "library";
+      const agents = ai?.detected?.agents;
+      if (!(count > 0) || !Array.isArray(ai?.seen) || !Array.isArray(agents)) return "library";
+      // An empty list confirms no clients. A list of null records tells us nothing.
+      if (agents.length && agents.every(agent => agent == null)) return "library";
+      return homeAiReady(ai) ? "library" : "connect-ai";
+    }
+
+    function homeAiReady(ai) {
+      const agents = ai?.detected?.agents;
+      return (Array.isArray(ai?.seen) && ai.seen.length > 0)
+        || (Array.isArray(agents) && agents.some(agent => agent?.connected || agent?.extension_installed));
     }
 
     function renderHomeConnection() {
-      const show = homeStep(state.corpusTotal, state.seenClients) === "connect-ai"
+      const show = homeStep(state.corpusTotal, state.homeAi) === "connect-ai"
         && state.libraryState === "matches" && !hasLibraryFilters();
       document.getElementById("homeConnectAi").classList.toggle("hidden", !show);
     }
@@ -15350,20 +15359,21 @@
     let nextHomeStatusCheck = 0;
     let homeStatusFailures = 0;
     async function refreshHomeConnection() {
-      if (state.activeTab !== "library" || !(state.corpusTotal > 0) || state.seenClients?.length
+      if (state.activeTab !== "library" || !(state.corpusTotal > 0) || homeAiReady(state.homeAi)
           || homeStatusPending || homeStatusUnavailable || homeStatusFailures >= 3 || Date.now() < nextHomeStatusCheck) return;
       homeStatusPending = true;
       nextHomeStatusCheck = Date.now() + 10_000;
       try {
         const status = await authFetch("/setup/status");
-        state.seenClients = Array.isArray(status?.ai?.seen) ? status.ai.seen : null;
+        const ai = status?.ai;
+        state.homeAi = Array.isArray(ai?.seen) && Array.isArray(ai?.detected?.agents) ? ai : null;
       } catch (err) {
         homeStatusUnavailable = err.status === 404;
-        state.seenClients = null;
+        state.homeAi = null;
       } finally {
         homeStatusPending = false;
       }
-      homeStatusFailures = state.seenClients === null ? homeStatusFailures + 1 : 0;
+      homeStatusFailures = state.homeAi === null ? homeStatusFailures + 1 : 0;
       renderHomeConnection();
     }
 
@@ -16678,7 +16688,7 @@
       const libraryState = state.libraryState || (state.library.length ? "matches" : "empty_corpus");
       const noMatches = libraryState === "no_matches";
       const firstSave = libraryState === "empty_corpus" && !items.length
-        && homeStep(state.corpusTotal ?? state.library.length, state.seenClients) === "first-save";
+        && homeStep(state.corpusTotal ?? state.library.length, state.homeAi) === "first-save";
       els.libraryNoMatches.classList.toggle("hidden", !noMatches);
       els.libraryEmpty.classList.toggle("hidden", !firstSave);
       return items.length;

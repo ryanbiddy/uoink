@@ -150,11 +150,26 @@ def plan_edit(path: Path, label: str, section: str, entry: dict) -> ConfigEdit:
             servers["uoink"] = entry
         else:
             current = servers["uoink"]
-            if not isinstance(current, dict) or not isinstance(current.get("env", {}), dict):
-                raise ConfigError(f"The existing {label} Uoink entry and its env must be objects.", 422)
-            current.update(command=entry["command"], args=entry["args"])
-            if "env" in entry:
-                current["env"] = {**current.get("env", {}), **entry["env"]}
+            env_key = "environment" if "environment" in entry else "env"
+            if not isinstance(current, dict) or not isinstance(current.get(env_key, {}), dict):
+                raise ConfigError(f"The existing {label} Uoink entry and its {env_key} must be objects.", 422)
+            for key in ("url", "serverUrl", "httpUrl", "headers", "disabled"):
+                current.pop(key, None)
+            if isinstance(entry.get("command"), list):
+                current.pop("args", None)
+            if env_key == "environment":
+                current.pop("env", None)
+            if current.get("enabled") is False:
+                current.pop("enabled")
+            if current.get("type") != "stdio":
+                current.pop("type", None)
+            current.update((key, entry[key]) for key in ("command", "args", "type", "enabled") if key in entry)
+            if env_key in current or env_key in entry:
+                variables = current.setdefault(env_key, {})
+                variables.pop("UOINK_MCP_TOOLSET", None)
+                variables.update(entry.get(env_key, {}))
+            for key, value in entry.items():
+                current.setdefault(key, value)
         replacement = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         if original and b"\r\n" in original:
             replacement = replacement.replace(b"\n", b"\r\n")
