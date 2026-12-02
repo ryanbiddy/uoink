@@ -40,8 +40,9 @@ def _(error_message, library, mo):
     except (ValueError, OSError, KeyError, TypeError) as exc:
         _saved = {}
         _notice = f"Could not list saved items. {error_message(exc)}"
-    item = mo.ui.dropdown({"Bundled sample": "", **_saved}, value="Bundled sample",
-                          label=f"Saved item ({len(_saved)} from your library)", full_width=True)
+    # Open on the newest saved item. The bundled sample is the fallback for a computer with no Uoink library.
+    item = mo.ui.dropdown({**_saved, "Bundled sample": ""}, value=next(iter(_saved), "Bundled sample"),
+                          label=f"Saved item ({len(_saved)} from your Uoink library)", full_width=True)
     join = mo.ui.slider(1, 4, value=1, show_value=True, label="Join lines")
     mo.vstack([item, mo.md(_notice), join] if _notice else [item, join])
     return item, join
