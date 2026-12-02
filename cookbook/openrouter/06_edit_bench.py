@@ -61,9 +61,10 @@ def edit(task, model, image, path, previous, force, extra=None):
         else:
             payload = {"model": model, "prompt": PREFIX + task["instruction"],
                        "input_references": [orkit.image_ref(i) for i in image], "response_format": "b64_json", **(extra or {})}
-            body, _, seconds = orkit.api("POST", "/images", payload, recipe="06", output=path, response_path=response)
+            body, _, seconds = orkit.api("POST", "/images", payload, recipe="06", output=path.parents[1] / "results.json", response_path=response)
         row["cost"] = (body.get("usage") or {}).get("cost")
         data = orkit.image_bytes(body)
+        path = path.with_suffix(orkit.image_suffix(data))
         row.update(ok=True, bytes=len(data), file=f"{task['id']}/{path.name}")
     except Exception as exc:
         row["error"] = error_message(exc)
@@ -72,7 +73,7 @@ def edit(task, model, image, path, previous, force, extra=None):
 
 
 def finish_edit(out, rows, *, preview=False):
-    # One checkpoint holds the PNG and its receipt until both final files are on disk.
+    # Keep the image and its receipt together until both files are on disk.
     checkpoint = out / "pending.json"
     saved = json.loads(checkpoint.read_bytes())
     row = saved["row"]
@@ -80,7 +81,8 @@ def finish_edit(out, rows, *, preview=False):
     if not preview:
         if row["ok"]:
             path = out / row["file"]
-            orkit.save(path, base64.b64decode(saved["image"], validate=True))
+            path = orkit.save_image(path, base64.b64decode(saved["image"], validate=True))
+            row["file"] = path.relative_to(out).as_posix()
             path.with_suffix(".response.json").unlink(missing_ok=True)
         orkit.save_json(out / "results.json", list(rows.values()))
         checkpoint.unlink()
@@ -120,7 +122,7 @@ def main():
                 row = rows.get((task["id"], model), {})
                 cached = path.with_suffix(".response.json").is_file()
                 if row.get("ok") and not args.force:
-                    if row["file"] == staged or (path.is_file() and not cached):
+                    if row["file"] == staged or ((out / row["file"]).is_file() and not cached):
                         continue
                 pending.append((task, model, path))
                 calls += int(args.force or not cached)

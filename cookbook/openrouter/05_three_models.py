@@ -44,7 +44,7 @@ def compare(out, trials, prompt, ref, line, force):
         digest = hashlib.sha256(json.dumps([trial, inputs]).encode()).hexdigest()
         old = saved.get(trial)
         suffix = "png" if kind == "image" else orkit.audio_format(model)
-        if old and old.get("file") and not old["file"].endswith("." + suffix):
+        if kind == "speech" and old and old.get("file") and not old["file"].endswith("." + suffix):
             old = None  # saved in a format this model no longer returns: make it again
         if old and not force and old.get("input_hash", digest) == digest:
             if not old["ok"] or (out / old["file"]).is_file():
@@ -52,7 +52,8 @@ def compare(out, trials, prompt, ref, line, force):
                 continue
         filename = old["file"] if old and old["file"] else f"{index}-{slug(model)}.{suffix}"
         path = out / filename
-        if any(r["file"] == path.name for key, r in saved.items() if key != trial):
+        if any(r["file"] and (out / r["file"]).stem.casefold() == path.stem.casefold()
+               for key, r in saved.items() if key != trial):
             path = path.with_stem(f"{path.stem}-{digest[:12]}")
         start = time.monotonic()
         row = {"model": model, "voice": voice, "kind": kind, "file": path.name,
@@ -61,9 +62,10 @@ def compare(out, trials, prompt, ref, line, force):
             if kind == "image":
                 payload = {"model": model, "prompt": prompt, "input_references": [ref],
                            "response_format": "b64_json"}
-                body, _, seconds = orkit.api("POST", "/images", payload, recipe="05", model=model, output=path)
+                body, _, seconds = orkit.api("POST", "/images", payload, recipe="05", model=model, output=benchmark)
                 row["cost"] = (body.get("usage") or {}).get("cost")
-                orkit.save(path, orkit.image_bytes(body))
+                path = orkit.save_image(path, orkit.image_bytes(body))
+                row["file"] = path.name
             else:
                 seconds, row["cost"] = orkit.speech(model, voice, line, path, "05")
             row.update(ok=True, bytes=path.stat().st_size, seconds=seconds)

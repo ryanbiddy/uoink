@@ -14,7 +14,7 @@ def cover_request(args):
               f"the reference recognizable. Remove any on-screen labels. {lettering}\n"
               f"What is being said at this moment: {quote}")
     return {"prompt": prompt, "input_references": [orkit.image_ref(frame)], "aspect_ratio": "16:9",
-            "output_format": "png", "response_format": "b64_json"}
+            "response_format": "b64_json"}
 
 
 def main():
@@ -25,10 +25,11 @@ def main():
     args = parser.parse_args()
     out = orkit.OUT / "03"
     body = {"model": args.model, **cover_request(args)}
-    image, _, _ = orkit.api("POST", "/images", body, recipe="03", model=args.model, output=out / "cover.png")
-    orkit.save(out / "cover.png", orkit.image_bytes(image))
+    image, _, _ = orkit.api("POST", "/images", body, recipe="03", model=args.model, output=out / "cover.response.json",
+                            response_path=out / "cover.response.json")
+    target = orkit.save_image(out / "cover", orkit.image_bytes(image))
     orkit.save(out / "prompt.txt", body["prompt"] + "\n")
-    print(out / "cover.png", orkit.money((image.get("usage") or {}).get("cost")))
+    print(target, orkit.money((image.get("usage") or {}).get("cost")))
 
 
 if __name__ == "__main__":

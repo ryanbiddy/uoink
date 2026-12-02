@@ -1,27 +1,22 @@
-"""A marimo notebook: pick a line Uoink saved, pick a photo, and compare image models on one marketing asset.
-
-Run it with:  pip install marimo  &&  marimo edit launch_kit.py
-The numbered recipes need nothing installed. This notebook is the interactive way in.
-"""
+"""Pick a saved line and compare image models on a quote card, thumbnail or story card."""
 import marimo
 
 __generated_with = "0.26.0"
-app = marimo.App(width="medium", app_title="Launch kit: one saved video, five image models")
+app = marimo.App(width="medium", app_title="Launch kit")
 
 
 @app.cell
 def _():
-    import base64
-    import json
     import os
-    import time
-    from pathlib import Path
 
     import marimo as mo
 
+    import kit
     import orkit
     import uoink_lib as library
-    return Path, base64, json, library, mo, orkit, os, time
+    from media_models import error_message, takes_reference
+
+    return error_message, kit, library, mo, orkit, os, takes_reference
 
 
 @app.cell
@@ -29,130 +24,143 @@ def _(mo, os):
     ready = bool(os.getenv("OPENROUTER_API_KEY"))
     mo.md(
         "# Launch kit\n"
-        "One saved video in, marketing assets out. Uoink supplies the exact words and their timestamps. "
-        "OpenRouter runs the same job through several image models so you can compare the results and the cost.\n\n"
-        + ("`OPENROUTER_API_KEY` is set. Model lists are free. Each image costs a few cents."
-           if ready else "**Set `OPENROUTER_API_KEY` and restart to make images.** Saved results below still load.")
+        "Pick words from a saved transcript and compare the same image edit across models.\n\n"
+        + ("Each image request can cost money." if ready else
+           "You can try the sample offline. Set `OPENROUTER_API_KEY` and restart to make images.")
     )
     return (ready,)
 
 
 @app.cell
-def _(library, mo):
-    # Your library, newest first, read with `uoink recent`. Without the Uoink CLI the bundled sample still works.
+def _(error_message, library, mo):
+    _notice = ""
     try:
-        saved = {row["title"][:90]: row["slug"] for row in library.recent()}
-    except (ValueError, OSError, KeyError):
-        saved = {}
-    item = mo.ui.dropdown({"Bundled sample": "", **saved}, value="Bundled sample",
-                          label=f"Saved item ({len(saved)} recent from your Uoink library)", full_width=True)
-    item
-    return (item,)
+        _saved = {f"{(r.get('title') or r['id'])[:80]} ({r['id']})": r["id"] for r in library.saved()}
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        _saved = {}
+        _notice = f"Could not list saved items. {error_message(exc)}"
+    item = mo.ui.dropdown({"Bundled sample": "", **_saved}, value="Bundled sample",
+                          label=f"Saved item ({len(_saved)} from your library)", full_width=True)
+    join = mo.ui.slider(1, 4, value=1, show_value=True, label="Join lines")
+    mo.vstack([item, mo.md(_notice), join] if _notice else [item, join])
+    return item, join
 
 
 @app.cell
 def _(item, library, mo):
-    # Step 1. Uoink: every spoken line with its start time. `uoink cues ITEM_ID` does the work.
-    data = library.transcript(item.value or None, kind="video")
-    cues = [c for c in data["cues"] if c["text"].strip()]
-    rows = [{"time": library.mmss(c["start"]), "line": " ".join(c["text"].split())} for c in cues]
-    lines = mo.ui.table(rows, selection="single", page_size=8, label="Pick the line to put on the asset")
-    mo.vstack([mo.md(f"## 1. What was said\n**{data['item']['title']}** · {len(cues)} lines from Uoink"), lines])
-    return cues, data, lines
+    try:
+        data = library.transcript(item.value or None, kind="video")
+    except (OSError, ValueError) as exc:
+        mo.stop(True, mo.md(f"**Uoink could not read this item.** {exc}"))
+    return (data,)
 
 
 @app.cell
-def _(cues, data, library, lines, mo):
+def _(data, join, kit, mo):
+    _rows = kit.caption_rows(data["cues"], join.value)
+    lines = mo.ui.table(_rows, selection="single", page_size=8, hidden_columns=["start"],
+                        label="Pick a line for the asset")
+    mo.vstack([mo.md(f"## 1. What was said\n**{data['item']['title']}** · {len(_rows)} lines"), lines])
+    return (lines,)
+
+
+@app.cell
+def _(data, kit, lines, mo):
     picked = lines.value[0] if lines.value else None
-    start = next((c["start"] for c in cues if picked and library.mmss(c["start"]) == picked["time"]), None)
-    link = library.citation_link(data["item"].get("source_url"), start) if picked else None
-    mo.md(f"Selected: “{picked['line']}” [{picked['time']}]({link})" if picked else "No line selected yet.")
-    return link, picked
+    _text = "Pick a line above."
+    if picked:
+        _link = kit.citation(picked, data["item"].get("source_url"))
+        _time = picked["time"]
+        _source = f"[{_time}]({_link})" if _link else f"{_time} (no source link)"
+        _text = f"“{picked['line']}” · {_source}"
+    mo.md(_text)
+    return (picked,)
+
+
+@app.cell
+def _(kit, mo):
+    asset = mo.ui.dropdown(list(kit.ASSETS), value="Quote card, square", label="Asset")
+    photo = mo.ui.file(max_size=kit.PHOTO_LIMIT, label="Photo (optional, PNG, JPEG or WebP, up to 10 MiB)")
+    mo.vstack([mo.md("## 2. The asset"), mo.hstack([asset, photo], justify="start")])
+    return asset, photo
 
 
 @app.cell
 def _(mo):
-    photo = mo.ui.file(filetypes=[".jpg", ".jpeg", ".png", ".webp"], label="Your photo (optional)")
-    job = mo.ui.dropdown(
-        {"Quote card, square": ("1:1", "Make a square social quote card from this photo. Keep the main subject exactly the same and "
-                                       "place it in the lower right. Use a dark charcoal background. At the top left, in large white "
-                                       "type, put this exact quote in quotation marks: \"{line}\" Under it in small yellow type: {time}. "
-                                       "No other text."),
-         "YouTube thumbnail, 16:9": ("16:9", "Make a YouTube thumbnail from this photo. Keep the main subject exactly the same and "
-                                             "place it on the right. Use a bold yellow background. On the left add this exact "
-                                             "headline in huge black capital letters: {line} No other text."),
-         "Story card, 9:16": ("9:16", "Make a vertical story card from this photo. Keep the main subject exactly the same in the "
-                                      "lower half. In the upper half, on a dark background, put this exact text in large white "
-                                      "type: \"{line}\" No other text.")},
-        value="Quote card, square", label="Asset")
-    mo.vstack([mo.md("## 2. The asset"), mo.hstack([job, photo], justify="start")])
-    return job, photo
+    drafts = {}
+    last_run, set_last_run = mo.state(None)
+    return drafts, last_run, set_last_run
 
 
 @app.cell
-def _(mo, orkit, ready):
-    # Step 2. OpenRouter: only models that accept a reference image can edit a photo.
-    listed = orkit.models("image") if ready else []
-    editors = {m["id"]: m for m in listed if ((m.get("supported_parameters") or {}).get("input_references") or {}).get("max")}
-    default = [m for m in orkit.DEFAULTS["edit_models"] if m in editors]
-    models = mo.ui.multiselect(sorted(editors), value=default, label="Models", full_width=True)
-    go = mo.ui.run_button(label="Make the images", disabled=not ready)
-    mo.vstack([models, go])
-    return editors, go, models
-
-
-@app.cell
-def _(job, mo, picked):
-    ratio, template = job.value
-    words = picked["line"] if picked else "Pick a line above."
-    instruction = mo.ui.text_area(value=template.format(line=words[:160], time=picked["time"] if picked else ""),
-                                  label="Instruction sent to every model", full_width=True, rows=5)
+def _(asset, data, drafts, kit, mo, picked):
+    _key = (data["item"]["id"], asset.value, picked["start"], picked["line"]) if picked else None
+    _prompt = drafts.get(_key, kit.instruction(asset.value, picked)) if picked else ""
+    instruction = mo.ui.text_area(value=_prompt, disabled=not picked, full_width=True, rows=5,
+                                  debounce=False, label="Instruction sent to each model",
+                                  on_change=lambda text: drafts.update({_key: text}))
     instruction
-    return instruction, ratio
+    return (instruction,)
 
 
 @app.cell
-def _(Path, editors, go, instruction, library, mo, models, orkit, photo, ratio, time):
-    mo.stop(not go.value, mo.md("Press **Make the images** to spend a few cents per model."))
-    out = orkit.OUT / "kit" / time.strftime("%Y%m%d-%H%M%S")
-    out.mkdir(parents=True, exist_ok=True)
-    if photo.value:
-        source = out / ("photo" + Path(photo.value[0].name).suffix.lower())
-        source.write_bytes(photo.value[0].contents)
-    else:
-        source = library.SAMPLE / "video" / "frame.jpg"
-    made = []
-    for model_id in mo.status.progress_bar(models.value, title="Calling OpenRouter"):
-        model = editors[model_id]
-        allowed = ((model.get("supported_parameters") or {}).get("aspect_ratio") or {}).get("values") or []
-        # Some models follow a shape written in the prompt. Others only follow the parameter. Send it where it is listed.
-        payload = {"model": model_id, "prompt": instruction.value, "input_references": [orkit.image_ref(source)],
-                   "response_format": "b64_json", **orkit.png_if_supported(model),
-                   **({"aspect_ratio": ratio} if ratio in allowed else {})}
-        target = out / (model_id.replace("/", "-").replace(".", "-") + ".png")
-        row = {"model": model_id, "file": None, "cost": None, "seconds": None, "error": None}
+def _(error_message, mo, orkit, ready, takes_reference):
+    _reason = ""
+    try:
+        _listed = orkit.models("image") if ready else []
+    except (OSError, RuntimeError, ValueError, SystemExit) as exc:
+        _listed = []
+        _reason = f"Could not load the image models. {error_message(exc)}"
+    editors = {m["id"]: m for m in _listed if takes_reference(m)}
+    models = mo.ui.multiselect(sorted(editors), value=[m for m in orkit.DEFAULTS["edit_models"] if m in editors],
+                               label="Models", full_width=True)
+    mo.vstack([models, mo.md(_reason)]) if _reason else models
+    return editors, models
+
+
+@app.cell
+def _(asset, editors, instruction, kit, mo, models, photo, picked, ready, set_last_run):
+    _selected = [editors[mid] for mid in models.value]
+    _prompt = instruction.value
+    _ratio = kit.ASSETS[asset.value][0]
+    _photo = photo.value[0].contents if photo.value else None
+    _reason = ""
+    if not ready:
+        _reason = "Making images needs an OpenRouter key."
+    elif not picked:
+        _reason = "Pick a transcript line first."
+    elif not _selected:
+        _reason = "Pick at least one model."
+    elif not _prompt.strip():
+        _reason = "Enter an instruction first."
+    if _photo is not None:
         try:
-            body, _, row["seconds"] = orkit.api("POST", "/images", payload, recipe="kit", model=model_id, output=target,
-                                                response_path=target.with_suffix(".response.json"))
-            row["cost"] = (body.get("usage") or {}).get("cost")
-            orkit.save(target, orkit.image_bytes(body))
-            row["file"] = target
-        except Exception as exc:  # one model failing should not hide the others
-            row["error"] = str(exc) or type(exc).__name__
-        made.append(row)
-    orkit.save_json(out / "results.json", [{**r, "file": r["file"] and r["file"].name} for r in made])
-    return made, out
+            kit.photo_suffix(_photo)
+        except ValueError as exc:
+            _reason = str(exc)
+
+    def _submit(clicked):
+        if clicked and not _reason:
+            set_last_run(kit.make_images(_selected, _prompt, _ratio, _photo))
+
+    # Only a button event can start a paid run.
+    go = mo.ui.run_button(label="Make the images", disabled=bool(_reason), on_change=_submit)
+    mo.vstack([go, mo.md(_reason or f"This sends one paid request per model ({len(_selected)} selected).")])
+    return
 
 
 @app.cell
-def _(made, mo, orkit, out):
-    cards = [mo.vstack([mo.image(r["file"], width=360) if r["file"] else mo.md(f"**No image.** {r['error']}"),
-                        mo.md(f"**{r['model']}**  \n{orkit.money(r['cost'])} · {r['seconds']:.1f} s" if r["file"] else f"**{r['model']}**")])
-             for r in made]
-    spent = sum(r["cost"] or 0 for r in made)
-    mo.vstack([mo.md(f"## 3. Compare\nJudge quality by eye. This run cost **{orkit.money(spent)}**. Files are in `{out}` "
-                     "and every call is in `runs.jsonl`."),
-               mo.hstack(cards, wrap=True, justify="start")])
+def _(kit, last_run, mo):
+    _result = last_run()
+    mo.stop(_result is None)
+    _out, _rows = _result
+    _cards = []
+    for _row in _rows:
+        _image = mo.image(_out / _row["file"], width=360) if _row["file"] else mo.md(f"**No image.** {_row['error']}")
+        _cards.append(mo.vstack([_image, mo.md(f"**{_row['model']}**  \n"
+                                               f"{kit.money(_row['cost'])} · {_row['seconds']:.1f} s")]))
+    mo.vstack([mo.md(f"## 3. Last run\nReported cost **{kit.reported_total(_rows)}**. Files are in `{_out}`."),
+               mo.hstack(_cards, wrap=True, justify="start")])
     return
 
 

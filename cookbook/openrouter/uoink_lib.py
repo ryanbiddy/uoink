@@ -25,7 +25,10 @@ def cli(*args):
         raise ValueError(result.stderr.strip() or "No reply from the Uoink CLI.")
     body = json.loads(result.stdout)
     if result.returncode or not body.get("ok"):
-        raise ValueError(str(body.get("error", "Uoink could not read this item.")))
+        error = body.get("error")
+        if isinstance(error, dict):
+            error = error.get("message")
+        raise ValueError(error or result.stderr.strip() or "Uoink could not read this item.")
     return body
 
 
@@ -46,6 +49,11 @@ def cues(item_id):
 
 def recent():
     return cli("recent")["yoinks"]
+
+
+def saved(limit=20):
+    """Newest items that have a timed transcript. Their IDs are the ones `uoink cues` reads."""
+    return cli("cues", "--limit", str(limit))["data"]["items"]
 
 
 def episode_audio(item_id):

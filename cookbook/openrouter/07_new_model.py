@@ -52,7 +52,17 @@ def response_path(path, body):
     return path.with_suffix(f".{digest}.response{suffix}")
 
 
+def saved_path(endpoint, path):
+    if endpoint == "/images":
+        for suffix in orkit.IMAGE_SUFFIXES:
+            candidate = path.with_suffix(suffix)
+            if candidate.is_file():
+                return candidate
+    return path
+
+
 def next_step(endpoint, path, body, force):
+    path = saved_path(endpoint, path)
     if endpoint == "/videos":
         return launch_video.action(launch_video.saved_submission(path, body["model"], force), path, force)
     if force:
@@ -75,21 +85,23 @@ def try_call(endpoint, path, body, args):
         return
     request = path.with_suffix(".request.json")
     response = response_path(path, body)
-    if not path.exists():
+    if not saved_path(endpoint, path).exists():
         orkit.save_json(request, body)
     speech = endpoint == "/audio/speech"
     if step.startswith("POST"):
-        reply, _, _ = orkit.api("POST", endpoint, body, raw=speech, recipe="07", output=path, response_path=response)
+        reply, _, _ = orkit.api("POST", endpoint, body, raw=speech, recipe="07",
+                                output=request if endpoint == "/images" else path,
+                                response_path=response)
     else:
         content = response.read_bytes()
         reply = content if speech else json.loads(content)
     if endpoint == "/images":
-        reply = orkit.image_bytes(reply)
-    orkit.save_json(request, body)
-    if endpoint == "/audio/transcriptions":
+        orkit.save_image(path, orkit.image_bytes(reply))
+    elif endpoint == "/audio/transcriptions":
         orkit.save_json(path, reply)
     else:
         orkit.save(path, reply)
+    orkit.save_json(request, body)
     response.unlink()
 
 
@@ -126,7 +138,7 @@ def main():
     calls = requests_for(kind, model, args.voice, folder)
     command = launch_receipt.command(args, mid, kind)
     for endpoint, path, body in calls:
-        print(next_step(endpoint, path, body, args.force), "->", path.name)
+        print(next_step(endpoint, path, body, args.force), "->", saved_path(endpoint, path).name)
     print(command)
     if args.dry_run or (kind == "video" and not args.yes_video):
         return
@@ -141,7 +153,8 @@ def main():
                 try_call(endpoint, path, body, args)
             except Exception as exc:
                 errors.append(f"{path.name}: {error_message(exc)}")
-            launch_receipt.write(folder, model, listed, now.isoformat(), command, calls, errors)
+            outputs = [(ep, saved_path(ep, p), b) for ep, p, b in calls]
+            launch_receipt.write(folder, model, listed, now.isoformat(), command, outputs, errors)
     print(folder / "receipt.md")
     if errors:
         raise ValueError("\n".join(errors))

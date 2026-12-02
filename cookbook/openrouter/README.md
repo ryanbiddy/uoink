@@ -32,10 +32,10 @@ Open `out/02/recap.mp3` and `out/02/recap.md`. The command prints the chat and s
 |---|---|---|
 | [01_transcript_check.py](01_transcript_check.py) | Audio for transcription. The word comparison runs locally. | `out/01/report.md` and `cloud.json` |
 | [02_cited_recap.py](02_cited_recap.py) | Timed cues for the writer, then the checked script for speech | `out/02/recap.md`, `script.txt`, `recap.mp3`, plus `model_reply.txt` and `dropped.txt` |
-| [03_cover_art.py](03_cover_art.py) | A frame and the words around a pin. Add `--with-text` to allow lettering. | `out/03/cover.png` and `prompt.txt` |
+| [03_cover_art.py](03_cover_art.py) | A frame and the words around a pin. Add `--with-text` to allow lettering. | `out/03/cover` with a PNG, JPG or WebP suffix, and `prompt.txt` |
 | [04_teaser_clip.py](04_teaser_clip.py) | A first frame and a motion prompt for a silent clip | `out/04/teaser.mp4` and the status history in `job.json` |
 | [05_three_models.py](05_three_models.py) | One image prompt and frame for three models, then one spoken line for three voices | `out/05/benchmark.md`, `benchmark.json` and the media files |
-| [06_edit_bench.py](06_edit_bench.py) | The same edit and reference image to each image model | `out/06/benchmark.md`, `results.json` and the PNGs |
+| [06_edit_bench.py](06_edit_bench.py) | The same edit and reference image to each image model | `out/06/benchmark.md`, `results.json` and the images |
 | [07_new_model.py](07_new_model.py) | A sample chosen for the model's media type | `receipt.md` and the media in `out/07/<model slug>/` |
 | [08_explainer.py](08_explainer.py) | Runs ffmpeg on the saved audio, stills and optional opening clip | `out/08/explainer.mp4` and `explainer.vtt` when a script is present |
 
@@ -45,7 +45,7 @@ Each script supports `--help`.
 
 Run `python 06_edit_bench.py --only visor --dry-run` to see which models can take a reference image, their prices and how many edits are left. Remove `--dry-run` to buy one edit per eligible model for that task. Pass `--tasks PATH` to use your own tasks file. Put the images beside it, as in [the sample task list](sample/edits/tasks.json).
 
-Open the PNGs in `out/06/visor/` to judge the edits. The tables in `out/06/benchmark.md` use receipt costs and elapsed seconds. Rerun after a decode or download fails to recover the edit from its saved reply. If the service rejected the request, a rerun tries that pair again. Use `--force` to repeat a paid comparison.
+Open the images in `out/06/visor/` to judge the edits. The tables in `out/06/benchmark.md` use receipt costs and elapsed seconds. Rerun after a decode or download fails to recover the edit from its saved reply. If the service rejected the request, a rerun tries that pair again. Use `--force` to repeat a paid comparison.
 
 ## Try a newly listed model
 
@@ -55,7 +55,7 @@ Video prints an estimate and waits for `--yes-video`. An interrupted run picks u
 
 ## Make a voiced explainer
 
-Run `python 08_explainer.py` after making the recap and at least one image. It uses up to eight benchmark PNGs in file name order, or the cover from 03. The teaser from 04 plays first when present. Narration and captions start with the first still. The source links for the narration are in `out/02/recap.md`.
+Run `python 08_explainer.py` after making the recap and at least one image. It uses up to eight benchmark images in file name order, or the cover from 03. The teaser from 04 plays first when present. Pass `--no-clip` to skip it. Narration and captions start with the first still. The source links for the narration are in `out/02/recap.md`.
 
 Open `out/08/explainer.mp4` and load the adjacent VTT as a subtitle track. Use `--images` to choose the stills in order, or `--size 1080x1920` for portrait video. The render needs ffmpeg and ffprobe on PATH and makes no API calls. Use `--dry-run` to print the command or `--force` to replace an existing render.
 
@@ -67,7 +67,7 @@ Each of the first six recipes has a plain [curl version](curl/) that makes the s
 - 02 shows the chat call, the speech call and the cost lookup. Only the Python version checks the citations.
 - 04 shows the submit, the polling loop and the download, with `--resume JOB_ID`. It stops polling after `TIMEOUT` seconds (default 600) and prints the resume command. It does not have the ten-job guard.
 - 05 times three speech models. The Python version adds the image models and the cost table.
-- 06 makes one edit. Run `bash curl/06_edit_bench.sh frame.jpg "Change the visor to silver." MODEL_ID`. Its default image and instruction come from the first sample task. It saves the response and PNG under `out/06/curl/`. Rerun to finish a saved reply, or put `--force` first to buy the same edit again.
+- 06 makes one edit. Run `bash curl/06_edit_bench.sh frame.jpg "Change the visor to silver." MODEL_ID`. Its default image and instruction come from the first sample task. It saves the response and image under `out/06/curl/`. Rerun to finish a saved reply, or put `--force` first to buy the same edit again.
 - The curl versions do not write receipts to `runs.jsonl`.
 
 ## Read a saved item
@@ -129,11 +129,8 @@ The recipes read each model's live record before they send a request, because th
 
 ## Interactive notebook
 
-`launch_kit.py` is a [marimo](https://marimo.io) notebook, the one file here that needs an install. Pick a line Uoink saved, pick an asset (quote card, thumbnail or story card), add your own photo, and compare the image models side by side with cost and time.
-
-```sh
-pip install marimo
-marimo edit launch_kit.py
-```
-
-It is a plain Python file, so it diffs like the recipes. Model lists are free. Images are made only when you press the button.
+1. Install marimo with `pip install marimo` from the cookbook folder.
+2. `marimo run launch_kit.py` opens the app. `marimo edit launch_kit.py` shows the code.
+3. Pick a saved item or try the sample offline. Use **Join lines** to pick up to four caption lines at once.
+4. Choose a quote card, thumbnail or story card. Edit the instruction and use your photo or the sample frame.
+5. Pick models and press **Make the images** to pay for one request per model. Compare the images, times and costs below.

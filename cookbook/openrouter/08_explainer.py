@@ -89,7 +89,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", type=Path, default=out / "02" / "recap.mp3")
     parser.add_argument("--images", nargs="+", type=Path)
-    parser.add_argument("--clip", type=Path)
+    opening = parser.add_mutually_exclusive_group()
+    opening.add_argument("--clip", type=Path)
+    opening.add_argument("--no-clip", action="store_true", help="start on the first image, with no opening clip")
     parser.add_argument("--captions", type=Path)
     parser.add_argument("--output", type=Path, default=out / "08" / "explainer.mp4")
     parser.add_argument("--size", choices=("1280x720", "1080x1920"), default="1280x720")
@@ -99,12 +101,14 @@ def main():
     ffmpeg, probe = shutil.which("ffmpeg"), shutil.which("ffprobe")
     if not ffmpeg or not probe:
         raise ValueError("Install ffmpeg and ffprobe and put both on PATH.")
-    images = args.images or sorted((out / "06").rglob("*.png"))[:8]
-    if not images and (out / "03/cover.png").is_file():
-        images = [out / "03/cover.png"]
+    images = args.images or sorted(p for p in (out / "06").rglob("*")
+                                   if p.suffix.lower() in orkit.IMAGE_SUFFIXES and p.is_file())[:8]
+    if not images:
+        images = [p for p in (out / "03").glob("cover.*")
+                  if p.stem == "cover" and p.suffix.lower() in orkit.IMAGE_SUFFIXES and p.is_file()][:1]
     if not images:
         raise ValueError("No images found. Pass --images or run recipe 03 or 06.")
-    clip = args.clip or next((out / "04").glob("teaser.mp4"), None)
+    clip = None if args.no_clip else args.clip or next((out / "04").glob("teaser.mp4"), None)
     script = args.captions or next((out / "02").glob("script.txt"), None)
     sidecar = args.output.with_suffix(".vtt")
     for path in filter(None, [args.audio, *images, clip, script]):

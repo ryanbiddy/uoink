@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import kit
 import orkit
 import uoink_lib as library
 import video_state
@@ -34,6 +35,9 @@ explainer = importlib.import_module("08_explainer")
 FIXTURE = ROOT / "tests" / "fixtures" / "cues.json"
 KEY = "fixture-credential-only"
 MODEL = orkit.DEFAULTS["video_model"]
+PNG = b"\x89PNG\r\n\x1a\nfixture"
+JPEG = b"\xff\xd8\xfffixture"
+WEBP = b"RIFF\x04\x00\x00\x00WEBP"
 
 
 def find_bash():
@@ -105,7 +109,7 @@ class Fake(BaseHTTPRequestHandler):
             reference_failure = server.fail_reference and "input_references" in body
             if body["model"] == "bad-model" or body["model"] in server.fail_images or reference_failure:
                 return self.reply({"error": {"message": "Unsupported model " + KEY}}, 422)
-            return self.reply({"data": [{"b64_json": base64.b64encode(b"PNGfixture").decode()}],
+            return self.reply({"data": [{"b64_json": base64.b64encode(PNG).decode()}],
                                "usage": {"cost": server.image_costs.get(body["model"], .04)}})
         if path == "/videos":
             return self.reply({"id": "clip-id", "status": "pending"}, 202)
@@ -288,7 +292,7 @@ class Cookbook(unittest.TestCase):
         self.invoke("03", bash=True)
         self.assertEqual(self.server.calls[-1][2]["input_references"][0]["image_url"]["url"],
                          "data:image/jpeg;base64,SlBFR3Rlc3Q=")
-        self.assertEqual((out / "03/cover.curl.png").read_bytes(), b"PNGfixture")
+        self.assertEqual((out / "03/cover.curl.png").read_bytes(), PNG)
         self.server.statuses = ["pending", "completed"]
         text = self.invoke("04", bash=True)
         self.assertIn("pending", text)
@@ -429,8 +433,8 @@ class Cookbook(unittest.TestCase):
             self.assertEqual(ref["type"], "image_url")
             self.assertEqual(base64.b64decode(ref["image_url"]["url"].split(",")[1]), row["task"].encode())
             if row["ok"]:
-                self.assertEqual((folder / row["file"]).read_bytes(), b"PNGfixture")
-                self.assertEqual(row["bytes"], len(b"PNGfixture"))
+                self.assertEqual((folder / row["file"]).read_bytes(), PNG)
+                self.assertEqual(row["bytes"], len(PNG))
             else:
                 self.assertIn("422", row["error"])
         self.assertNotIn(KEY, (folder / "benchmark.md").read_text(encoding="utf-8"))
@@ -511,11 +515,11 @@ class Cookbook(unittest.TestCase):
                     before, = json.loads((folder / "results.json").read_bytes())
                     self.assertEqual((before["ok"], before["cost"]), (False, .04))
                     self.assertIn("0 edit calls", self.invoke(recipe, *args, "--dry-run"))
-                self.server.responses["/signed-image"] = (b"paid image", 200)
+                self.server.responses["/signed-image"] = (JPEG, 200)
                 self.invoke(recipe, *args)
                 self.assertEqual(len(self.posts()), count + 1)
-                png, = folder.rglob("*.png")
-                self.assertEqual(png.read_bytes(), b"paid image")
+                jpg, = folder.rglob("*.jpg")
+                self.assertEqual(jpg.read_bytes(), JPEG)
                 for file in folder.rglob("*"):
                     if file.is_file():
                         self.assertNotIn(signed.encode(), file.read_bytes())
@@ -535,7 +539,7 @@ class Cookbook(unittest.TestCase):
         self.assertEqual((row["ok"], row["cost"]), (False, .04))
         self.assertEqual(len(self.posts()), 1)
         self.invoke("06", *args, "--force")
-        self.assertEqual((orkit.OUT / "06/visor/lab-first.png").read_bytes(), b"PNGfixture")
+        self.assertEqual((orkit.OUT / "06/visor/lab-first.png").read_bytes(), PNG)
         self.assertEqual(len(self.posts()), 2)
 
     def test_paid_invalid_json_is_saved_before_parsing(self):
@@ -577,7 +581,7 @@ class Cookbook(unittest.TestCase):
         self.assertTrue((orkit.OUT / "06/pending.json").is_file())
         self.invoke("06", *argv[1:])
         self.assertEqual(len(self.posts()), 1)
-        self.assertEqual((orkit.OUT / "06/visor/lab-first.png").read_bytes(), b"PNGfixture")
+        self.assertEqual((orkit.OUT / "06/visor/lab-first.png").read_bytes(), PNG)
         row, = json.loads((orkit.OUT / "06/results.json").read_bytes())
         self.assertTrue(row["ok"])
         self.assertEqual(row["cost"], .04)
@@ -604,7 +608,7 @@ class Cookbook(unittest.TestCase):
         self.assertEqual(self.posts()[-1][1]["model"], "lab/third")
         self.assertEqual(self.posts()[-1][1]["input_references"], [orkit.image_ref(self.root / "sample/video/frame.jpg")])
         files = list((orkit.OUT / "06").rglob("*.png"))
-        self.assertEqual([p.read_bytes() for p in files], [b"PNGfixture"] * 2)
+        self.assertEqual([p.read_bytes() for p in files], [PNG] * 2)
 
     @unittest.skipUnless(BASH and shutil.which("curl"), "requires Bash and curl")
     def test_curl_recovers_temp_reply_and_downloads_signed_image(self):
@@ -615,9 +619,9 @@ class Cookbook(unittest.TestCase):
         self.assertIn(signed, reply.read_text())
         (reply.parent / "submitting").mkdir()  # stale lock from the older script
         reply.rename(reply.with_suffix(".json.tmp"))  # stopped between curl and mv
-        self.server.responses["/signed-image"] = (b"URL image", 200)
+        self.server.responses["/signed-image"] = (WEBP, 200)
         self.invoke("06", bash=True)
-        self.assertEqual(reply.with_suffix(".png").read_bytes(), b"URL image")
+        self.assertEqual(reply.with_suffix(".webp").read_bytes(), WEBP)
         self.assertNotIn(signed, reply.read_text())
         self.server.responses["/signed-image"] = ({}, 403)
         self.invoke("06", bash=True)
@@ -647,6 +651,66 @@ class Cookbook(unittest.TestCase):
         text = bench.benchmark([{**good, "cost": 0}, second], models)
         self.assertIn("| first | 1 | $0.000000 | $0.000000 | n/a |", text)
         self.assertIn("| second | 1 | $0.040000 | $0.040000 | n/a |", text)
+
+    def test_kit_keeps_each_result_and_the_unrounded_cost(self):
+        self.server.image_costs["lab/ok"] = .037126
+        models = [{"id": mid} for mid in ("bad-model", "lab/ok")]
+        out, rows = kit.make_images(models, "Edit this.", "1:1", JPEG)
+        self.assertEqual((out / "photo.jpg").read_bytes(), JPEG)
+        self.assertIn("422", rows[0]["error"])
+        self.assertIsNone(rows[0]["file"])
+        self.assertEqual((out / rows[1]["file"]).read_bytes(), PNG)
+        self.assertEqual(rows[1]["cost"], .037126)
+        self.assertEqual(json.loads((out / "results.json").read_bytes()), rows)
+        self.assertEqual(len(self.posts()), 2)
+        self.assertTrue(self.posts()[1][1]["input_references"][0]["image_url"]["url"].startswith("data:image/jpeg;"))
+        self.server.responses["/images"] = ({"error": {"message": "No image today"}, "usage": {"cost": .017}}, 200)
+        again, failed = kit.make_images(models[1:], "Try it.", "1:1")
+        self.assertNotEqual(out, again)
+        self.assertEqual((failed[0]["error"], failed[0]["cost"]), ("No image today", .017))
+
+    def test_image_formats_skip_saved_work_and_survive_force(self):
+        self.media_lists()
+        tasks = self.edits(self.root / "tasks")
+        args = ["--tasks", str(tasks), "--model", "lab/first", "--only", "visor"]
+        comparison = ["--model", "a", "b", "c"]
+        def return_image(data):
+            self.server.responses["/images"] = ({"data": [{"b64_json": base64.b64encode(data).decode()}]}, 200)
+        return_image(JPEG)
+        self.invoke("03")
+        self.assertEqual((orkit.OUT / "03/cover.jpg").read_bytes(), JPEG)
+        self.invoke("05", *comparison)
+        self.invoke("06", *args)
+        self.invoke("07", "lab/plain")
+        self.assertIn("image.jpg", (orkit.OUT / "07/lab-plain/receipt.md").read_text())
+        posts = len(self.posts())
+        self.invoke("05", *comparison)
+        self.assertIn("0 edit calls", self.invoke("06", *args))
+        self.assertIn("Already saved", self.invoke("07", "lab/plain"))
+        self.assertEqual(len(self.posts()), posts)
+        return_image(WEBP)
+        self.invoke("03")
+        self.invoke("06", *args, "--force")
+        self.invoke("07", "lab/plain", "--force")
+        for stem in ("03/cover", "06/visor/lab-first", "07/lab-plain/image"):
+            self.assertFalse((orkit.OUT / stem).with_suffix(".jpg").exists())
+            self.assertEqual((orkit.OUT / stem).with_suffix(".webp").read_bytes(), WEBP)
+
+    def test_no_clip_and_image_formats_in_explainer(self):
+        cover = orkit.OUT / "03/cover.jpg"
+        edit = orkit.OUT / "06/task/model.webp"
+        orkit.save(cover, JPEG)
+        orkit.save(orkit.OUT / "02/recap.mp3", b"audio")
+        orkit.save(orkit.OUT / "04/teaser.mp4", b"clip")
+        with patch("shutil.which", return_value="tool"), patch.object(explainer, "duration", return_value=2), \
+                patch.object(sys, "argv", ["08", "--dry-run", "--no-clip"]), \
+                patch.object(explainer, "arguments", wraps=explainer.arguments) as build, patch("builtins.print"):
+            explainer.main()
+            self.assertEqual(build.call_args.args[2:4], ([cover], None))
+            orkit.save(edit, WEBP)
+            explainer.main()
+            self.assertEqual(build.call_args.args[2:4], ([edit], None))
+        self.assertIn("not allowed", self.invoke("08", "--clip", "a.mp4", "--no-clip", ok=False))
 
     def test_newest_and_unknown_model(self):
         self.media_lists()
@@ -714,7 +778,7 @@ class Cookbook(unittest.TestCase):
         self.assertEqual(second["input_references"], [orkit.image_ref(self.root / "sample/video/frame.jpg")])
         self.assertEqual(second["prompt"], orkit.DEFAULTS["launch_prompts"]["reference"])
         for name in ("reference.png", "image.png"):
-            self.assertEqual((root / name).read_bytes(), b"PNGfixture")
+            self.assertEqual((root / name).read_bytes(), PNG)
         self.invoke("07", "lab/first")
         self.assertIn("Total cost this run: $0.000000.", (root / "receipt.md").read_text(encoding="utf-8"))
         self.assertEqual(len(self.posts()), 2)
@@ -728,14 +792,14 @@ class Cookbook(unittest.TestCase):
         self.server.fail_reference = True
         self.assertIn("422", self.invoke("07", "lab/first", ok=False))
         folder = orkit.OUT / "07/lab-first"
-        self.assertEqual((folder / "image.png").read_bytes(), b"PNGfixture")
+        self.assertEqual((folder / "image.png").read_bytes(), PNG)
         self.assertFalse((folder / "reference.png").exists())
         self.assertIn("422", (folder / "receipt.md").read_text(encoding="utf-8"))
         self.server.fail_reference = False
         self.invoke("07", "lab/first")
         self.assertEqual(len(self.posts()), 3)
         self.assertIn("input_references", self.posts()[-1][1])
-        self.assertEqual((folder / "reference.png").read_bytes(), b"PNGfixture")
+        self.assertEqual((folder / "reference.png").read_bytes(), PNG)
 
     def test_transcription_save_failure_resumes_from_raw_reply(self):
         launch = importlib.import_module("07_new_model")

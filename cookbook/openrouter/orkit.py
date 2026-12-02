@@ -20,6 +20,7 @@ RUNS = ROOT / "runs.jsonl"
 DEFAULTS = codec.loads((ROOT / "defaults.json").read_text(encoding="utf-8"))
 MODELS = {"speech": "/audio/speech/models", "transcription": "/audio/transcriptions/models",
           "image": "/images/models", "video": "/videos/models", "chat": "/models"}
+IMAGE_SUFFIXES = (".png", ".jpg", ".webp")
 
 
 def save(path, data):
@@ -173,7 +174,32 @@ def png_if_supported(model):
     return {"output_format": "png"} if "output_format" in (model.get("supported_parameters") or {}) else {}
 
 
+def image_suffix(data):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return ".webp"
+    raise ValueError("Expected a PNG, JPEG or WebP image.")
+
+
+def save_image(path, data):
+    target = path.with_suffix(image_suffix(data))
+    save(target, data)
+    # A later run can return the same image name in a different format.
+    for suffix in IMAGE_SUFFIXES:
+        if suffix != target.suffix:
+            path.with_suffix(suffix).unlink(missing_ok=True)
+    return target
+
+
 def image_bytes(body):
+    if isinstance(body, dict) and body.get("error"):
+        error = body["error"]
+        if isinstance(error, dict):
+            error = error.get("message")
+        raise ValueError(safe_message(error or "Image request failed."))
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         raise ValueError("The image response has no image record.")

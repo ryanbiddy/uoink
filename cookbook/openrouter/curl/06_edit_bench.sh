@@ -44,12 +44,12 @@ cd "$HERE"
 "$PY" - "$reply" "$out/edit.curl.png" <<'PY'
 import base64, json, sys
 from pathlib import Path
-from orkit import image_bytes, save, save_json
+from orkit import image_bytes, save_image, save_json
 
 reply, output = map(Path, sys.argv[1:])
 body = json.loads(reply.read_bytes())
 image = image_bytes(body)
-save(output, image)
+print(save_image(output, image))
 if any("url" in row for row in body["data"]):
     for row in body["data"]:
         row.pop("url", None)
@@ -57,4 +57,3 @@ if any("url" in row for row in body["data"]):
     save_json(reply, body)
 print("cost $%s" % (body.get("usage") or {}).get("cost"))
 PY
-echo "$out/edit.curl.png"
