@@ -25,10 +25,11 @@ def main():
     args = parser.parse_args()
     out = orkit.OUT / "03"
     body = {"model": args.model, **cover_request(args)}
-    image, _, _ = orkit.api("POST", "/images", body, recipe="03", model=args.model, output=out / "cover.response.json",
-                            response_path=out / "cover.response.json")
+    (out / "cover.response.json").unlink(missing_ok=True)  # old runs saved the provider URL here
+    prompt = out / "prompt.txt"
+    orkit.save(prompt, body["prompt"] + "\n")
+    image, _, _ = orkit.api("POST", "/images", body, recipe="03", model=args.model, output=prompt)
     target = orkit.save_image(out / "cover", orkit.image_bytes(image))
-    orkit.save(out / "prompt.txt", body["prompt"] + "\n")
     print(target, orkit.money((image.get("usage") or {}).get("cost")))
 
 

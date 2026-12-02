@@ -57,7 +57,7 @@ def edit(task, model, image, path, previous, force, extra=None):
     try:
         if response.is_file() and not force:
             seconds = previous.get("seconds")
-            body = json.loads(response.read_bytes())
+            body = orkit.read_cached_reply(response)
         else:
             payload = {"model": model, "prompt": PREFIX + task["instruction"],
                        "input_references": [orkit.image_ref(i) for i in image], "response_format": "b64_json", **(extra or {})}

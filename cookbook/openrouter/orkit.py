@@ -83,6 +83,45 @@ def request(method, url, headers, payload, timeout):
         raise RuntimeError(safe_message(str(exc))) from None
 
 
+def reply_error(body):
+    if isinstance(body, dict) and body.get("error") is not None:
+        error = body["error"]
+        detail = error.get("message") if isinstance(error, dict) else error
+        return safe_message(detail or "The request failed.")
+    return None
+
+
+def decode_reply(content, raw=False, media_type=""):
+    if raw and "json" not in media_type:
+        prefix = content.lstrip()[:16].lower()
+        if media_type.startswith("text/html") or prefix.startswith((b"<html", b"<!doctype html")):
+            raise ValueError("Expected media bytes but received HTML.")
+        if not prefix.startswith(b"{"):
+            return content
+        try:
+            return codec.loads(content)
+        except ValueError:
+            return content  # raw media can start with a brace
+    body = codec.loads(content)
+    if not isinstance(body, dict):
+        raise ValueError("Expected a JSON response object.")
+    return body
+
+
+def read_cached_reply(path, raw=False):
+    # Older versions also saved partial JSON and provider errors for replay.
+    try:
+        body = decode_reply(path.read_bytes(), raw)
+        if message := reply_error(body):
+            raise ValueError(message)
+        if raw and not isinstance(body, bytes):
+            raise ValueError("Expected media bytes but received JSON.")
+    except ValueError as exc:
+        path.unlink()
+        raise ValueError(f"Cleared an unusable saved reply. Rerun to retry. {exc}") from None
+    return body
+
+
 def api(method, path, json=None, raw=False, *, recipe="models", model=None, output=None,
         timeout=120, generation_id=None, response_path=None):
     key = os.getenv("OPENROUTER_API_KEY")
@@ -109,13 +148,20 @@ def api(method, path, json=None, raw=False, *, recipe="models", model=None, outp
     try:
         content, reply = request(method, base + path, headers, payload, timeout)
         seconds = time.monotonic() - start
-        if response_path is not None:
-            save(response_path, content)
-        body = content if raw else codec.loads(content)
         gen_id = reply.get("X-Generation-Id") or gen_id
+        body = decode_reply(content, raw, reply.get("Content-Type", "").lower())
         if isinstance(body, dict):
             cost = (body.get("usage") or {}).get("cost")
             gen_id = body.get("generation_id") or body.get("id") or gen_id
+        if (method == "POST" or response_path is not None) and (message := reply_error(body)):
+            if path == "/images":
+                # Image callers record the reported cost before image_bytes raises.
+                return body, reply, seconds
+            raise ValueError(message)
+        if raw and not isinstance(body, bytes):
+            raise ValueError("Expected media bytes but received JSON.")
+        if response_path is not None:
+            save(response_path, content)
         if path == "/audio/speech":
             if output and response_path is None:
                 save(Path(output), content)  # keep the paid audio before the cost lookup can fail
@@ -170,8 +216,15 @@ def image_ref(frame):
 
 
 def png_if_supported(model):
-    """Ask for PNG only where the live model record lists output_format. Some models reject it."""
-    return {"output_format": "png"} if "output_format" in (model.get("supported_parameters") or {}) else {}
+    """Ask for PNG if the model lists the option and its values permit PNG."""
+    params = model.get("supported_parameters")
+    spec = params.get("output_format") if isinstance(params, dict) else None
+    if not isinstance(spec, dict):
+        return {}
+    values = spec.get("values")
+    if "values" in spec and (not isinstance(values, list) or "png" not in values):
+        return {}
+    return {"output_format": "png"}
 
 
 def image_suffix(data):
@@ -195,11 +248,8 @@ def save_image(path, data):
 
 
 def image_bytes(body):
-    if isinstance(body, dict) and body.get("error"):
-        error = body["error"]
-        if isinstance(error, dict):
-            error = error.get("message")
-        raise ValueError(safe_message(error or "Image request failed."))
+    if message := reply_error(body):
+        raise ValueError(message)
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
         raise ValueError("The image response has no image record.")

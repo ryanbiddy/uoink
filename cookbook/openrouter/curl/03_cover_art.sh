@@ -19,19 +19,8 @@ print(json.dumps({"model": sys.argv[3], "prompt": prompt, "aspect_ratio": "16:9"
                   "input_references": [{"type": "image_url",
                                         "image_url": {"url": "data:" + sys.argv[4] + ";base64," + data}}]}))
 PY
-call --fail-with-body "$API/images" \
-  -H "Content-Type: application/json" --data-binary "@$out/image.request.json" -o "$out/image.curl.json"
-
-# The image comes back as base64 in data[0].b64_json.
 cd "$HERE"
-"$PY" - "$out/image.curl.json" "$out/cover.curl.png" <<'PY'
-import base64, json, sys
-from pathlib import Path
-from orkit import save_image
-d = json.load(open(sys.argv[1], encoding="utf-8"))
-image = d["data"][0].get("b64_json")
-if not image:
-    sys.exit("No b64_json in the reply. The Python recipe also handles replies that carry a url.")
-print(save_image(Path(sys.argv[2]), base64.b64decode(image, validate=True)))
-print("cost $%s" % (d.get("usage") or {}).get("cost"))
-PY
+# Earlier runs kept the raw reply here. This recipe only needs the image.
+rm -f "$out/image.curl.json"
+call --fail "$API/images" -H "Content-Type: application/json" --data-binary "@$out/image.request.json" |
+  "$PY" -m curl.image_reply "$out/cover.curl.png"

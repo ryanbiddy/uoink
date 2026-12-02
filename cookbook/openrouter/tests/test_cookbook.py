@@ -542,7 +542,7 @@ class Cookbook(unittest.TestCase):
         self.assertEqual((orkit.OUT / "06/visor/lab-first.png").read_bytes(), PNG)
         self.assertEqual(len(self.posts()), 2)
 
-    def test_paid_invalid_json_is_saved_before_parsing(self):
+    def test_invalid_json_is_retried_on_resume(self):
         self.media_lists()
         tasks = self.edits(self.root / "sample/edits")
         raw = b'  {"truncated":'
@@ -553,14 +553,11 @@ class Cookbook(unittest.TestCase):
             with self.subTest(recipe=recipe):
                 self.server.responses[endpoint] = (raw, 200)
                 posts = len(self.posts())
-                for _ in range(2):
-                    self.invoke(recipe, *args, ok=False)
-                    folder = orkit.OUT / recipe
-                    if recipe == "07":
-                        folder = folder / args[0].replace("/", "-")
-                    cached, = folder.rglob("*.response.json")
-                    self.assertEqual(cached.read_bytes(), raw)
-                self.assertEqual(len(self.posts()), posts + 1)
+                self.invoke(recipe, *args, ok=False)
+                self.assertFalse(list((orkit.OUT / recipe).rglob("*.response.json")))
+                del self.server.responses[endpoint]
+                self.invoke(recipe, *args)
+                self.assertEqual(len(self.posts()), posts + 2)
 
     def test_parallel_edit_does_not_buy_another_image(self):
         self.media_lists()
@@ -598,6 +595,7 @@ class Cookbook(unittest.TestCase):
         self.edits(self.root / "sample/edits")
         self.invoke("06", bash=True)
         body = self.posts()[0][1]
+        self.assertNotIn("output_format", body)
         self.assertEqual(body["model"], orkit.DEFAULTS["edit_models"][0])
         self.assertEqual(body["prompt"], bench.PREFIX + "Recolor the visor.")
         self.invoke("06", bash=True)
@@ -616,7 +614,11 @@ class Cookbook(unittest.TestCase):
         signed = self.signed_image_fixture()
         self.invoke("06", bash=True, ok=False)
         reply, = (orkit.OUT / "06/curl").rglob("edit.curl.json")
-        self.assertIn(signed, reply.read_text())
+        self.assertNotIn(signed, reply.read_text())
+        self.assertIn("--force", self.invoke("06", bash=True, ok=False))
+        self.assertEqual(len(self.posts()), 1)
+        # A complete temporary reply from the previous script can still be recovered.
+        orkit.save_json(reply, {"data": [{"url": signed}]})
         (reply.parent / "submitting").mkdir()  # stale lock from the older script
         reply.rename(reply.with_suffix(".json.tmp"))  # stopped between curl and mv
         self.server.responses["/signed-image"] = (WEBP, 200)
@@ -668,6 +670,137 @@ class Cookbook(unittest.TestCase):
         again, failed = kit.make_images(models[1:], "Try it.", "1:1")
         self.assertNotEqual(out, again)
         self.assertEqual((failed[0]["error"], failed[0]["cost"]), ("No image today", .017))
+
+    def test_kit_and_cover_keep_signed_urls_off_disk(self):
+        signed = self.signed_image_fixture()
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                rows = [{"url": signed}, {"url": signed + "-second"}]
+                self.server.responses["/images"] = ({"data": rows, "usage": {"cost": .04}}, 200)
+                self.server.responses["/signed-image"] = ({}, 503) if fails else (JPEG, 200)
+                self.invoke("03", ok=not fails)
+                request = orkit.request
+
+                def local_request(method, url, headers, payload, timeout):
+                    if url == signed:
+                        url = self.base + "/signed-image"
+                    return request(method, url, headers, payload, timeout)
+
+                with patch.object(orkit, "request", local_request):
+                    out, result = kit.make_images([{"id": "m"}], "Edit.", "1:1")
+                self.assertEqual(bool(result[0]["error"]), fails)
+                if not fails:
+                    self.assertEqual((orkit.OUT / "03/cover.jpg").read_bytes(), JPEG)
+                    self.assertEqual((out / result[0]["file"]).read_bytes(), JPEG)
+                for file in orkit.OUT.rglob("*"):
+                    if file.is_file():
+                        self.assertNotIn(signed.encode(), file.read_bytes(), file)
+                for receipt in self.receipts():
+                    self.assertTrue((self.root / receipt["output_path"]).is_file())
+
+    @unittest.skipUnless(BASH and shutil.which("curl"), "requires Bash and curl")
+    def test_curl_cover_saves_url_images_and_scrubs_failed_replies(self):
+        signed = self.signed_image_fixture()
+        rows = [{"url": signed}, {"url": signed + "-extra"}]
+        self.server.responses["/images"] = ({"data": rows}, 200)
+        for mode in ("url", "failed", "both"):
+            with self.subTest(mode=mode):
+                if mode == "both":
+                    rows[0]["b64_json"] = base64.b64encode(JPEG).decode()
+                self.server.responses["/signed-image"] = (JPEG, 200) if mode == "url" else ({}, 503)
+                self.invoke("03", bash=True, ok=mode != "failed")
+                folder = orkit.OUT / "03"
+                if mode != "failed":
+                    self.assertEqual((folder / "cover.curl.jpg").read_bytes(), JPEG)
+                for file in folder.iterdir():
+                    self.assertNotIn(signed.encode(), file.read_bytes())
+
+    @unittest.skipUnless(BASH and shutil.which("curl"), "requires Bash and curl")
+    def test_curl_failed_force_scrubs_an_older_saved_url(self):
+        self.edits(self.root / "sample/edits")
+        signed = self.signed_image_fixture()
+        self.server.responses["/signed-image"] = (JPEG, 200)
+        self.invoke("06", bash=True)
+        cache, = (orkit.OUT / "06").rglob("edit.curl.json")
+        body = json.loads(cache.read_bytes())
+        body["data"][0]["url"] = signed
+        orkit.save_json(cache, body)
+        self.server.responses["/images"] = ({}, 503)
+        self.invoke("06", "--force", bash=True, ok=False)
+        self.assertNotIn(signed.encode(), cache.read_bytes())
+        self.invoke("06", bash=True)
+        self.assertEqual(len(self.posts()), 2)
+
+    @unittest.skipUnless(BASH and shutil.which("curl"), "requires Bash and curl")
+    def test_curl_resumes_after_image_write_failure_without_a_request(self):
+        self.edits(self.root / "sample/edits")
+        signed = self.signed_image_fixture()
+        self.server.responses["/signed-image"] = (PNG, 200)
+        self.invoke("06", bash=True)
+        cache, = (orkit.OUT / "06").rglob("edit.curl.json")
+        self.server.responses["/signed-image"] = (JPEG, 200)
+        blocked = cache.with_suffix(".jpg")
+        blocked.mkdir()
+        self.invoke("06", "--force", bash=True, ok=False)
+        self.assertNotIn(signed.encode(), cache.read_bytes())
+        calls = len(self.server.calls)
+        blocked.rmdir()
+        self.invoke("06", bash=True)
+        self.assertEqual(blocked.read_bytes(), JPEG)
+        self.assertEqual(len(self.server.calls), calls)
+
+    def test_http_200_error_is_retried_on_resume(self):
+        self.media_lists()
+        tasks = self.edits(self.root / "sample/edits")
+        for recipe, endpoint, args in [
+                ("06", "/images", ["--tasks", str(tasks), "--model", "lab/first", "--only", "visor"]),
+                ("07", "/images", ["lab/plain"]), ("07", "/audio/transcriptions", ["lab/ears"])]:
+            with self.subTest(endpoint=endpoint, recipe=recipe):
+                self.server.responses[endpoint] = ({"error": {"message": "try later"}, "usage": {"cost": .01}}, 200)
+                self.invoke(recipe, *args, ok=False)
+                self.assertFalse(list((orkit.OUT / recipe).rglob("*.response.json")))
+                receipt = next(row for row in reversed(self.receipts()) if row["endpoint"] == endpoint)
+                self.assertEqual((receipt["ok"], receipt["cost"]), (False, .01))
+                del self.server.responses[endpoint]
+                posts = len(self.posts())
+                self.invoke(recipe, *args)
+                self.assertEqual(len(self.posts()), posts + 1)
+
+    def test_legacy_bad_reply_is_cleared_before_retry(self):
+        self.media_lists()
+        tasks = self.edits(self.root / "sample/edits")
+        launch = importlib.import_module("07_new_model")
+        model = self.server.catalog["/images/models"][-1]
+        _, path, body = launch.requests_for("image", model, None, orkit.OUT / "07/lab-plain")[0]
+        voice = self.server.catalog["/audio/speech/models"][0]
+        _, audio, speech = launch.requests_for("speech", voice, None, orkit.OUT / "07/lab-speech")[0]
+        for recipe, response, bad, args in [
+                ("06", orkit.OUT / "06/visor/lab-first.response.json", b"<html>oops",
+                 ["--tasks", str(tasks), "--model", "lab/first", "--only", "visor"]),
+                ("07", launch.response_path(path, body), b'{"error":{"message":"failed"}}', ["lab/plain"]),
+                ("07", launch.response_path(audio, speech), b'{"error":"no audio"}', ["lab/speech"])]:
+            with self.subTest(recipe=recipe):
+                orkit.save(response, bad)
+                before = len(self.posts())
+                self.invoke(recipe, *args, ok=False)
+                self.assertFalse(response.exists())
+                self.assertEqual(len(self.posts()), before)
+                self.invoke(recipe, *args)
+                self.assertEqual(len(self.posts()), before + 1)
+
+    def test_speech_rejects_http_200_json_error_before_writing_audio(self):
+        self.media_lists()
+        for headers in ({}, {"Content-Type": "application/json"}):
+            with self.subTest(headers=headers):
+                self.server.responses["/audio/speech"] = ({"error": {"message": "no audio"}}, 200, headers)
+                self.invoke("07", "lab/speech", ok=False)
+                self.assertFalse(list((orkit.OUT / "07/lab-speech").glob("*.mp3")))
+        self.server.responses["/audio/speech"] = (b"<html>Service error</html>", 200, {"Content-Type": "text/html"})
+        self.invoke("07", "lab/speech", ok=False)
+        self.assertFalse(list((orkit.OUT / "07/lab-speech").glob("*.mp3")))
+        del self.server.responses["/audio/speech"]
+        self.invoke("07", "lab/speech")
+        self.assertEqual((orkit.OUT / "07/lab-speech/speech.mp3").read_bytes(), b"ID3fixture")
 
     def test_image_formats_skip_saved_work_and_survive_force(self):
         self.media_lists()

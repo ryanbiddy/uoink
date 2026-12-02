@@ -24,6 +24,8 @@ def cli(*args):
     if not result.stdout.strip():
         raise ValueError(result.stderr.strip() or "No reply from the Uoink CLI.")
     body = json.loads(result.stdout)
+    if not isinstance(body, dict):
+        raise ValueError("Unexpected reply from the Uoink CLI.")
     if result.returncode or not body.get("ok"):
         error = body.get("error")
         if isinstance(error, dict):
@@ -36,6 +38,8 @@ def cues(item_id):
     data = cli("cues", item_id, "--limit", "5000")["data"]
     offset = 0
     page = data["page"]
+    if not isinstance(data["cues"], list):
+        raise ValueError("Expected a list of transcript cues.")
     while page["next_offset"] is not None:
         if page["next_offset"] <= offset:
             raise ValueError("Uoink returned a repeated cue page.")
@@ -53,7 +57,10 @@ def recent():
 
 def saved(limit=20):
     """Newest items that have a timed transcript. Their IDs are the ones `uoink cues` reads."""
-    return cli("cues", "--limit", str(limit))["data"]["items"]
+    items = cli("cues", "--limit", str(limit))["data"]["items"]
+    if not isinstance(items, list) or any(not isinstance(row, dict) for row in items):
+        raise ValueError("Expected a list of saved items from the Uoink CLI.")
+    return items
 
 
 def episode_audio(item_id):

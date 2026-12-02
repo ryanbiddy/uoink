@@ -13,47 +13,48 @@ mkdir -p "$out"
 
 # Use the request contents to find the same edit on a second run.
 request=$(mktemp "$out/request.XXXXXX")
-"$PY" - "$frame" "$instruction" "$model" "$(mime "$frame")" > "$request" <<'PY'
-import base64, json, sys
-data = base64.b64encode(open(sys.argv[1], "rb").read()).decode()
-prompt = "Edit the reference image. Change only what is asked and keep everything else the same. " + sys.argv[2]
-print(json.dumps({"model": sys.argv[3], "prompt": prompt, "output_format": "png", "response_format": "b64_json",
-                  "input_references": [{"type": "image_url", "image_url": {"url": "data:" + sys.argv[4] + ";base64," + data}}]}))
+id=$("$PY" - "$request" "$frame" "$instruction" "$model" "$(mime "$frame")" <<'PY' | tr -d '\r'
+import base64, hashlib, json, os, sys
+from pathlib import Path
+request, frame, instruction, model, mime = sys.argv[1:]
+data = base64.b64encode(Path(frame).read_bytes()).decode()
+prompt = "Edit the reference image. Change only what is asked and keep everything else the same. " + instruction
+body = {"model": model, "prompt": prompt, "response_format": "b64_json",
+        "input_references": [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}}]}
+# Keep the old folder ID so saved edits still resume. The POST uses the model's default format.
+legacy = {"model": model, "prompt": prompt, "output_format": "png", **body}
+print(hashlib.sha256((json.dumps(legacy) + os.linesep).encode()).hexdigest()[:20])
+Path(request).write_text(json.dumps(body) + "\n", encoding="utf-8")
 PY
-id=$("$PY" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()[:20])' "$request" | tr -d '\r')
+)
 out=$out/$id
 mkdir -p "$out"
 mv "$request" "$out/edit.request.json"
 reply=$out/edit.curl.json
-# A completed transfer may still have the temporary name after an interruption.
+cd "$HERE"
+# Older versions saved curl's transfer here before moving it to the cache.
 if [[ -s $reply.tmp ]]; then
-  if "$PY" -m json.tool "$reply.tmp" >/dev/null; then
+  if "$PY" -m json.tool "$reply.tmp" >/dev/null 2>&1; then
     mv "$reply.tmp" "$reply"
-  elif [[ $force == 0 ]]; then
-    echo "Incomplete reply at $reply.tmp. Use --force to retry." >&2
-    exit 1
+  else
+    if [[ -s $reply ]]; then
+      rm -f "$reply.tmp"
+    elif [[ $force == 0 ]]; then
+      echo "Incomplete transfer" > "$reply.tmp"
+      echo "Incomplete transfer. Use --force to buy this edit again." >&2
+      exit 1
+    fi
   fi
 fi
-if [[ $force == 1 || ! -s $reply ]]; then
-  call --fail "$API/images" -H "Content-Type: application/json" \
-    --data-binary "@$out/edit.request.json" -o "$reply.tmp"
-  mv "$reply.tmp" "$reply"
+
+if [[ -s $reply ]]; then
+  # Finish or scrub a saved transfer even if a forced replacement later fails.
+  status=0
+  "$PY" -m curl.image_reply "$out/edit.curl.png" "$reply" --resume || status=$?
+  if [[ $force == 0 ]]; then exit "$status"; fi
 fi
-
-cd "$HERE"
-"$PY" - "$reply" "$out/edit.curl.png" <<'PY'
-import base64, json, sys
-from pathlib import Path
-from orkit import image_bytes, save_image, save_json
-
-reply, output = map(Path, sys.argv[1:])
-body = json.loads(reply.read_bytes())
-image = image_bytes(body)
-print(save_image(output, image))
-if any("url" in row for row in body["data"]):
-    for row in body["data"]:
-        row.pop("url", None)
-    body["data"][0]["b64_json"] = base64.b64encode(image).decode()
-    save_json(reply, body)
-print("cost $%s" % (body.get("usage") or {}).get("cost"))
-PY
+# A crash during the POST leaves a warning without saving a partial signed URL.
+echo "Incomplete transfer" > "$reply.tmp"
+call --fail "$API/images" -H "Content-Type: application/json" --data-binary "@$out/edit.request.json" |
+  "$PY" -m curl.image_reply "$out/edit.curl.png" "$reply"
+rm -f "$reply.tmp"

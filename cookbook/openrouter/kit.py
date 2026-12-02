@@ -100,13 +100,12 @@ def make_images(models, prompt, ratio, photo=None):
     rows = []
     for model in models:
         stem = out / target_name(model["id"])
-        response = stem.with_suffix(".response.json")
         row = dict(model=model["id"], file=None, cost=None, seconds=None, error=None)
         started = time.monotonic()
         try:
             body, _, row["seconds"] = orkit.api(
                 "POST", "/images", payload(model, prompt, ratio, reference),
-                recipe="kit", output=response, response_path=response)
+                recipe="kit", output=out / "results.json")
             row["cost"] = (body.get("usage") or {}).get("cost")
             row["file"] = orkit.save_image(stem, orkit.image_bytes(body)).name
         except Exception as exc:

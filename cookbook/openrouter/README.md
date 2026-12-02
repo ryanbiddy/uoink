@@ -67,7 +67,7 @@ Each of the first six recipes has a plain [curl version](curl/) that makes the s
 - 02 shows the chat call, the speech call and the cost lookup. Only the Python version checks the citations.
 - 04 shows the submit, the polling loop and the download, with `--resume JOB_ID`. It stops polling after `TIMEOUT` seconds (default 600) and prints the resume command. It does not have the ten-job guard.
 - 05 times three speech models. The Python version adds the image models and the cost table.
-- 06 makes one edit. Run `bash curl/06_edit_bench.sh frame.jpg "Change the visor to silver." MODEL_ID`. Its default image and instruction come from the first sample task. It saves the response and image under `out/06/curl/`. Rerun to finish a saved reply, or put `--force` first to buy the same edit again.
+- 06 makes one edit. Run `bash curl/06_edit_bench.sh frame.jpg "Change the visor to silver." MODEL_ID`. Its default image and instruction come from the first sample task. It saves the response and image under `out/06/curl/`. Rerun to finish saving an image from its cached bytes. If the provider sent only a signed link and the download failed, the script discards the link. Put `--force` first to buy the edit again.
 - The curl versions do not write receipts to `runs.jsonl`.
 
 ## Read a saved item
@@ -122,7 +122,7 @@ From the repository root, run `python -m unittest discover -s cookbook/openroute
 
 The recipes read each model's live record before they send a request, because the same field is not accepted everywhere.
 
-- Images: `output_format` is sent only to models that list it. A model that does not list it can answer HTTP 400.
+- The Python image recipes ask for PNG only when the model lists `output_format` and its advertised values allow PNG. The curl examples use the model's default format.
 - Speech: the recipes ask for MP3 where the model lists it and WAV where it does not. With no `response_format` the reply is raw PCM.
 - Chat: thinking counts against `max_tokens`. Recipe 02 leaves room and asks for low reasoning effort, and it stops with a clear message if the reply is empty.
 - Video: start from a frame without lettering. Text in the first frame tends to come back changed.

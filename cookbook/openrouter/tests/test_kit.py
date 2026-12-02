@@ -47,6 +47,30 @@ class Kit(unittest.TestCase):
         self.assertEqual(kit.payload(model, "hello", "9:16", reference), {**expected, "output_format": "png"})
         self.assertEqual(kit.payload({"id": "lab/test"}, "hello", "1:1", reference), expected)
 
+    def test_png_respects_the_models_format_values(self):
+        for spec, expected in [({}, True), ({"values": ["jpeg", "png"]}, True),
+                               ({"values": ["webp", "jpeg"]}, False), ({"values": []}, False)]:
+            with self.subTest(spec=spec):
+                model = {"id": "test", "supported_parameters": {"output_format": spec}}
+                body = kit.payload(model, "make it", "1:1", {})
+                self.assertEqual(body.get("output_format"), "png" if expected else None)
+        for params in (["output_format"], {"output_format": {"values": None}}):
+            with self.subTest(params=params):
+                self.assertEqual(orkit.png_if_supported({"supported_parameters": params}), {})
+
+    @patch.object(library.shutil, "which", return_value="uoink")
+    @patch.object(library.subprocess, "run")
+    def test_cli_rejects_non_object_json(self, run, which):
+        for stdout in ("null", "[]", "1"):
+            with self.subTest(stdout=stdout), self.assertRaisesRegex(ValueError, "Uoink CLI"):
+                run.return_value = subprocess.CompletedProcess([], 0, stdout, "")
+                library.cli("cues", "one")
+        for items in (None, {}, [None]):
+            body = {"ok": True, "data": {"items": items}}
+            with self.subTest(items=items), self.assertRaises(ValueError):
+                run.return_value = subprocess.CompletedProcess([], 0, json.dumps(body), "")
+                library.saved()
+
     def test_model_names_are_distinct_portable_file_stems(self):
         ids = ["a/b.c", "a-b/c", "A/B.C", "../a:b*?", "CON", "!", "m" * 256]
         names = [kit.target_name(mid) for mid in ids]

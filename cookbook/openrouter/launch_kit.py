@@ -52,17 +52,22 @@ def _(error_message, library, mo):
 def _(item, library, mo):
     try:
         data = library.transcript(item.value or None, kind="video")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         mo.stop(True, mo.md(f"**Uoink could not read this item.** {exc}"))
     return (data,)
 
 
 @app.cell
 def _(data, join, kit, mo):
-    _rows = kit.caption_rows(data["cues"], join.value)
+    try:
+        _id = data["item"]["id"]
+        _title = data["item"].get("title") or _id
+        _rows = kit.caption_rows(data["cues"], join.value)
+    except (ValueError, KeyError, TypeError) as exc:
+        mo.stop(True, mo.md(f"**Uoink could not read this item.** {exc}"))
     lines = mo.ui.table(_rows, selection="single", page_size=8, hidden_columns=["start"],
                         label="Pick a line for the asset")
-    mo.vstack([mo.md(f"## 1. What was said\n**{data['item']['title']}** · {len(_rows)} lines"), lines])
+    mo.vstack([mo.md(f"## 1. What was said\n**{_title}** · {len(_rows)} lines"), lines])
     return (lines,)
 
 
@@ -91,7 +96,8 @@ def _(kit, mo):
 def _(mo):
     drafts = {}
     last_run, set_last_run = mo.state(None)
-    return drafts, last_run, set_last_run
+    button_slot, set_button_slot = mo.state(0, allow_self_loops=True)
+    return button_slot, drafts, last_run, set_button_slot, set_last_run
 
 
 @app.cell
@@ -121,7 +127,7 @@ def _(error_message, mo, orkit, ready, takes_reference):
 
 
 @app.cell
-def _(asset, editors, instruction, kit, mo, models, photo, picked, ready, set_last_run):
+def _(asset, button_slot, editors, instruction, kit, mo, models, photo, picked, ready, set_button_slot, set_last_run):
     _selected = [editors[mid] for mid in models.value]
     _prompt = instruction.value
     _ratio = kit.ASSETS[asset.value][0]
@@ -141,12 +147,17 @@ def _(asset, editors, instruction, kit, mo, models, photo, picked, ready, set_la
         except ValueError as exc:
             _reason = str(exc)
 
+    _slot = button_slot()
+
     def _submit(clicked):
-        if clicked and not _reason:
+        if clicked and not _reason and button_slot() == _slot:
+            set_button_slot(1 - _slot)
             set_last_run(kit.make_images(_selected, _prompt, _ratio, _photo))
 
-    # Only a button event can start a paid run.
-    go = mo.ui.run_button(label="Make the images", disabled=bool(_reason), on_change=_submit)
+    # Marimo reuses IDs by position. A queued click still targets the previous slot.
+    _buttons = [mo.ui.run_button(label="Make the images", disabled=bool(_reason),
+                                 on_change=_submit if slot == _slot else None) for slot in range(2)]
+    go = _buttons[_slot]
     mo.vstack([go, mo.md(_reason or f"This sends one paid request per model ({len(_selected)} selected).")])
     return
 

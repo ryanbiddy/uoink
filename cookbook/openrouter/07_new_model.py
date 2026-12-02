@@ -93,8 +93,7 @@ def try_call(endpoint, path, body, args):
                                 output=request if endpoint == "/images" else path,
                                 response_path=response)
     else:
-        content = response.read_bytes()
-        reply = content if speech else json.loads(content)
+        reply = orkit.read_cached_reply(response, raw=speech)
     if endpoint == "/images":
         orkit.save_image(path, orkit.image_bytes(reply))
     elif endpoint == "/audio/transcriptions":
