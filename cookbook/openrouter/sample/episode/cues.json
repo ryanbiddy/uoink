@@ -1,0 +1,443 @@
+{
+ "ok": true,
+ "contract": "uoink.cues.read",
+ "version": 1,
+ "operation": "get",
+ "data": {
+  "item": {
+   "id": "sample-episode",
+   "title": "How Machine Learning Helps Build Moon Maps",
+   "channel": "NASA's Curious Universe",
+   "platform": "podcast",
+   "source_type": "episode",
+   "source_url": "https://traffic.megaphone.fm/NATIONALAERONAUTICSANDSPACEADMINISTRATION7415729056.mp3",
+   "published_at": "2026-12-01",
+   "duration_seconds": 1809.6,
+   "captured_at": "2026-12-02T03:24:10Z",
+   "description": null
+  },
+  "timing": {
+   "source": "local_asr",
+   "caption_kind_known": true,
+   "word_timings": false
+  },
+  "range": {
+   "start": null,
+   "end": null
+  },
+  "cue_count": 81,
+  "page": {
+   "limit": 5000,
+   "offset": 0,
+   "total": 81,
+   "next_offset": null
+  },
+  "cues": [
+   {
+    "start": 0.723,
+    "end": 26.508,
+    "text": "Three, two, one. This is an official NASA podcast. Okay, Reed is back in window three, Jeremy's in window two. I am the free eye observer in Jeremy has the long lens."
+   },
+   {
+    "start": 27.959,
+    "end": 51.854,
+    "text": "You are listening to NASA's Curious Universe, I'm Jacob Pinter. And what you're hearing right now is an audio file recorded by Reed Weismann, the astronaut commander of NASA's Artemis II mission. He's floating with his crew, Victor Glover, Christina Cook, and Jeremy Hansen in their Orion spacecraft. And he's looking through the little window down at a crater called Vavilov on the surface of the moon."
+   },
+   {
+    "start": 52.36,
+    "end": 65.236,
+    "text": "Oh, dude, all right, faveloff. Looking straight. I am looking straight down onto faveloff. Straight down. Oh, my God, I can't freaking take this."
+   },
+   {
+    "start": 67.312,
+    "end": 93.434,
+    "text": "Vavlov is a crater on the far side of the moon. You can't see it from here on Earth. But the Artemis II crew could, on day six of their lunar mission, as their spacecraft passed behind the moon, about 4,000 miles above the gray, dusty surface. That is just amazing. I've got to shield my eyes from the sunlight coming in the cabin of an actually closed my right eye completely."
+   },
+   {
+    "start": 94.447,
+    "end": 112.891,
+    "text": "Vavlov is a pretty young creator. It's almost 100 kilometers wide. It has these terrorist walls and sharp peaks in the center. The photos you can hear the astronauts taking and the scientific observations they made with their own eyes, those were gold for lunar scientists. They rarely get a view of the moon like this."
+   },
+   {
+    "start": 113.313,
+    "end": 141.983,
+    "text": "but favel off, the right half of the inner area is smooth and then there's some uplift and the left half is just really, really dynamic and jagged. Dear God, that is so unbelievably awesome looking. I just cannot get over this picture. There is so much data in this one shot. I know you. Over the course of the Artemis 2 mission, millions of people tuned in to NASA's live broadcast from Orion."
+   },
+   {
+    "start": 142.237,
+    "end": 171.008,
+    "text": "One of the people watching from the ground was Mike Barker, a lunar scientist at NASA. What I found really cool was the images that they got. Those were really impressive just that they could get these views that we hadn't seen before. And it really reminded me that there still are some interesting observations that can be made with the human eye and the human mind from orbits. And so I think that was surprising."
+   },
+   {
+    "start": 171.413,
+    "end": 190.988,
+    "text": "Mike was surprised because he looks at the moon for a living. He spent most of his career studying the two million images captured over almost two decades by the Lunar Reconnaissance Orbiter spacecraft. Also following the mission closely was someone with zero lunar science experience. Her name is Gabby near Jesse."
+   },
+   {
+    "start": 191.512,
+    "end": 221.009,
+    "text": "my friends and family would all text me about it too. So even if I didn't want to follow it, I was getting many texts. So did you see the images of the moon? And I was, yes, I did see it actually. I was following it pretty closely. So it's kind of cool because everyone in my life is like, now I'm the lunar expert, even though I would say I'm far from the lunar expert at this point. Gabby is a data scientist for IBM research, a branch of the tech company."
+   },
+   {
+    "start": 221.144,
+    "end": 241.647,
+    "text": "She's an expert in building machine learning foundation models. These models are computer systems that take in huge amounts of data and learn from them to help humans solve big problems. And Gabby was in the process of becoming a lunar expert because she had teamed up with Mike at NASA to build one of those models to study the moon."
+   },
+   {
+    "start": 242.12,
+    "end": 271.448,
+    "text": "If you've ever interacted with a chatbot like Google's Gemini or Anthropics Claude, you have used a foundation model. The difference is, those models are trained on human language, words in the form of numerical data. The model that NASA and IBM set out to build would be based on satellite imagery of the moon. It would be trained on much of the lunar data NASA has compiled over decades to give scientists a powerful tool to make discoveries faster."
+   },
+   {
+    "start": 271.887,
+    "end": 283.919,
+    "text": "Now, if you're a space nerd, this won't be news to you. But NASA is going back to the moon through the Artemis program."
+   },
+   {
+    "start": 284.273,
+    "end": 308.557,
+    "text": "And NASA is also building a moon base near the lunar South Pole, the first permanent human settlement on the moon. In this category of the near impossible, building the first of humanity's outpost in deep space. NASA is using as many tools as possible to understand the moon, including this advanced computer model, which makes NASA data available in a new way for anyone in the world."
+   },
+   {
+    "start": 309.08,
+    "end": 321.483,
+    "text": "So today on the show, how Mike and Gabby and a small army of scientists and engineers at NASA and IBM, led out of NASA's Marshall Space Flight Center, harnessed this new technology to map the moon."
+   },
+   {
+    "start": 325.195,
+    "end": 346.981,
+    "text": "For decades, NASA has been designing instruments and spacecraft and satellites and telescopes and sending them out into space. The best estimate for all of the data those missions have produced, about 200 petabytes in many forms and formats collected by many different types of instruments of a universe changing over time."
+   },
+   {
+    "start": 347.133,
+    "end": 368.227,
+    "text": "If that's hard to picture, the Library of Congress holds about 20 petabytes of books, maps, and audio. So NASA's archives hold 10 times as much data. That is both a blessing and a curse for the agency. And especially for Kevin Murphy, the man responsible for managing, storing, and stewarding all of that data."
+   },
+   {
+    "start": 368.429,
+    "end": 384.545,
+    "text": "We'll get back to Gabby and Mike, but the best person to lay out the background for us is the guy in charge of it all. Kevin is NASA's chief science data officer and acting chief super intelligence officer. So I get some of the most interesting things to do all day, I think, in the entire agency."
+   },
+   {
+    "start": 384.545,
+    "end": 413.063,
+    "text": "Most of this agency is built around collecting information and making brand new insights about that. Doing new discoveries, pushing innovation, building exquisite machines that do incredible things and eventually returning humans to the surface of the moon. And we get to handle all of that information. Everything from the scientific discovery of it to how we process and analyze it and how we make that available to the public."
+   },
+   {
+    "start": 413.063,
+    "end": 423.948,
+    "text": "Kevin says, that is easier said than done. If we just focus on the moon, we're still talking about more data than humans can possibly work through by hand."
+   },
+   {
+    "start": 424.252,
+    "end": 448.417,
+    "text": "A whole bunch of spacecraft have been orbiting the moon, landing on it, and even driving around on its surface for more than half a century. Take the lunar reconnaissance orbiter, or LRO. That's the mission Mike works on. LRO has orbited the moon since 2009. And looked off of the Atlas V rocket with LRO Elecross, America's first jet of a lasting return to the moon."
+   },
+   {
+    "start": 449.581,
+    "end": 477.256,
+    "text": "If you count laser and radar and gravity measurements in addition to images, LRO has collected billions of data points. Historically, it would take quite a few different types of people and management expertise to do a big scientific project with a large data set like this. For a science question NASA wanted to answer, like, where might be a good spot to land and build a moon base? You'd have to bring a ton of people into the room."
+   },
+   {
+    "start": 477.256,
+    "end": 495.582,
+    "text": "Think engineers who know how the sensors work on each spacecraft you were using data from. People who know how different data processing algorithms work. And that's just to get the data organized enough to start answering that question. And you would have to do that over and over and over and over again for each scientific question you wanted to answer."
+   },
+   {
+    "start": 495.785,
+    "end": 523.848,
+    "text": "I think we all kind of understand that studying the moon is hard and complicated, but when you talk about putting in all of that people time, like just to get to zero basically, where then you can go to science off of that baseline. A lot of us who aren't in that world maybe take for granted how much work it takes just to get there. You know what I mean? No, people really don't realize that. 80% of your work is just getting the information necessary to do your work."
+   },
+   {
+    "start": 523.848,
+    "end": 550.915,
+    "text": "Right. What we're trying to do is shrink that 80%. So a scientist doesn't have to spend 80% of their time assembling the data set. They can spend 80% of their time doing the science. That is really important because to build a moon base, there's a lot of science that needs to be done fast for discovering good candidate landing sites to figuring out where the moon's water ice is located. Now, Kevin says NASA has technology that can help."
+   },
+   {
+    "start": 551.084,
+    "end": 567.25,
+    "text": "We just don't have that many lunar experts, right? But what we do have is the ability to take this large amounts of data that we've gotten from the lunar reconnaissance orbiter, put it in a format that is accessible by machines and kind of link it together"
+   },
+   {
+    "start": 567.25,
+    "end": 589.846,
+    "text": "So that multiple science teams can use that same baseline information to go address their questions more quickly. And I think that that's incredibly important as we return to the moon. And as we want to begin these new chapters of exploration, right, you really need maps to know where you're going to go and how what you're going to do when you're going to get there. So we need to be faster at how we do that work."
+   },
+   {
+    "start": 591.989,
+    "end": 611.564,
+    "text": "We've arrived at this moment where a lunar foundation model is possible, pretty recently. When Kevin was in grad school, there was this new technology people were talking about, neural networks, computer models that could learn from data and make connections like a human brain. They seemed like a promising way to speed up the process, but they were rudimentary."
+   },
+   {
+    "start": 611.564,
+    "end": 639.728,
+    "text": "And there wasn't really an aha moment then. But over the past five years, as we've seen it through what you can see in the news today, a lot of interest is in how we can take large data sets and really large computers and sophisticated modeling capabilities and turn that information into knowledge. The aha moment came when development really sped up on large language models like ChatGPT made by OpenAI."
+   },
+   {
+    "start": 639.948,
+    "end": 652.739,
+    "text": "That's when NASA data scientists came to a realization. They could take data from NASA satellites and use the same techniques that companies were using with language to make machine learning models with new types of data."
+   },
+   {
+    "start": 652.84,
+    "end": 680.093,
+    "text": "That unique kind of situation we're in today, which didn't exist when I was in graduate school, is that we have immense computing capability. We have well documented and machine readable data products. And we have some newer processing algorithms to take that information and allow the machines to really learn and make the connections that would be impossible almost for humans to do on those scales."
+   },
+   {
+    "start": 681.275,
+    "end": 707.313,
+    "text": "About the same time chat GPT came out, NASA and IBM Research released their first foundation model based on satellite data. It was called Prithvi, and it was trained on satellite observations of Earth. Next, they built a model for detecting and forecasting severe weather. And then Kevin's team built a model for the Sun, called Suria, based on spacecraft data about its fluid surface. Finally, it was time to take on the moon."
+   },
+   {
+    "start": 707.515,
+    "end": 721.572,
+    "text": "NASA planned a model that could do at least three things. Find where ice might be hidden near the lunar poles. Map volcanic features that reveal the moon's history, and speed up the process of detecting craters to plant safe landing sites."
+   },
+   {
+    "start": 725.437,
+    "end": 751.66,
+    "text": "So, how do you actually build this thing? It starts with organizing and stitching together a whole lot of data sets, the way any big science project does. But the idea is that this time, you'll only have to do it once. The team started with the Lunar Reconnaissance Orbiter, the spacecraft that Mike, the NASA Lunar Scientist, works on. The spacecraft has two different cameras with different views. Here's Gabby from IBM again."
+   },
+   {
+    "start": 752.015,
+    "end": 769.193,
+    "text": "We have optical imagery from the narrow angle camera, NAC, that's at one meter resolution. So that's pretty high resolution. You can see individual features on the surface. Think of it like you're looking at a forest and you can see an individual tree."
+   },
+   {
+    "start": 769.193,
+    "end": 787.722,
+    "text": "Then we have this data from the wide angle camera, WAC. And that's at 100 meter resolution. With that, we can see more of the regional features. So think of that as looking at a forest, and you can't see individual trees, but you can see the features in the shape of the forest."
+   },
+   {
+    "start": 788.279,
+    "end": 805.508,
+    "text": "For any given location on the moon, NASA has many images taken at different times of day with different lighting from the sun, which means different shadows. For even the best lunar scientists, it can play tricks on your mind. Sometimes a crater will look more like a mound."
+   },
+   {
+    "start": 805.745,
+    "end": 830.467,
+    "text": "So that was something that's actually really interesting. We wanted to have as a component of our model that I could understand these dynamics of the viewing geometry, and we could feed in data at a later time, and not really care if the lighting is amazing, and the model could still make sense of it. Beyond the lunar reconnaissance orbiter data, Mike says the team compiled layers of data from several other spacecraft."
+   },
+   {
+    "start": 830.72,
+    "end": 840.727,
+    "text": "They ended up with 30 different types of data from various spacecraft. Mike rattled off some of those layers. For instance, a layer that measures hydrogen under the moon's surface."
+   },
+   {
+    "start": 841.84,
+    "end": 864.352,
+    "text": "When you were going through all that, what I was thinking is, you know, when I use Google Maps, sometimes I pull up the satellite view so I can see what it looks like where I'm going. And then sometimes I toggle over to the street view. And then sometimes I toggle over to the one at the bike lanes. And it kind of sounds like for the moon, they're just all these dimensions. Yeah. That's right."
+   },
+   {
+    "start": 865.178,
+    "end": 883.454,
+    "text": "Hydrogen is a key element because it's one sign that ice might be present. Other layers can give us a different picture of the moon's surface. The technical name for the moon's surface is regolith. And a layer for gravity measurements can tell scientists about the structure and history of the lunar crust that lies beneath the regolith."
+   },
+   {
+    "start": 883.657,
+    "end": 906.573,
+    "text": "There's thermal data as well telling us about the temperature of the regolith and the density of the regolith in the top like 10 centimeters. And so all of these things are then useful because they help us understand kind of the surface processes that are going on and the history of like volcanism impact processes as well as ice."
+   },
+   {
+    "start": 906.573,
+    "end": 917.474,
+    "text": "Then comes the tricky part. You need to train a machine learning algorithm to understand that data you've stitched together. To make connections between different layers, to figure out what it all means."
+   },
+   {
+    "start": 917.913,
+    "end": 938.72,
+    "text": "So the beauty of a foundation model is we can do self-supervised learning. So we can hide bits of information that we feed into the model. But the information did exist. We've just hidden it. And we can get the model to learn to reconstruct what we've hidden. So it can kind of learn on its own, which is why we can unlock this large scale learning."
+   },
+   {
+    "start": 939.395,
+    "end": 968.15,
+    "text": "I want a key in on one phrase Gabby just said, self-supervised learning. Now, if you are not a machine learning scientist and don't worry because neither am I, this might be a new concept. But we can picture it like this. Imagine the lunar surface is a jigsaw puzzle for the model to solve. You hand the model the puzzle with a piece missing and ask it to figure out what that piece looked like in all the layers of data. To train the model, the scientist gave it this puzzle again and again."
+   },
+   {
+    "start": 968.15,
+    "end": 990.948,
+    "text": "running the algorithm for a week at a time, hiding different parts of the moon until the model learned enough from the data that it could make accurate predictions. To do that training, at NASA, there's a room full of computers with graphics processing units, or GPUs, worrying away on racks. And as Gabby explains, this is different from how traditional machine learning models are usually trained."
+   },
+   {
+    "start": 991.336,
+    "end": 1017.391,
+    "text": "Yeah, so traditional machine learning models, you create a model and you need a lot of data to create that model to do a specific task. So, crater detection, you build a model, you get the data, you label the data, and then you train the model and it does crater detection. Check done. If you wanna now do ice prospectivity with that model,"
+   },
+   {
+    "start": 1017.627,
+    "end": 1035.329,
+    "text": "you have to start all over from scratch. You can't take that traditional machine learning model and adapt it for a new type of task. So you have to do that same process for every single downstream use case that you want to build a model for."
+   },
+   {
+    "start": 1035.802,
+    "end": 1048.846,
+    "text": "To make a typical machine learning model for a task, you have to show the model thousands or even tens of thousands of images labeled by hand. That labeling is literally circling the features you want the machine to know."
+   },
+   {
+    "start": 1048.964,
+    "end": 1078.192,
+    "text": "a creator here, a ridge there, a scarf over there, it takes a lot of labels and a lot of GPUs to do that training. If you want to ask a new question, you usually have to start over with a new model. Unlike these traditional specialist machine learning models, foundation models are generalists. So the foundation model allows us to come up with all of these different applications with a little bit of training. So it really is like a speed up and an unlock"
+   },
+   {
+    "start": 1078.478,
+    "end": 1099.235,
+    "text": "to teach the lunar foundation model to detect volcanic features, for example. The team had to show it just 100 labeled images, and then it knew what to look for. That's because it's already pre-trained on massive amounts of raw data. It's like having a well-educated scientist on hand who can quickly get up to speed on any niche topic."
+   },
+   {
+    "start": 1099.859,
+    "end": 1123.99,
+    "text": "So when I train the foundation model, it's not so that I can detect craters or find these irregular Maori patches. It's just so that I can understand the data and how to reconstruct it. And then after you've trained the model with all that data and compute, then you do this fine tuning step that's much faster to get the model to work for those different downstream tasks."
+   },
+   {
+    "start": 1124.513,
+    "end": 1145.962,
+    "text": "In a minute, we're going to circle back to irregular Mare patches or IMPs. That is one of the many new vocab words Gabby had to learn to build the model. The NASA scientists and IBM experts had to learn about each other. Early on, Mike actually organized a sort of Moon 101 lecture for the IBM scientists to learn the basics, and Gabby was there."
+   },
+   {
+    "start": 1146.839,
+    "end": 1159.833,
+    "text": "Did it take time for you and the people that you work with at IBM to learn how to speak the same language as Mike and the people at NASA? Was there a learning process there?"
+   },
+   {
+    "start": 1160.272,
+    "end": 1188.233,
+    "text": "Definitely. But the team has been really supportive and really willing and open to asking and answering silly questions that seem obvious to them or to me. But we kind of come at it as, okay, this is not your area of expertise. So let me explain it to you like a high schooler. Okay, no, you don't understand that. Let me explain that to you like a five year old. Okay, that's a lot better."
+   },
+   {
+    "start": 1188.655,
+    "end": 1207.201,
+    "text": "Do you remember a silly question that came up, either that you asked or that you had to answer? Definitely the acronym is like, IMP's, a regular Maurei patches, like things like that, that I'm like, they're just like saying it all the time and I just, I've never heard that term before, like, totally new."
+   },
+   {
+    "start": 1208.112,
+    "end": 1236.513,
+    "text": "To test the foundation model, Mike and Gabby fine-tuned it to answer three different questions about the moon. Three of the biggest priorities for the lunar science community. First, crater mapping. Right, so with craters, that's like the fundamental surface process. And if you can map all the craters on a surface, then that just opens up so many possibilities for science investigations. And it tells you so many important things about the surface."
+   },
+   {
+    "start": 1236.8,
+    "end": 1240.462,
+    "text": "The most important thing creators can tell you is the age of the surface."
+   },
+   {
+    "start": 1240.883,
+    "end": 1270.87,
+    "text": "Every crater on the moon records an impact by counting and measuring all those craters. Scientists can estimate the age of different parts of the lunar surface and even reconstruct the history of the solar system. NASA also needs to know where all the craters are to select safe landing sites on the moon and avoid hazards like steep slopes and boulders. Like if you're a rover, you probably don't want to be driving in areas that are really high slope like over 20 degrees or 15 degrees or something."
+   },
+   {
+    "start": 1270.87,
+    "end": 1298.022,
+    "text": "Scientists have catalogued roughly two million large craters so far, but there are many more smaller ones everywhere that aren't on the map yet. To safely build a moon base near the moon's south pole, NASA needs to know where every crater is. Okay, number two on the list, the moon's volcanic history. When Apollo 15 astronauts returned from the moon, scientists were eager to examine the many images that were taken from lunar orbit."
+   },
+   {
+    "start": 1298.343,
+    "end": 1324.837,
+    "text": "One of those images revealed an unusual feature later named INA. It was the largest example of an irregular Mare patch, or IMP, those features that Gabi learned about from Mike. These patches can have smooth rounded surfaces, interspersed with bright rough sections."
+   },
+   {
+    "start": 1326.271,
+    "end": 1350.217,
+    "text": "To scientists, IMPs looked a lot like lava flows, except the moon hadn't had lava flows for about a billion years, or so they thought. These patches appeared to have formed pretty recently, within the last 100 million years, which might still sound old, but it's pretty recent in the scale of lunar volcanic history."
+   },
+   {
+    "start": 1350.217,
+    "end": 1371.108,
+    "text": "And if they really are that young, then that could really force us to change or rethink our current understanding of lunar volcanism. And so the idea is that we can see different types of rocks or structures and features that indicate when that volcanism happened."
+   },
+   {
+    "start": 1371.277,
+    "end": 1387.51,
+    "text": "We basically want to map all of these anomalously young features and just to understand where they occur, if they're trends in the sort of geologic context that they occur in, and their properties, how big they are, their dimensions, their"
+   },
+   {
+    "start": 1387.51,
+    "end": 1411.439,
+    "text": "textures and also the crater counts on them. So being able to identify them anywhere is like the first step. And that's where the model, I think, really comes into play is being able to ingest new images as we take them and look at all the old images and find any candidates. And then we can maybe follow up with more observations."
+   },
+   {
+    "start": 1411.439,
+    "end": 1438.692,
+    "text": "That's important because the moon is made up of the same stuff as Earth. So learning about its history helps scientists figure out the history of our own planet. The third priority for the foundation model, and maybe the most important, is ice. We know from the lunar reconnaissance orbiter and other spacecraft that there is frozen water on the moon, mostly trapped in permanently shadowed craters near the poles where NASA plans to build a moon base."
+   },
+   {
+    "start": 1439.097,
+    "end": 1455.533,
+    "text": "But figuring out where exactly the water is and in what form is trickier. So we want to understand the history of water delivery to the inner solar system and where the water is today, like how it's distributed geographically."
+   },
+   {
+    "start": 1455.533,
+    "end": 1477.403,
+    "text": "horizontally but also vertically with depth beneath the surface. Is it all beneath the surface or is there any that's kind of as a veneer on the surface that you could actually observe with just a surface observing instrument? Because that affects then how easily accessible it is to robotic explorers and human explorers for a future moon base."
+   },
+   {
+    "start": 1477.96,
+    "end": 1506.091,
+    "text": "If the moon's water is, say, deeply buried blocks of ice, that could be harder for astronauts to extract. If the water is just little grains of ice mixed into the regolith, that could be tricky, too. Ice is really valuable because you can melt it for drinking water, which astronauts would need to live on the moon long term. And you can split it into its component parts, hydrogen and oxygen. Together, those make up rocket fuel and oxygen, of course, we breathe."
+   },
+   {
+    "start": 1506.513,
+    "end": 1524.012,
+    "text": "You can plug different map layers into the model and look for where the ice could be based on lots of conditions, like hill slopes and temperatures. You can think of it like a prospecting map. Instead of drilling everywhere and hoping for the best, this model helps scientists find the most promising places to look."
+   },
+   {
+    "start": 1525.733,
+    "end": 1546.388,
+    "text": "This lunar foundation model isn't NASA's first foray into machine learning. And it won't be the last. Already, a NASA IBM team is working on a model to analyze data from other planets. Another team is building a model to study all the biological data collected on NASA's astronauts in space to help prepare for longer trips to further away destinations."
+   },
+   {
+    "start": 1547.384,
+    "end": 1565.137,
+    "text": "There are two big goals with all these models, speeding up science and making data easily accessible and usable for everyone. Here's Kevin Murphy again, the man in charge of NASA's data strategy. The objective that we've always had is to take this really complex information."
+   },
+   {
+    "start": 1565.137,
+    "end": 1580.948,
+    "text": "and make it usable by the widest number of people possible for our open data sets. Let's say you have a question about your weather when you want to go outside on the weekend. Constantly, right? You do, right? That's a highly localized question."
+   },
+   {
+    "start": 1580.948,
+    "end": 1603.696,
+    "text": "Right. And if you have just general ways to make our information available, you can't localize those answers. It doesn't matter if it's a weather that you're trying to do, or if it's, you know, somebody preparing for some sort of exploration activity, you're going to have very specific types of questions that you need to deal with related to what you're facing at that moment."
+   },
+   {
+    "start": 1603.696,
+    "end": 1633.632,
+    "text": "That's sort of the difference between having an encyclopedia of all the creators versus saying, I want to try to land an X creator. Is that a good idea? Or I landed here and I need to get over there. What's the best route? Sure. So the intention is to make this accessible enough that people can ask those hyper localized questions easily and accurately. Well, that sounds exciting to me. That's legal."
+   },
+   {
+    "start": 1634.223,
+    "end": 1663.72,
+    "text": "All of NASA's models are open source and free to use. You can download them and run them on your computer right now. You do need some expertise to make the most of the models. But Kevin says the ultimate goal is to add an interface so you can chat with the model and ask it questions directly, like with large language models. Since things have changed so rapidly over the last five years, I ask Kevin to look into his crystal ball and imagine what NASA's foundation models might look like five years from now."
+   },
+   {
+    "start": 1663.957,
+    "end": 1693.775,
+    "text": "So that's a great question, and I don't have a good answer for that. Three years ago, I wouldn't have said where we are today. We've just had an incredible progression of how we develop these systems. That speeding up of information is incredible. I think if we look in the next two or three years, I think you'll see the ability to bring multiple foundation models together,"
+   },
+   {
+    "start": 1693.775,
+    "end": 1708.304,
+    "text": "and physics-based models together to understand environments where you need to send very complicated machines and make them more robust. So I see as an accelerant to the really ambitious timelines we've got at the agency."
+   },
+   {
+    "start": 1727.525,
+    "end": 1748.551,
+    "text": "This is NASA's Curious Universe, an official NASA podcast. This episode was written and produced by Christian Elliott. Our executive producer is Katie Cohnens. Christopher Kim designed our show art. Our theme song is by System Sounds. Special thanks to Amanda Adams, Jerica Chung, and Tara Freason at NASA, as well as Brian Dumas and Ashley Peterson at IBM."
+   },
+   {
+    "start": 1748.821,
+    "end": 1767.991,
+    "text": "If you'd like to check out the NASA IBM Lunar Foundation model for yourself, you can find it on the hugging face repository, and there's a link to it in the episode description. And if you'd like to hear more about how NASA uses Foundation models, check out our episode from 2024 about how the Earth Science Foundation model is advancing hurricane prediction."
+   },
+   {
+    "start": 1768.514,
+    "end": 1790.418,
+    "text": "If you like this episode or if you have any questions you want us to answer in the future, we would love to hear about it. Drop us a line wherever you're listening right now, and subscribe to this podcast and your favorite podcast app to make sure you get the latest from NASA. You can find a transcript for this episode and information about all of NASA's podcasts at nasa.gov slash podcasts."
+   },
+   {
+    "start": 1797.775,
+    "end": 1803.614,
+    "text": "Three, two, one. This is an official NASA podcast."
+   }
+  ]
+ }
+}
