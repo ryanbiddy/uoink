@@ -1,6 +1,7 @@
 """Offline Algolia responses through the normal capture and library readers."""
 import io
 import json
+import math
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,7 +82,9 @@ def test_comment_uses_story_identity_and_highlights_once(api):
 
 
 def test_algolia_spaces_comment_parent_and_next_capture(api, monkeypatch):
-    now = time.monotonic()
+    # Whole seconds: from a fractional start, float rounding can put two starts 0.9999... s apart.
+    # It stays near the real clock because the article renderer reads the real one.
+    now = float(math.ceil(time.monotonic()))
 
     def advance(seconds):
         nonlocal now

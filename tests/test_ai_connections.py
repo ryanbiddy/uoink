@@ -24,6 +24,8 @@ def home(tmp_path, monkeypatch):
     for key, folder in {"HOME": "home", "USERPROFILE": "home", "APPDATA": "roaming",
                         "LOCALAPPDATA": "local", "CODEX_HOME": "codex home", "ProgramFiles": "programs"}.items():
         monkeypatch.setenv(key, str(tmp_path / folder))
+    # GitHub's Linux runners set XDG_CONFIG_HOME; without this the config writers reach the real home.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home" / ".config"))
     monkeypatch.setattr(apps, "process_images", lambda: [])
     # Registration is user-specific. Keep both Windows inventory sources in the fake home.
     def registered_exes(name):
