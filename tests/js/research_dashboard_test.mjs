@@ -71,7 +71,7 @@ const context = vm.createContext({
   fmtDuration: (n) => n ? `${n / 60} min` : "--:--", showToast: (text) => toasts.push(text), renderAICostEstimate() {},
   registryToolError: (_, result) => Object.assign(new Error(result?.error?.message || "tool failed"), { data: result }),
   NAV_OWNER: {}, els: {}, pageScrollPosition: () => ({}), setPageScrollPosition() {},
-  markOpenLibraryRow() {}, syncSidebarTopics() {}, loadLibraryAvailability() {}, loadLibraryActivity() {},
+  markOpenLibraryRow() {}, syncSidebarTopics() {}, showUsagePrompt() {}, loadLibraryAvailability() {}, loadLibraryActivity() {},
   stopAsrModelPolling() {},
   startLibraryActivityTimer() {}, stopLibraryActivityTimer() {}, renderShelfBar() {}, syncReaderCrumbs() {}, pushRoute() {}, routeForTab() {},
 });

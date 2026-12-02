@@ -11279,9 +11279,10 @@ _CAPTURE_SOURCES = {
         # the same path the extension's "Uoink this post" uses). Route the
         # dashboard box there too so the two surfaces agree, and tell the
         # truth about what happens -- no "not supported yet" on a shipped
-        # feature. A video in the post is queued by the extension button.
-        "note": "Captures the post text and the author's thread. For a "
-                "video in the post, use the extension's Uoink button.",
+        # feature. When the post has a video, the dashboard box queues it
+        # with a second /extract request, as the extension popup does.
+        "note": "Captures the post text and the author's thread, plus the "
+                "video if the post has one.",
     },
     "x_article": {
         "label": "X Article",

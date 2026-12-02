@@ -588,7 +588,7 @@ def test_capture_warns_when_resident_helper_is_not_running(helper, monkeypatch, 
         assert "warnings" not in result
     else:
         assert result["warnings"] == ["helper_not_running"]
-        assert "start when Uoink is running" in result["message"]
+        assert "Open Uoink to start them" in result["message"]
 
 
 @pytest.mark.parametrize("name", ["research_capture", "research_status"])

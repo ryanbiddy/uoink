@@ -425,7 +425,7 @@ const groups = {
     for(const [client,id] of [['cursor','addToCursor'],['vscode','addToVscode']]) {
       p.nodes.get(id).emit('click');
       assert.equal(p.c.window.location.href,links[client]);
-      assert.match(p.nodes.get('mcpInstallStatus').textContent,/cannot confirm installation/);
+      assert.match(p.nodes.get('mcpInstallStatus').textContent,/If your editor opens, review the connection there/);
     }
     assert.equal(p.writes.length,count,'clicking install uses the already loaded link without a request');
     p.c.setMcpInstallLinks({cursor:'https://outside.invalid/',vscode:'javascript:alert(1)'});

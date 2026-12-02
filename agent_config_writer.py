@@ -266,7 +266,7 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
     return ConfigEdit(root, path, original, replacement.encode(encoding), action, expected)
 
 
-_TOML_TOKENS = re.compile(r'''"""(?:\\.|(?!""").)*?"""{1,3}|\x27\x27\x27.*?\x27\x27\x27|"(?:(?:\\.)|[^"\\])*"|\x27[^\x27]*\x27|\#[^\r\n]*''', re.DOTALL)
+_TOML_TOKENS = re.compile(r'''"""(?:\\.|(?!""")[^\\])*?"""{1,3}|\x27\x27\x27.*?\x27\x27\x27|"(?:(?:\\.)|[^"\\])*"|\x27[^\x27]*\x27|\#[^\r\n]*''', re.DOTALL)
 
 
 def _edit_toml_value(statement, value, *, literal=False):

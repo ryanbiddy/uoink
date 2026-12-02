@@ -13301,6 +13301,35 @@
       universalDetectTimer = setTimeout(runCaptureDetection, 220);
     }
 
+    // An X post saves as text first (/extract/x). A video in it, or in an
+    // earlier post of the same thread, is a second /extract request for the
+    // post that holds the video. Returns "" when there is no video.
+    function xPostVideoUrl(data, url) {
+      const meta = (data && data.metadata) || {};
+      if (!meta.has_video) return "";
+      const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
+      const withVideo = posts.filter((post) => post && Array.isArray(post.media)
+        && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
+      const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+      if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
+      const holder = withVideo[withVideo.length - 1];
+      const link = String(holder.url || "");
+      if (/^https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/\d+$/.test(link)) return link;
+      return /^\d+$/.test(String(holder.id || "")) ? `https://x.com/i/status/${holder.id}` : url;
+    }
+
+    function xSavedLabel(data) {
+      const count = Number(data && data.tweets_captured);
+      return count > 0 ? `Saved ${count} post${count === 1 ? "" : "s"}` : "Saved it";
+    }
+
+    // /extract/x answers these when it has nothing to save as text but the
+    // link may still hold a video: text capture is off, or the post is empty.
+    function xTextSkipped(err) {
+      const code = err && err.data && err.data.code;
+      return code === "disabled" || code === "empty";
+    }
+
     async function runUniversalCapture() {
       if (universalState.busy || universalState.allowBusy || universalState.allowHost || !universalState.endpoint) return;
       const url = universalState.canonical
@@ -13316,14 +13345,45 @@
       const btn = els.universalCaptureButton;
       const label = universalState.label || "source";
       if (btn) { btn.disabled = true; btn.textContent = "Uoinking..."; btn.setAttribute("aria-busy", "true"); }
+      // Read once: a new paste can change universalState while this waits.
+      const source = universalState.source;
+      const isXPost = source === "x_video";
+      const queueXVideo = (videoUrl) => authFetch("/extract", {
+        method: "POST",
+        body: JSON.stringify({ url: videoUrl, interval: dashboardScreenshotInterval() }),
+      });
+      const videoDone = (reply) => reply && reply.queued ? "queued its video. Track it in Activity." : "captured its video.";
       try {
-        await authFetch(universalState.endpoint, {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
-        if (universalState.source === "podcast_feed") {
+        let data = null;
+        let videoOnly = false;
+        try {
+          data = await authFetch(universalState.endpoint, {
+            method: "POST",
+            body: JSON.stringify(body),
+          });
+        } catch (err) {
+          // No text to save: try the link as a video instead.
+          if (!isXPost || !xTextSkipped(err)) throw err;
+          await queueXVideo(url);
+          videoOnly = true;
+        }
+        if (source === "podcast_feed") {
           showToast(PODCAST_FEED_SAVED_COPY);
           await loadStandingSubscriptions();
+        } else if (videoOnly) {
+          showToast("Uoinking the video from that X post. Track it in Activity.");
+        } else if (isXPost) {
+          const saved = xSavedLabel(data);
+          const videoUrl = xPostVideoUrl(data, url);
+          if (videoUrl) {
+            try {
+              showToast(`${saved} and ${videoDone(await queueXVideo(videoUrl))}`);
+            } catch (videoErr) {
+              showToast(`${saved}. Video: ${translateMachineMessage(videoErr && videoErr.message, { url: videoUrl })}`);
+            }
+          } else {
+            showToast(`${saved} to your library.`);
+          }
         } else {
           showToast(`Uoinking that ${label.toLowerCase()}. Track it in Activity.`);
         }
@@ -15965,8 +16025,22 @@
       if (!detected || !detected.ok || !detected.endpoint) return;
       if (String(els.searchInput.value || "").trim() !== raw) return;
       const url = detected.canonical || raw;
+      els.searchInput.value = "";
+      resetLibraryCapture();
+      await runLibraryCapture(detected, url);
+    }
+
+    // The video half of an X post in the Library box: its own row, sent to
+    // /extract like any other video.
+    function xVideoRoute(detected) {
+      return { ok: true, endpoint: "/extract", payload_key: "url", label: "X video",
+        source: "x_video", platform: detected.platform || "" };
+    }
+
+    async function runLibraryCapture(detected, url) {
       const body = { [detected.payload_key || "url"]: url };
       if (detected.endpoint === "/extract" || detected.endpoint === "/playlist/start") body.interval = dashboardScreenshotInterval();
+      const isXText = detected.source === "x_video" && detected.endpoint === "/extract/x";
       const run = {
         id: `run${++libraryCapture.runs}`,
         url,
@@ -15987,17 +16061,24 @@
       };
       if (run.ref) body.capture_ref = run.ref;
       state.libraryRuns.unshift(run);
-      els.searchInput.value = "";
-      resetLibraryCapture();
       setLibraryCaptureNote(`Uoinking that ${run.label.toLowerCase()}. It shows under the box until it's saved.`);
       renderLibraryCaptures();
       pollLibraryRuns();
+      let data = null;
       try {
-        const data = await authFetch(detected.endpoint, { method: "POST", body: JSON.stringify(body) });
-        finishLibraryRun(run, data || {});
+        data = await authFetch(detected.endpoint, { method: "POST", body: JSON.stringify(body) });
       } catch (err) {
+        if (isXText && xTextSkipped(err)) {
+          // No text to save: try the link as a video instead.
+          dropLibraryRun(run);
+          return runLibraryCapture(xVideoRoute(detected), url);
+        }
         failLibraryRun(run, err);
+        return;
       }
+      finishLibraryRun(run, data || {});
+      const videoUrl = isXText ? xPostVideoUrl(data, url) : "";
+      if (videoUrl) await runLibraryCapture(xVideoRoute(detected), videoUrl);
     }
 
     function dropLibraryRun(run) {
@@ -18145,8 +18226,11 @@
           if (!url) throw new Error("This capture has no source link to retry.");
           const detected = await detectCaptureUrl(url);
           if (!detected || !detected.ok || !detected.endpoint) throw new Error((detected && detected.note) || "This link cannot be captured. Check Sources.");
+          // The text route of an X post never makes an Activity row, so a
+          // failed row for an X link is its video. Retry that, not the text.
+          const endpoint = detected.source === "x_video" ? "/extract" : detected.endpoint;
           const body = { [detected.payload_key || "url"]: detected.canonical || url };
-          if (["/extract", "/playlist/start"].includes(detected.endpoint)) {
+          if (["/extract", "/playlist/start"].includes(endpoint)) {
             body.interval = mode === "lite" ? 120 : (entry.pending && entry.pending.interval_seconds) || 30;
             body.long_video_mode = mode === "lite" ? "lite" : entry.row.long_video_mode || "full";
           }
@@ -18154,7 +18238,7 @@
           // start a second copy while the explicit request is in progress.
           if (entry.pending && mode && ["pending", "running"].includes(normalizedStatus(entry.pending)))
             await authFetch("/queue/cancel", { method: "POST", body: JSON.stringify({ pending_id: entry.pending.pending_id }) });
-          await authFetch(detected.endpoint, { method: "POST", body: JSON.stringify(body) });
+          await authFetch(endpoint, { method: "POST", body: JSON.stringify(body) });
         }
         state.activityActionBusy = false;
         closeCaptureFailure();

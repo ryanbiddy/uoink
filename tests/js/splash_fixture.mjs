@@ -3,7 +3,9 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const html = readFileSync(new URL('../../assets/splash/index.html', import.meta.url), 'utf8');
-const script = html.match(/<script>([\s\S]+)<\/script>/)[1];
+const open = html.indexOf('<script>'), close = html.lastIndexOf('</script>');
+if (open < 0 || close < open) throw new Error('assets/splash/index.html has no complete inline script');
+const script = html.slice(open + '<script>'.length, close);
 export const tick = () => new Promise(resolve => setImmediate(resolve));
 
 export async function setup({browser, store = '', clients = [], seen = [], count = 0, extension = false} = {}) {

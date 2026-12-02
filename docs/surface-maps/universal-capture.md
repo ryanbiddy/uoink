@@ -49,7 +49,7 @@ The returned dict is what both `/detect` and the dashboard render:
   "endpoint": "/extract/x",
   "payload_key": "url",
   "canonical": "https://x.com/handle/status/123",
-  "note": "Captures the post text and the author's thread. For a video in the post, use the extension's Uoink button.",
+  "note": "Captures the post text and the author's thread, plus the video if the post has one.",
   "platform": "twitter"
 }
 ```
@@ -58,11 +58,17 @@ The returned dict is what both `/detect` and the dashboard render:
 
 - **X post** routes to `/extract/x` -- the same text + thread path the
   extension's "Uoink this post" uses (shipped v3.3.0). The `note` says
-  "Captures the post text and the author's thread. For a video in the post,
-  use the extension's Uoink button." No "not supported yet" copy on a shipped
+  "Captures the post text and the author's thread, plus the video if the
+  post has one." When the reply has `metadata.has_video`, the box sends a
+  second `/extract` request for the post that holds the video (the pasted
+  post, or an earlier post of the thread named in `metadata.x_capture.posts`).
+  The Library paste box does the same, and Activity's Retry sends a failed X
+  row back to `/extract`. No "not supported yet" copy on a shipped
   feature: the dashboard box and the extension now agree on what an X link
   does. (`/extract/x` still answers `code: "disabled"` when the user turns
-  `x_text_capture_enabled` off, and `authFetch` surfaces that honestly.)
+  `x_text_capture_enabled` off, and `code: "empty"` when it finds nothing
+  to save as text. In both cases the box tries the link through `/extract`,
+  which reports honestly if there is no video either.)
 - **X Article** (X's long-form `/**/article/**` format, detected by
   `x_extractor.is_x_article_url`) is its own `x_article` source, checked
   right before the generic web-page fallback so the chip reads "X Article",

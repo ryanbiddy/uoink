@@ -744,3 +744,13 @@ def test_parent_swap_after_staging_keeps_writes_in_held_folder(home, monkeypatch
     assert (held / edit.backup.name).read_bytes() == edit.original
     assert (held / cfg.name).stat().st_mode & 0o777 == 0o640
     assert (held / edit.backup.name).stat().st_mode & 0o777 == 0o640
+
+
+def test_toml_tokens_stay_fast_on_an_unclosed_string_full_of_escapes():
+    import time
+    unclosed = 'k = """' + (chr(92) + "a") * 20000
+    started = time.perf_counter()
+    list(writer._TOML_TOKENS.finditer(unclosed))
+    assert time.perf_counter() - started < 2
+    closed = [m[0] for m in writer._TOML_TOKENS.finditer('a = """x' + chr(92) + '"""" # note')]
+    assert closed == ['"""x' + chr(92) + '""""', "# note"]

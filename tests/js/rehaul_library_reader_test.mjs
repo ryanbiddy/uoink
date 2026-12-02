@@ -206,7 +206,19 @@ function detectAnswer(raw) {
   if (/youtube\.com\/watch\?v=|youtu\.be\//.test(raw)) {
     return { ok: true, source: "youtube_video", label: "YouTube video", endpoint: "/extract", payload_key: "url", canonical: raw, note: "", platform: "youtube" };
   }
+  if (/x\.com\/[^/]+\/status\/\d+/.test(raw)) {
+    return { ok: true, source: "x_video", label: "X post", endpoint: "/extract/x", payload_key: "url", canonical: raw, note: "Captures the post text and the author's thread, plus the video if the post has one.", platform: "twitter" };
+  }
   return { ok: false, source: "unsupported", label: "", endpoint: null, payload_key: null, canonical: "", note: "Uoink can't capture that link yet." };
+}
+
+// Paste an X post into the Library box and press Enter.
+async function pasteXPost(p, url) {
+  edit(p.els.searchInput, url);
+  await sleep(DETECT_WAIT_MS);
+  await settle();
+  p.els.searchInput.dispatch("keydown", { key: "Enter" });
+  await settle();
 }
 
 const RECORDED = [
@@ -456,6 +468,57 @@ async function groupPaste() {
     dismiss._matches = ["[data-library-dismiss]"];
     p.fireClick(dismiss);
     check(p.state.libraryRuns.length === 0 && !p.els.libraryCaptures.innerHTML.includes("dead01"), "Dismiss takes it off the list", p.els.libraryCaptures.innerHTML);
+  });
+
+  const X_POST = "https://x.com/example/status/1790000000000000002";
+  const X_PARENT = "https://x.com/example/status/1790000000000000001";
+  const xPosts = (path) => (p) => p.requests.filter((r) => r.method === "POST" && r.path === path);
+
+  await scenario("an X post with a video saves the text, then the video", async () => {
+    const p = makePage({ files: { "/extract/x": { ok: true, title: "example: a clip", tweets_captured: 1, metadata: { has_video: true,
+      x_capture: { posts: [{ id: "1790000000000000002", url: X_POST, media: [{ type: "video", url: "https://video.example/clip.mp4" }] }] } } } } });
+    await pasteXPost(p, X_POST);
+    const text = xPosts("/extract/x")(p);
+    check(text.length === 1 && JSON.parse(text[0].body).url === X_POST, "the post text goes to /extract/x", text);
+    check(p.held.length === 1, "the video follows as one /extract request", p.held.length);
+    if (!p.held.length) return;
+    const body = JSON.parse(p.held[0].body);
+    check(body.url === X_POST && body.interval === 30 && Boolean(body.capture_ref), "the video request is the same link, with the usual interval and its own row", body);
+    const run = p.state.libraryRuns[0];
+    check(p.state.libraryRuns.length === 1 && run.label === "X video" && run.state === "running", "one row, for the video, while it runs", p.state.libraryRuns);
+    p.held[0].answer({ ok: true, title: "example: a clip", folder: "C:\\Uoink\\X\\clip" });
+    await settle();
+    check(p.state.libraryRuns.length === 0, "the row goes once the video is saved", p.state.libraryRuns.length);
+  });
+
+  await scenario("a reply under the author's video post sends the video post, not the reply", async () => {
+    const p = makePage({ files: { "/extract/x": { ok: true, title: "example: a reply", tweets_captured: 2, metadata: { has_video: true,
+      x_capture: { posts: [
+        { id: "1790000000000000001", url: X_PARENT, media: [{ type: "video", url: "https://video.example/clip.mp4" }] },
+        { id: "1790000000000000002", url: X_POST, media: [] }] } } } } });
+    await pasteXPost(p, X_POST);
+    check(p.held.length === 1 && JSON.parse(p.held[0].body).url === X_PARENT, "the video request names the post that holds the video", p.held.map((h) => h.body));
+  });
+
+  await scenario("an X post with no video sends no video request", async () => {
+    const p = makePage({ files: { "/extract/x": { ok: true, title: "example: words", tweets_captured: 1, metadata: { has_video: false } } } });
+    await pasteXPost(p, X_POST);
+    check(xPosts("/extract/x")(p).length === 1 && p.held.length === 0, "text only", p.held.length);
+    check(p.state.libraryRuns.length === 0 && p.els.libraryCaptureNote.textContent.includes("Saved \"example: words\""), "the note names what was saved", p.els.libraryCaptureNote.textContent);
+  });
+
+  await scenario("with X text capture off, the link is tried as a video", async () => {
+    const p = makePage({ files: { "/extract/x": { ok: false, code: "disabled", error: "X text capture is off." } } });
+    await pasteXPost(p, X_POST);
+    check(p.held.length === 1 && JSON.parse(p.held[0].body).url === X_POST, "the link goes to /extract", p.held.map((h) => h.body));
+    check(p.state.libraryRuns.length === 1 && p.state.libraryRuns[0].state === "running", "no failed text row is left behind", p.state.libraryRuns);
+  });
+
+  await scenario("an X post that X refuses fails honestly and sends no video request", async () => {
+    const p = makePage({ files: { "/extract/x": { ok: false, code: "not_found", error: "X says this post doesn't exist." } } });
+    await pasteXPost(p, X_POST);
+    const run = p.state.libraryRuns[0];
+    check(p.held.length === 0 && Boolean(run) && run.state === "failed", "the failure stays in its row", p.state.libraryRuns);
   });
 
   await scenario("a link Uoink can't capture says so and posts nothing", async () => {

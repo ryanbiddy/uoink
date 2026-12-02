@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Connecting an AI preserves its other settings. After an update, you can dismiss a desktop app’s reconnect reminder for that release.
 - Saving a link that is already waiting to retry no longer adds a second queue entry. Uoink keeps the original entry and its next try time.
+- Pasting an X post with a video into the dashboard captures the video as well as the text, from Sources and from the Library box. Before, only the text was saved. Retrying a failed X video in Activity retries the video.
 
 ## [3.18.1] - 2026-11-27
 
