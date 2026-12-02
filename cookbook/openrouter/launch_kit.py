@@ -38,8 +38,14 @@ def _(mo, os):
 
 
 @app.cell
-def _(mo):
-    item = mo.ui.text(label="Uoink item ID (leave empty for the bundled sample)", full_width=True)
+def _(library, mo):
+    # Your library, newest first, read with `uoink recent`. Without the Uoink CLI the bundled sample still works.
+    try:
+        saved = {row["title"][:90]: row["slug"] for row in library.recent()}
+    except (ValueError, OSError, KeyError):
+        saved = {}
+    item = mo.ui.dropdown({"Bundled sample": "", **saved}, value="Bundled sample",
+                          label=f"Saved item ({len(saved)} recent from your Uoink library)", full_width=True)
     item
     return (item,)
 
@@ -47,7 +53,7 @@ def _(mo):
 @app.cell
 def _(item, library, mo):
     # Step 1. Uoink: every spoken line with its start time. `uoink cues ITEM_ID` does the work.
-    data = library.transcript(item.value.strip() or None, kind="video")
+    data = library.transcript(item.value or None, kind="video")
     cues = [c for c in data["cues"] if c["text"].strip()]
     rows = [{"time": library.mmss(c["start"]), "line": " ".join(c["text"].split())} for c in cues]
     lines = mo.ui.table(rows, selection="single", page_size=8, label="Pick the line to put on the asset")
