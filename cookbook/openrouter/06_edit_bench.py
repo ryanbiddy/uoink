@@ -44,6 +44,11 @@ def benchmark(rows, models):
     return "\n".join(lines) + "\n"
 
 
+def aspect(task, model):
+    values = ((model.get("supported_parameters") or {}).get("aspect_ratio") or {}).get("values") or []
+    return {"aspect_ratio": task["aspect_ratio"]} if task.get("aspect_ratio") in values else {}
+
+
 def edit(task, model, image, path, previous, force, extra=None):
     start = time.monotonic()
     row = dict(task=task["id"], model=model, file=None, cost=None, bytes=0, ok=False, error=None)
@@ -130,7 +135,7 @@ def main():
         for task, model, path in pending:
             previous = rows.get((task["id"], model), {})
             row, data = edit(task, model, [args.tasks.parent / i for i in ([task["image"]] if isinstance(task["image"], str) else task["image"])], path, previous, args.force,
-                             orkit.png_if_supported(models[model]))
+                             {**orkit.png_if_supported(models[model]), **aspect(task, models[model])})
             orkit.save_json(out / "pending.json", {"row": row, "image": base64.b64encode(data or b"").decode()})
             finish_edit(out, rows)
             print(task["id"], model, row["error"] or row["file"], flush=True)
