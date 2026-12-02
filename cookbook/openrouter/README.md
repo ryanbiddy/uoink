@@ -126,3 +126,14 @@ The recipes read each model's live record before they send a request, because th
 - Speech: the recipes ask for MP3 where the model lists it and WAV where it does not. With no `response_format` the reply is raw PCM.
 - Chat: thinking counts against `max_tokens`. Recipe 02 leaves room and asks for low reasoning effort, and it stops with a clear message if the reply is empty.
 - Video: start from a frame without lettering. Text in the first frame tends to come back changed.
+
+## Interactive notebook
+
+`launch_kit.py` is a [marimo](https://marimo.io) notebook, the one file here that needs an install. Pick a line Uoink saved, pick an asset (quote card, thumbnail or story card), add your own photo, and compare the image models side by side with cost and time.
+
+```sh
+pip install marimo
+marimo edit launch_kit.py
+```
+
+It is a plain Python file, so it diffs like the recipes. Model lists are free. Images are made only when you press the button.
