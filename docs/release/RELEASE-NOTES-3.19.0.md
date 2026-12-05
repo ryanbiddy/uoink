@@ -58,7 +58,7 @@ Your library stays in place. If you finished setup in 3.18, Uoink remembers. Rel
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `Uoink-Setup-3.19.0.exe` | TBD | TBD |
-| `uoink-3.19.0.mcpb` | TBD | TBD |
-| `Uoink-3.19.0-macos-arm64.dmg` | TBD | TBD |
-| `uoink-3.19.0-macos.mcpb` | TBD | TBD |
+| `Uoink-Setup-3.19.0.exe` | 577,894,945 B | `df7cd542d8839ab770050a4047c879e74facf60ff66925e4eeeaf589d9203adc` |
+| `uoink-3.19.0.mcpb` | 116,265 B | `be1d96d91d5726ce573ff925b1a6231aa0b5adbfbb380ee89e99f603c1011920` |
+| `Uoink-3.19.0-macos-arm64.dmg` | 542,904,435 B | `dc36c96f088b0c5fc3c48f62d7cafd061c6ccc4d0ef9c866ee5c28e441355600` |
+| `uoink-3.19.0-macos.mcpb` | 114,182 B | `ec2d56fa8a35c05c9aae8bd97e2237b96f5a40513167d3dd2d032826e5f04030` |
