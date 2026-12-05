@@ -55,13 +55,11 @@ def check() -> None:
         if path == "CHANGELOG.md":
             # History is immutable. Unreleased states the count when it
             # changes; otherwise the current release's statement must hold.
-            text = text.split("## [Unreleased]", 1)[1]
-            releases = list(re.finditer(r"^## \[", text, re.M))
-            unreleased = text[:releases[0].start()] if releases else text
-            if re.search(pattern, unreleased, re.I):
-                text = unreleased
-            elif len(releases) > 1:
-                text = text[:releases[1].start()]
+            sections = re.split(r"^## (?=\[)", text, maxsplit=3, flags=re.M)[1:]
+            assert sections, "CHANGELOG.md: missing release heading"
+            text = sections[0]
+            if text.startswith("[Unreleased]") and not re.search(pattern, text, re.I):
+                text = sections[1] if len(sections) > 1 else ""
         counts = [int(n) for n in re.findall(pattern, text, re.I)]
         assert counts and all(n == len(names) for n in counts), (path, counts)
     print(f"MCP inventory OK: full={len(names)}, core=36, search=9, research={len(research)}; docs, bundle, receipt and metadata agree")
