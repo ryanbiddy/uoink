@@ -1,27 +1,4 @@
-r"""uoink_splash.py -- pywebview splash window (Tier 2 GUI).
-
-Subprocess entrypoint launched by server.py on the first boot for each installed
-version (sentinel absent or containing an older version) via
-subprocess.Popen([pythonw, this_script]). Runs pywebview's main loop in its OWN
-process so the helper's main thread (HTTP serve_forever) is untouched.
-
-Loads Codex's HTML at http://127.0.0.1:5179/splash. The splash JS itself
-fetches /diagnose to choose the success vs. failure variant, so this wrapper
-doesn't need to inject state -- it just hosts the window.
-
-Window: 640x490 frameless, on top, positioned bottom-right of primary monitor.
-Slide-up over ~400ms via window.move() in a background thread (pywebview
-windows don't natively animate). After an 8s linger the splash dismisses,
-closes its own webview process, and writes the current version to the
-%LOCALAPPDATA%\Uoink\.first-run-done sentinel. JsApi
-method names mirror what the shipped splash HTML calls (snake_case:
-open_dashboard / minimize / close). First-run extension setup can hold the
-window open until the user marks the unpacked extension as loaded.
-
-Graceful degradation: pywebview unavailable -> log a debug line and exit 0;
-the boot balloon (server.maybe_toast) remains the fallback "it's running"
-affordance.
-"""
+"""Host the checked first-run flow in a separate pywebview process."""
 from __future__ import annotations
 
 import json
@@ -45,6 +22,7 @@ HERE = Path(__file__).parent.resolve()
 sys.path.insert(0, str(HERE))
 import uoink_install_isolation as _install_isolation  # noqa: E402
 _install_isolation.apply_from_process()
+from uoink_setup_status import COMPLETE, setup_complete
 from uoink_browser import (BROWSER_CATALOG, _available_browsers, _browser_by_id, _browser_descriptor,
                            _browser_executable, _browser_from_prog_id, _preferred_browser)
 
@@ -54,7 +32,6 @@ DASHBOARD_SETTINGS_URL = "http://127.0.0.1:5179/dashboard#settings/byo-key"
 # requested, so 490 leaves the setup state's steps and buttons room.
 WIDTH, HEIGHT = 640, 490
 MARGIN = 32           # bottom-right offset
-LINGER_SEC = 8.0      # mock 2.2.1: 8s linger before minimize
 ANIM_MS = 400         # slide-up duration
 ANIM_STEPS = 24
 
@@ -88,7 +65,7 @@ def _data_root() -> Path:
 
 def _sentinel_path() -> Path:
     """Resolve the first-run sentinel under the active data root."""
-    return _data_root() / ".first-run-done"
+    return _data_root() / COMPLETE
 
 
 def _extension_sentinel_path() -> Path:
@@ -109,21 +86,6 @@ def _extension_dir() -> Path:
         return HERE / "extension"
     import _platform
     return _platform.editable_extension_dir(HERE, _data_root())
-
-
-def _write_sentinel(path: Path) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{VERSION}\n", encoding="utf-8")
-    except OSError as e:
-        log.debug("sentinel write failed: %s", e)
-
-
-def _sentinel_current(path: Path) -> bool:
-    try:
-        return path.read_text(encoding="utf-8").strip() == VERSION
-    except OSError:
-        return False
 
 
 def _helper_health_ok() -> bool:
@@ -150,17 +112,21 @@ def _failed_splash_html(detail: str) -> str:
     return injected + html
 
 
-def _open_extensions_page(browser_id: str | None = None) -> bool:
-    selected = _browser_by_id(browser_id)
-    browser = _browser_descriptor(selected) if selected else _preferred_browser()
+def _open_extensions_page(browser_id: str | None = None, *, store_url: str | None = None) -> bool:
+    browser = _preferred_browser()
+    if browser_id and browser_id != browser["id"]:
+        selected = _browser_by_id(browser_id)
+        if not selected:
+            return False
+        browser = _browser_descriptor(selected)
+    target = store_url or str(browser["url"])
     try:
         if browser.get("executable"):
             creationflags = 0x08000000 if sys.platform == "win32" else 0
-            subprocess.Popen([str(browser["executable"]), str(browser["url"])],
+            subprocess.Popen([str(browser["executable"]), target],
                              creationflags=creationflags)
             return True
-        webbrowser.open(str(browser["url"]))
-        return True
+        return bool(browser.get("is_default") and webbrowser.open(target))
     except Exception as e:
         log.debug("open extensions page failed: %s", e)
         return False
@@ -215,7 +181,8 @@ def _spawn_dashboard(url: str | None = None) -> None:
             import _platform
             token = _platform.app_state_path(HERE, _data_root(), "token.txt").read_text(encoding="utf-8").strip()
             request = urllib.request.Request(_install_isolation.helper_url("/helper/dashboard"),
-                data=json.dumps({"settings": "#settings" in target}).encode(),
+                data=json.dumps({"settings": "#settings" in target,
+                                 "connect_ai": target.endswith("/dashboard#connect-ai")}).encode(),
                 headers={"X-Uoink-Token": token, "Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=5) as response:
                 if json.load(response).get("ok"):
@@ -243,9 +210,8 @@ class JsApi:
 
     def __init__(self) -> None:
         self._window = None
-        self._sentinel = _sentinel_path()
         self._extension_sentinel = _extension_sentinel_path()
-        self._hold_open = False
+        self._focused = False
         self._dismissed = False
 
     def attach(self, window) -> None:
@@ -262,11 +228,25 @@ class JsApi:
         self._dismiss()
         return True
 
+    def open_connect_settings(self):
+        _spawn_dashboard(_install_isolation.helper_url("/dashboard#connect-ai"))
+        self._dismiss()
+        return True
+
     def open_url(self, url):
         try:
             webbrowser.open(str(url))
         except Exception as e:
             log.debug("open_url failed: %s", e)
+        return True
+
+    def open_diagnostics(self):
+        return webbrowser.open(_install_isolation.helper_url("/diagnose"))
+
+    def retry_setup(self):
+        if self._window is None or not _helper_health_ok():
+            return False
+        self._window.load_url(_splash_url())
         return True
 
     def set_window_title(self, title):
@@ -288,17 +268,11 @@ class JsApi:
         extension_dir = _extension_dir()
         manifest_exists = (extension_dir / "manifest.json").is_file()
         sentinel_exists = self._extension_sentinel.is_file()
-        sentinel_current = _sentinel_current(self._extension_sentinel)
-        should_show = (not sentinel_current) or (not manifest_exists)
-        if should_show:
-            self._hold_open = True
         return {
             "store_url": load_store_config()["chrome_web_store_url"],
             "path": str(extension_dir),
             "manifest_exists": manifest_exists,
             "sentinel_exists": sentinel_exists,
-            "sentinel_current": sentinel_current,
-            "should_show": should_show,
             "browser": _preferred_browser(),
             "browsers": _available_browsers(),
         }
@@ -324,14 +298,35 @@ class JsApi:
         path = str(_extension_dir())
         return {"ok": _copy_to_clipboard(path), "path": path}
 
-    def mark_extension_loaded(self):
-        _write_sentinel(self._extension_sentinel)
-        self._hold_open = False
-        self._dismiss()
-        return True
+    def open_store(self, browser_id=None):
+        from uoink_store import load_store_config
+        url = load_store_config()["chrome_web_store_url"]
+        return bool(url and _open_extensions_page(browser_id, store_url=url))
 
-    def should_hold_open(self) -> bool:
-        return self._hold_open and not self._dismissed
+    def copy_text(self, text):
+        return _copy_to_clipboard(str(text))
+
+    def focus_after_extension(self):
+        if self._focused or self._window is None:
+            return False
+        self._focused = True
+        for name in ("restore", "show", "focus"):
+            try:
+                action = getattr(self._window, name, None)
+                if callable(action):
+                    action()
+            except Exception as exc:
+                log.debug("Could not %s setup window: %s", name, exc)
+        if sys.platform == "win32" and getattr(self._window, "native", None) is not None:
+            try:
+                import ctypes
+                hwnd = self._window.native.Handle.ToInt64()
+                ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+            except Exception as exc:
+                log.debug("Could not activate setup window: %s", exc)
+        if sys.platform == "darwin":
+            _activate_mac()
+        return True
 
     def minimize(self):
         self._dismiss()
@@ -348,12 +343,6 @@ class JsApi:
         if self._dismissed:
             return
         self._dismissed = True
-        _write_sentinel(self._sentinel)
-        self._close_window()
-
-    def _auto_close(self) -> None:
-        if self._dismissed:
-            return
         self._close_window()
 
     def _close_window(self) -> None:
@@ -430,10 +419,7 @@ def main() -> int:
     if sys.platform == "darwin":
         return _main_mac()
     sentinel = _sentinel_path()
-    # Belt-and-suspenders: if this version already showed the splash, do
-    # nothing. Server also gates the spawn on this, but a double-spawn race is
-    # harmless this way.
-    if _sentinel_current(sentinel):
+    if setup_complete(sentinel):
         return 0
     try:
         import webview  # pywebview
@@ -460,7 +446,7 @@ def main() -> int:
     window = webview.create_window(
         "Uoink",
         frameless=True,
-        on_top=True,
+        on_top=False,
         resizable=False,
         width=WIDTH,
         height=HEIGHT,
@@ -475,9 +461,6 @@ def main() -> int:
     def _after_loaded():
         _round_corners(window)
         _slide_up(window, final_x, sh)
-        time.sleep(LINGER_SEC)
-        if not api.should_hold_open():
-            api._auto_close()
 
     threading.Thread(target=_after_loaded, name="uoink-splash-anim", daemon=True).start()
     try:
@@ -487,11 +470,40 @@ def main() -> int:
     return 0
 
 
+def setup_options() -> dict:
+    """One-time recipes and install paths stay out of the two-second poll."""
+    from uoink_connect import deeplink, python_command, render
+    suffix = "-macos" if sys.platform == "darwin" else ""
+    return {"extension": JsApi().extension_status(),
+            "install_links": {client: deeplink(client, HERE, python_command(HERE), _install_isolation.child_argv())
+                              for client in ("cursor", "vscode")},
+            "claude_command": render("claude-code", HERE, python_command(HERE), _install_isolation.child_argv()),
+            "mcpb_url": (f"https://github.com/ryanbiddy/uoink/releases/download/v{VERSION}/"
+                         f"uoink-{VERSION}{suffix}.mcpb") if sys.platform in ("win32", "darwin") else None}
+
+
+def _activate_mac():
+    # The bundle is LSUIElement for the menu bar. Only the splash subprocess
+    # adopts regular application policy while it owns an interactive window.
+    try:
+        from AppKit import NSApplication, NSApplicationActivationPolicyRegular
+        from Foundation import NSOperationQueue
+
+        def activate():
+            app = NSApplication.sharedApplication()
+            app.setActivationPolicy_(NSApplicationActivationPolicyRegular)
+            app.activateIgnoringOtherApps_(True)
+
+        NSOperationQueue.mainQueue().addOperationWithBlock_(activate)
+    except ImportError as exc:
+        log.debug("AppKit activation unavailable: %s", exc)
+
+
 def _main_mac() -> int:
     from helper.mac_ui import watch_parent
     watch_parent()
     sentinel = _sentinel_path()
-    if _sentinel_current(sentinel):
+    if setup_complete(sentinel):
         return 0
     # HTTP serving starts after the subprocess is admitted. Wait briefly for
     # it instead of showing a startup error during that ordinary race.
@@ -509,20 +521,11 @@ def _main_mac() -> int:
                                       js_api=api, screen=cursor_screen())
         api.attach(window)
 
-        def loaded():
-            # Store only after WebKit loaded the first-run UI. Closing the
-            # title-bar button and auto-dismiss both count as shown.
-            _write_sentinel(sentinel)
-            time.sleep(LINGER_SEC)
-            if not api.should_hold_open():
-                api._auto_close()
-
-        window.events.loaded += loaded
+        window.events.loaded += _activate_mac
         webview.start(gui="cocoa")
     except Exception as exc:
         log.warning("Cocoa splash unavailable; opening browser: %s", exc)
-        if webbrowser.open(_splash_url()):
-            _write_sentinel(sentinel)
+        webbrowser.open(_splash_url())
     return 0
 
 

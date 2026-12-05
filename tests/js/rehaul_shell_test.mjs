@@ -684,6 +684,8 @@ async function groupRoutes() {
       ["#settings/App", "settings", "#settings/app", { section: "app" }],
       ["#about", "settings", "#settings/about", { section: "about" }],
       ["#byo-key", "settings", "#settings/byo-key", { section: "byo-key" }],
+      ["#connect-ai", "settings", "#settings/connect-ai", { section: "connect-ai" }],
+      ["#settings/connect-ai", "settings", "#settings/connect-ai", { section: "connect-ai" }],
       ["#for-you", "for-you", "#for-you"],
       ["#evidence/vid1", "evidence", "#evidence/vid1", { id: "vid1" }],
       ["#features", "library", "#library"],
@@ -810,6 +812,21 @@ async function groupHistory() {
 
     p.typeHash("#nope");
     check(p.shown() === "library", "a typed hash that names no screen shows Library", p.shown());
+  });
+
+  await scenario("connection aliases return to the card", async () => {
+    const p = loadPage({ hash: "#connect-ai" });
+    const card = p.getEl("settings-connect-ai");
+    const section = p.getEl("settings-agents");
+    p.runTimers();
+    for (const hash of ["#settings/connect-ai", "#connect-ai"]) {
+      p.nav("settings").focus();
+      const before = section._scrolls;
+      p.typeHash(hash);
+      p.runTimers();
+      check(section._scrolls === before + 1, hash + " scrolls back to the connection section once");
+      check(p.document.activeElement === card, hash + " restores focus to the connection block");
+    }
   });
 }
 

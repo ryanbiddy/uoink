@@ -115,7 +115,7 @@ def test_lock_step_inventories_agree():
     assert set(headings) == CANONICAL_STDIO_TOOLS
     assert "(HTTP/OpenAPI only)" not in doc
     manifest = json.loads((ROOT / ".mcpb" / "manifest.json").read_text(encoding="utf-8"))
-    assert {t["name"] for t in manifest["tools"]} == CANONICAL_STDIO_TOOLS
+    assert [t["name"] for t in manifest["tools"]] == list(tools.CORE_STDIO_TOOLS)
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     for text in (readme, changelog):

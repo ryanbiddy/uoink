@@ -28,7 +28,7 @@
 
 #define AppName       "Uoink"
 ; build.ps1 rewrites AppVersion from helper/_version.py before compiling.
-#define AppVersion    "3.18.1"
+#define AppVersion    "3.19.0"
 #define AppPublisher  "ReplayRyan"
 #define AppURL        "https://uoink.app"
 
@@ -208,6 +208,8 @@ Source: "staging\uoink_processes.py"; DestDir: "{app}"; Flags: ignoreversion
 ; opening default data. Must ship or isolated mode cannot start.
 Source: "staging\uoink_install_isolation.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_usage.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_setup_status.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_client_apps.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_browser.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\uoink_store.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\migrate_install.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -447,6 +449,11 @@ Type: filesandordirs; Name: "{app}\models\whisper-bundled"
 Type: filesandordirs; Name: "{app}\models\embed-bundled"
 
 [UninstallDelete]
+Type: files; Name: "{localappdata}\Uoink\setup-status.json"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\setup-status.lock"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\.setup-complete"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\.first-run-done"; Check: not IsolatedInstall
+Type: files; Name: "{localappdata}\Uoink\.extension-loaded"; Check: not IsolatedInstall
 ; Pip and the running Python create files we didn't ship (.pyc caches, the
 ; PID file, the live log). Sweep the whole install dir on uninstall.
 Type: files; Name: "{app}\server.log"
@@ -1809,24 +1816,9 @@ begin
   Result := True;
 end;
 
-(* v2.2.0 must-fix: stop the old helper + clear the splash sentinel BEFORE
-   files are copied. Two related bugs both rooted in stale state across an
-   upgrade:
-
-     Bug 1 -- prior pythonw.exe still holds 127.0.0.1:5179 when the new
-     helper's [Run] entry fires, so the new helper exits silently into a
-     bound port (hit on 2.1.0->2.1.1 and 2.1.1->2.2.0).
-
-     Bug 2 -- the .first-run-done sentinel from the prior install lives at
-     %LOCALAPPDATA%\Uoink\.first-run-done, suppressing the splash for
-     upgraders.
-
-   The heavy lifting is in upgrade_prep.ps1 (graceful POST /helper/quit
-   with the stored token, fallback Stop-Process under Yoink/Uoink roots,
-   wait-for-port-free, sentinel delete, full logging to
-   %TEMP%\uoink-upgrade-prep.log). Pascal also calls DeleteFile() on the
-   sentinel directly after successful preparation. Setup must stop if the
-   script cannot run or cannot release the helper's port.
+(* Stop the old helper before copying files so the new helper can bind its
+   port. Keep setup markers across upgrades. The helper uses the old splash
+   marker to recognize an established install.
 
    Note: this block + the ones below use Pascal's other comment delimiter
    instead of the house brace style because Inno's Pascal Script does NOT
@@ -1835,7 +1827,6 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ScriptPath: string;
-  SentinelPath: string;
   RestartMarker: string;
   FreshInstall: Boolean;
   ResultCode: Integer;
@@ -1856,8 +1847,7 @@ begin
       Result := 'isolated install refused: target directory failed validation';
     Exit;
   end;
-  (* Isolated installs never probe 5179, never stop a helper by name/prefix,
-     and never touch the ordinary %LOCALAPPDATA%\Uoink splash sentinel.
+  (* Isolated installs never probe 5179 or stop a helper by name/prefix.
      Revalidate close switches, declared inputs and path ancestors here. *)
   if IsolatedInstall() then
   begin
@@ -1877,10 +1867,9 @@ begin
         Result := 'isolated install refused: declared inputs failed PrepareToInstall revalidation';
       Exit;
     end;
-    Log('PrepareToInstall: isolated mode skips upgrade_prep.ps1 and ordinary sentinel delete');
+    Log('PrepareToInstall: isolated mode skips upgrade_prep.ps1');
     Exit;
   end;
-  SentinelPath := ExpandConstant('{localappdata}\Uoink\.first-run-done');
   (* No helper files yet: a fresh install. The silent start treats it like
      the default-checked finish page box. *)
   FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
@@ -1924,15 +1913,6 @@ begin
   HelperStartWanted := FreshInstall or FileExists(RestartMarker);
   if HelperStartWanted then
     Log('PrepareToInstall: a silent install starts the helper after setup');
-
-  (* Repeat sentinel cleanup only after preparation succeeded. *)
-  if FileExists(SentinelPath) then
-  begin
-    if DeleteFile(SentinelPath) then
-      Log('PrepareToInstall: removed splash sentinel ' + SentinelPath)
-    else
-      Log('PrepareToInstall: DeleteFile(' + SentinelPath + ') returned false');
-  end;
 end;
 
 { Agent PATH ownership is deliberately independent of the desktop task.

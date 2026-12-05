@@ -425,7 +425,7 @@ def test_dashboard_and_splash_inherit_declared_address(tmp_path):
     with iso.bound_isolation(profile=profile, port=port):
         assert uoink_dashboard._target_url() == f"http://127.0.0.1:{port}/dashboard"
         assert uoink_splash._splash_url() == f"http://127.0.0.1:{port}/splash"
-        assert uoink_splash._sentinel_path() == profile.resolve() / ".first-run-done"
+        assert uoink_splash._sentinel_path() == profile.resolve() / ".setup-complete"
         assert iso.helper_url("/health") == f"http://127.0.0.1:{port}/health"
     assert uoink_dashboard._target_url() == "http://127.0.0.1:5179/dashboard"
 

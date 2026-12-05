@@ -369,10 +369,8 @@ def test_removed_aliases_are_rejected_and_manifest_matches():
         (ROOT / ".mcpb" / "manifest.json").read_text(encoding="utf-8")
     )
     manifest_names = {tool["name"] for tool in manifest["tools"]}
-    _assert(manifest_names == CANONICAL_STDIO_TOOLS,
-            "MCPB manifest tool inventory drift: "
-            f"missing={sorted(CANONICAL_STDIO_TOOLS - manifest_names)}, "
-            f"extra={sorted(manifest_names - CANONICAL_STDIO_TOOLS)}")
+    _assert(manifest["server"]["mcp_config"]["env"]["UOINK_MCP_TOOLSET"] == "core"
+            and manifest_names == set(CORE_STDIO_TOOLS), "Claude's bundle must advertise its 36 core tools")
     _assert(manifest["privacy_policies"] == ["https://uoink.app/privacy"],
             "MCPB must publish the privacy-policy link")
     # MCPB 0.4 uses a strict name/description tool schema: a title here would

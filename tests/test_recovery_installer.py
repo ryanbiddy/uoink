@@ -90,6 +90,11 @@ def test_upgrade_preparation_failure_blocks_file_replacement(options, allowed):
     installer, events = callbacks(**options)
     result = installer.call('PrepareToInstall', needsrestart=False)
     assert (result == '') is allowed
-    assert ('delete-sentinel' in events) is allowed
+    assert 'delete-sentinel' not in events
     if not allowed:
         assert 'setup' in result and 'again' in result
+
+
+def test_uninstall_clears_legacy_completion_for_a_fresh_install():
+    uninstall = ISS.split('[UninstallDelete]', 1)[1].split('\n[', 1)[0]
+    assert r'Type: files; Name: "{localappdata}\Uoink\.first-run-done"; Check: not IsolatedInstall' in uninstall

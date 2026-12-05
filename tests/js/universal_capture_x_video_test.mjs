@@ -1,0 +1,135 @@
+// The dashboard paste box and an X post: the text saves first, and a video in
+// the post is queued with a second /extract request for the same link.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const page = readFileSync(new URL("../../assets/dashboard/index.html", import.meta.url), "utf8");
+const start = page.indexOf("    // An X post saves as text first (/extract/x).");
+const end = page.indexOf("    // Permission and capture are separate clicks.", start);
+assert.ok(start > 0 && end > start, "runUniversalCapture is in the dashboard");
+const source = page.slice(start, end);
+const URL_X = "https://x.com/example/status/1790000000000000000";
+
+function refusal(code) {
+  return Object.assign(new Error("refused"), { data: { ok: false, code, error: "refused" } });
+}
+
+async function run({ source: kind = "x_video", endpoint = "/extract/x", replies, during = null }) {
+  const calls = [], toasts = [];
+  const button = { disabled: false, textContent: "Uoink it", setAttribute() {}, removeAttribute() {} };
+  const context = vm.createContext({
+    universalState: { source: kind, endpoint, payloadKey: "url", canonical: URL_X, label: "X post",
+      busy: false, allowHost: "", allowBusy: false },
+    els: { universalCaptureInput: { value: URL_X }, universalCaptureButton: button, universalCaptureNote: {} },
+    authFetch: async (path, opts) => {
+      calls.push({ path, body: JSON.parse(opts.body) });
+      if (during) during(context.universalState);
+      const reply = replies[path];
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+    showToast: (text) => toasts.push(text),
+    dashboardScreenshotInterval: () => 30,
+    translateMachineMessage: (text) => `translated: ${text}`,
+    PODCAST_FEED_SAVED_COPY: "feed saved", loadStandingSubscriptions: async () => {},
+    resetUniversalCapture() {}, loadResume() {}, refreshActivity() {},
+    urlHostname: () => "x.com", setUniversalAllowHost() {}, allowlistWallCopy: () => "",
+  });
+  vm.runInContext(source, context);
+  await context.runUniversalCapture();
+  assert.equal(context.universalState.busy, false);
+  return { calls, toasts };
+}
+
+const video = { path: "/extract", body: { url: URL_X, interval: 30 } };
+const text = { path: "/extract/x", body: { url: URL_X } };
+
+// A post with a video: text, then the video for the same link.
+let got = await run({ replies: {
+  "/extract/x": { ok: true, tweets_captured: 2, metadata: { has_video: true } }, "/extract": { ok: true, queued: true } } });
+assert.deepEqual(got.calls, [text, video]);
+assert.deepEqual(got.toasts, ["Saved 2 posts and queued its video. Track it in Activity."]);
+
+// /extract can finish the video before it answers: then nothing is "queued".
+got = await run({ replies: {
+  "/extract/x": { ok: true, tweets_captured: 1, metadata: { has_video: true } }, "/extract": { ok: true, folder: "X/clip", screenshot_count: 4 } } });
+assert.deepEqual(got.toasts, ["Saved 1 post and captured its video."]);
+
+// The video sits on an earlier post of the thread: ask for that post.
+const PARENT = "https://x.com/example/status/1790000000000000001";
+got = await run({ replies: { "/extract": { ok: true, queued: true }, "/extract/x": { ok: true, tweets_captured: 2, metadata: { has_video: true,
+  x_capture: { posts: [{ id: "1790000000000000001", url: PARENT, media: [{ type: "video" }] },
+    { id: "1790000000000000000", url: URL_X, media: [{ type: "photo" }] }] } } } } });
+assert.deepEqual(got.calls, [text, { path: "/extract", body: { url: PARENT, interval: 30 } }]);
+
+// A post that only links to an X Article reports no post count: no "1 post".
+got = await run({ replies: { "/extract/x": { ok: true, title: "An article", image_count: 2, metadata: {} } } });
+assert.deepEqual(got.toasts, ["Saved it to your library."]);
+
+// A new paste changes the box's state while the save is in flight: the
+// message still belongs to the X post that was sent.
+got = await run({ replies: { "/extract/x": { ok: true, tweets_captured: 1, metadata: {} } }, during: (state) => { state.source = "podcast_feed"; } });
+assert.deepEqual(got.toasts, ["Saved 1 post to your library."]);
+
+// A post with no video: one request, no video job.
+got = await run({ replies: { "/extract/x": { ok: true, tweets_captured: 1, metadata: { has_video: false } } } });
+assert.deepEqual(got.calls, [text]);
+assert.deepEqual(got.toasts, ["Saved 1 post to your library."]);
+
+// The text saved but the video could not be queued: say both.
+got = await run({ replies: {
+  "/extract/x": { ok: true, tweets_captured: 1, metadata: { has_video: true } }, "/extract": new Error("queue_full") } });
+assert.deepEqual(got.calls, [text, video]);
+assert.deepEqual(got.toasts, ["Saved 1 post. Video: translated: queue_full"]);
+
+// A video post with no words, or text capture switched off: save the video.
+for (const code of ["empty", "disabled"]) {
+  got = await run({ replies: { "/extract/x": refusal(code), "/extract": { ok: true, queued: true } } });
+  assert.deepEqual(got.calls, [text, video], code);
+  assert.deepEqual(got.toasts, ["Uoinking the video from that X post. Track it in Activity."], code);
+}
+
+// X refused the post: the real message, and no video request.
+got = await run({ replies: { "/extract/x": refusal("not_found") } });
+assert.deepEqual(got.calls, [text]);
+assert.deepEqual(got.toasts, ["translated: refused"]);
+
+// Other sources keep one request and the old message.
+got = await run({ source: "web_page", endpoint: "/extract/page",
+  replies: { "/extract/page": { ok: true, metadata: { has_video: true } } } });
+assert.deepEqual(got.calls, [{ path: "/extract/page", body: { url: URL_X } }]);
+assert.deepEqual(got.toasts, ["Uoinking that x post. Track it in Activity."]);
+
+console.log("ok  universal capture queues the video of an X post");
+
+// Activity's Retry on a failed X row: that row is the video (the text route
+// makes no Activity row), so the retry goes to /extract, not back to the text.
+{
+  const from = page.indexOf("    async function actOnActivityFailure(action, mode = \"\") {");
+  const to = page.indexOf("    function normalizePhase(value) {", from);
+  assert.ok(from > 0 && to > from, "actOnActivityFailure is in the dashboard");
+  const retry = async (detected, row) => {
+    const calls = [], toasts = [];
+    const context = vm.createContext({
+      state: { activityActionBusy: false, activityFailureKey: "k", queue: {} },
+      selectedActivityFailure: () => ({ key: "k", model: { failed: true }, pending: null, row }),
+      document: { getElementById: () => ({ textContent: "" }) },
+      renderCaptureFailure() {}, closeCaptureFailure() {}, renderQueue() {}, refreshActivity: async () => {},
+      normalizedStatus: () => "", libraryFailureCopy: () => ({ reason: "failed" }),
+      detectCaptureUrl: async () => detected,
+      authFetch: async (path, opts) => { calls.push({ path, body: JSON.parse(opts.body) }); return { ok: true }; },
+      showToast: (message) => toasts.push(message),
+    });
+    vm.runInContext(page.slice(from, to), context);
+    await context.actOnActivityFailure("retry");
+    return { calls, toasts };
+  };
+  let out = await retry({ ok: true, source: "x_video", endpoint: "/extract/x", payload_key: "url", canonical: URL_X }, { source_url: URL_X });
+  assert.deepEqual(out.calls, [{ path: "/extract", body: { url: URL_X, interval: 30, long_video_mode: "full" } }]);
+  assert.deepEqual(out.toasts, ["Retry accepted. Activity will update as it runs."]);
+  const PAGE_URL = "https://www.example.com/post";
+  out = await retry({ ok: true, source: "web_page", endpoint: "/extract/page", payload_key: "url", canonical: PAGE_URL }, { source_url: PAGE_URL });
+  assert.deepEqual(out.calls, [{ path: "/extract/page", body: { url: PAGE_URL } }]);
+}
+console.log("ok  Activity retries the video of a failed X row");

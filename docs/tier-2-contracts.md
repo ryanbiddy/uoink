@@ -123,7 +123,7 @@ Token-gated. Responds `{ "ok": true }`, then shuts the server down (worker-threa
 Token-gated. Win32 `EnumWindows` + title heuristic to focus an existing "… - YouTube …" window; else opens `https://www.youtube.com`. Returns `{ "ok":true, "action":"focused_existing"|"opened_new", "url":"…" }`. (Replaces the dropped ⌘V empty-state idea, plan §5.) macOS: later stub.
 
 ### `GET /splash` — splash page (public)
-Serves Codex-authored splash HTML from `assets/splash/` (CC adds route + staging; Codex authors HTML/CSS). Splash JS calls `GET /diagnose` to pick success vs failure (port-conflict) and `window.pywebview.api.*` for window control (§3).
+Serves the setup page from `assets/splash/`. The page bootstraps a token and polls `GET /setup/status` for extension, library and AI connection evidence. The pywebview bridge handles window control.
 
 ---
 
@@ -141,7 +141,7 @@ window.pywebview.api.open_url(url)     // open a URL in the default browser
 const native = window.pywebview?.api;
 const openExternal = u => native ? native.open_url(u) : window.open(u, "_blank");
 ```
-Splash slide-up + 8 s linger are owned by CC's pywebview wrapper (native geometry), not the HTML; clicking the splash calls `native?.open_dashboard()`. **Sentinel:** CC writes `%LOCALAPPDATA%\Uoink\.first-run-done` after the splash shows once.
+The setup window stays open until dismissed. The helper writes `.setup-complete` in the active profile after all three checks pass or the user chooses **Don't show setup again**.
 
 ---
 

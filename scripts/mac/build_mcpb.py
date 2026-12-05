@@ -17,7 +17,8 @@ def manifest() -> dict:
     result["version"] = (ROOT / "VERSION").read_text().strip()
     result["compatibility"]["platforms"] = ["darwin"]
     result["server"]["mcp_config"] = {
-        "command": "/bin/bash", "args": ["${__dirname}/launch-macos.sh", "${user_config.uoink_dir}"]}
+        "command": "/bin/bash", "args": ["${__dirname}/launch-macos.sh", "${user_config.uoink_dir}"],
+        "env": {"UOINK_MCP_TOOLSET": "core"}}
     result["user_config"]["uoink_dir"].update(
         title="Uoink app", default="/Applications/Uoink.app",
         description="Select your installed Uoink.app, including the .app name. Install the Mac DMG first. The connector reports a missing install on stderr.")

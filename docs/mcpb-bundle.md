@@ -21,23 +21,22 @@ installation or any current CLI capability
 
 | Client | How Uoink is installed | This `.mcpb` |
 |---|---|---|
-| **Claude Desktop** | Double-click / drag into Settings → Extensions. Desktop unpacks the bundle and writes the rendered configuration to `%APPDATA%\Claude\claude_desktop_config.json` ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). | **Yes.** Target of this package. `compatibility.claude_desktop` is `>=0.10.0` ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.2). |
+| **Claude Desktop** | Use **Connect** in Uoink setup. Under **More options**, the bundle installs a separate extension and asks for the Uoink install folder. | The bundle targets Claude Desktop. Its declared compatibility is `>=0.10.0`. |
 | **Claude Code CLI 2.1.261** | `claude mcp add <name> <commandOrUrl> [args...]` or a project-scoped `.mcp.json` entry ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). | **No.** The CLI does not recognize, install, or unpack `.mcpb` files. `claude mcp add bundle.mcpb` fails ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). Follow [`docs/claude-code-mcp.md`](claude-code-mcp.md). |
 
 ## What a `.mcpb` is
 
 A `.mcpb` file is a standard **ZIP archive** containing `manifest.json` at its
 archive root ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md)
-§4.1). Claude Desktop reads the manifest, prompts the user for any
-`user_config` values, and writes the resulting `mcpServers` entry into its own
-config — no manual JSON editing ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md)
-§4.3).
+§4.1). Claude Desktop reads the manifest, asks for the install folder and
+registers Uoink as a desktop extension. The setup window detects that extension
+before offering a config write.
 
 Uoink's container matches the protocol note's layout
 ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.1):
 
 ```text
-uoink-3.18.1.mcpb (ZIP archive)
+uoink-3.19.0.mcpb (ZIP archive)
 ├── manifest.json       (manifest_version 0.4)
 ├── README.md           (bundle documentation)
 ├── icon.png            (display icon)
@@ -63,7 +62,7 @@ already uses these fields.
 | `manifest_version` | `"0.4"` (string, required) | `"0.4"` |
 | `name` | Package identifier matching `^[a-z0-9-_]+$` | `"uoink"` |
 | `display_name` | Display string | `"Uoink"` |
-| `version` | Valid SemVer matching repository `VERSION` | `"3.18.1"` |
+| `version` | Valid SemVer matching repository `VERSION` | `"3.19.0"` |
 | `description` | Single-line summary | present |
 | `long_description` | Extended description for marketplace views | present |
 | `author` | `{ "name": "...", "url": "..." }` | Ryan Biddy / https://uoink.app |
@@ -112,7 +111,7 @@ pattern ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md)
 "mcp_config": {
   "command": "${user_config.uoink_dir}/python/python.exe",
   "args": ["${user_config.uoink_dir}/uoink_mcp.py"],
-  "env": { "PYTHONPATH": "${user_config.uoink_dir}" }
+  "env": { "PYTHONPATH": "${user_config.uoink_dir}", "UOINK_MCP_TOOLSET": "core" }
 }
 ```
 
@@ -133,7 +132,7 @@ path as its own array element so spaces in the install path remain one token.
 |---|---|
 | Installed Uoink tree | Console `python.exe`, `uoink_mcp.py`, sibling modules, and dependencies already on disk. Default install dir is `%LOCALAPPDATA%\Uoink` ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). Install from https://uoink.app/install first. |
 | Console `python.exe` | Required for JSON-RPC stdin/stdout. `pythonw.exe` has no standard streams ([contract](library/PHASE4-CONTRACT-2026-09-08.md)). |
-| UTF-8 | The stdio child must emit UTF-8 JSON-RPC on stdout; diagnostics on stderr. Windows console Python otherwise uses the legacy code page, which can corrupt frames. Claude Code's reviewed project config sets `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` ([docs/claude-code-mcp.md](claude-code-mcp.md); [examples/claude-code.mcp.json](examples/claude-code.mcp.json)). The Desktop `mcp_config` currently interpolates `PYTHONPATH` only ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). |
+| UTF-8 | The stdio child must emit UTF-8 JSON-RPC on stdout; diagnostics on stderr. Windows console Python otherwise uses the legacy code page, which can corrupt frames. Claude Code's reviewed project config sets `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` ([docs/claude-code-mcp.md](claude-code-mcp.md); [examples/claude-code.mcp.json](examples/claude-code.mcp.json)). The Desktop `mcp_config` currently sets `PYTHONPATH` and `UOINK_MCP_TOOLSET` ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md) §4.3). |
 | No resident HTTP helper for reads | Installing the candidate is enough to run stdio. Library reads do not proxy through the helper and do not require it to be running ([contract](library/PHASE4-CONTRACT-2026-09-08.md)). Do not put a helper URL, HTTP MCP endpoint, or port into this bundle's config. |
 
 The bundle stays tiny and cannot drift from the installed interpreter the
@@ -146,23 +145,12 @@ This bundle launches `uoink_mcp.py` over stdio. That process advertises
 different adapter; do not copy the stdio capability object onto HTTP
 ([contract](library/PHASE4-CONTRACT-2026-09-08.md)).
 
-### 99 tools
+### 36 core tools
 
-The bundle lists every tool in `uoink_mcp_tools.TOOL_REGISTRY`. Live stdio and HTTP MCP
-use the registry descriptions and flatten the same three input schemas; the
-server still validates the exact frozen schemas (see
-[v2-mcp.md](v2-mcp.md)). The 36 core tools remain first
-in their original order. `UOINK_MCP_TOOLSET=core` serves only that earlier set
-for Cursor and other clients with tool caps; full is the default. Unknown
-values warn on stderr and use full. See the complete inventories in
-[the manifest](../.mcpb/manifest.json), [the bundle README](../.mcpb/README.md)
-and [the tool reference](v2-mcp.md).
-
-The Library work queue and source subscriptions are included. Dashboard intent
-requirements, default-off Library apply, discovery credit confirmation and all
-other consent gates are unchanged. Do not use `get_uoink_corpus` as an automatic
-overflow fallback for bounded Library reads. Reinstall the 3.18.1 `.mcpb` in
-Claude Desktop and restart Desktop to get the new tools.
+Starting with 3.19, the desktop bundle sets `UOINK_MCP_TOOLSET=core`. Its
+manifest lists the 36 tools Claude receives on startup. The full stdio registry
+still has 99 tools. See the [bundle inventory](../.mcpb/manifest.json) and the
+[full tool reference](v2-mcp.md).
 
 ### Five resource templates (`uoink://library/v1/`)
 
@@ -245,7 +233,7 @@ CLI ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md)
    → confirm `dist/uoink-<VERSION>.mcpb` exists
    (the script derives `<VERSION>` from the repo `VERSION` file).
 2. Double-click it in Claude Desktop → accept the install dir → restart.
-3. In Claude, confirm the 99-tool list (the complete shared registry), the five `uoink://library/v1/`
+3. In Claude, confirm the 36-tool core list, the five `uoink://library/v1/`
    templates, and the eleven prompts (including `consult-library`, `evidence-brief`,
    `whats-new`, `reshelve-review`). A smoke call such as
    `list_recent_uoinks` still works. Bounded library reads

@@ -1,7 +1,7 @@
 # Uoink — Claude Desktop MCP bundle
 
-This bundle connects **Claude Desktop** to Uoink's local MCP stdio server in
-one click, so you don't have to hand-edit `claude_desktop_config.json`.
+In Uoink setup, choose **Connect** beside Claude Desktop to add Uoink to its settings.
+Use this bundle from **More options** if you want to install Uoink as a Claude extension instead.
 
 It is **Claude Desktop only**. Claude Code CLI 2.1.261 does not recognize,
 install, or unpack `.mcpb` files; `claude mcp add bundle.mcpb` fails
@@ -21,15 +21,13 @@ does not prove Claude Code installation or any current CLI capability.
    Settings → Extensions**).
 3. When prompted for the **Uoink install directory**, accept the default
    (`%LOCALAPPDATA%\Uoink`) unless you installed Uoink somewhere else.
-4. Restart Claude Desktop. The 99 stdio tools, five library resource
+4. Restart Claude Desktop. The 36 core tools, five library resource
    templates, and eleven prompts below appear from the launched child.
 
 ## What this bundle is (and isn't)
 
-It's a **thin launcher**. Claude Desktop unpacks the ZIP, prompts for
-`user_config`, and writes the rendered `mcpServers` entry into its own config
-(Phase 4 protocol-limits note
-§4.1, §4.3). At runtime it runs the working stdio command:
+Claude Desktop unpacks the ZIP, asks for the install folder and registers an
+extension. When the extension starts, it runs the installed Uoink server.
 
 ```
 <install>\python\python.exe  <install>\uoink_mcp.py
@@ -62,15 +60,9 @@ see https://uoink.app/developers. For **Claude Code CLI**, do not use this
 
 ## What stdio advertises
 
-The launched child is `uoink_mcp.py`. On stdio it advertises **99 tools**,
-**five resource templates**, and **eleven prompts**. HTTP MCP stays tools-only
-and is not what this bundle launches.
-
-The committed [manifest](manifest.json) lists all 99 names. The 36 core
-remain first in `tools/list`. Set `UOINK_MCP_TOOLSET=core` for clients with tool
-caps, including Cursor. Unknown values warn on stderr and use full.
-Claude Desktop users should reinstall the 3.18.1 `.mcpb` and restart Desktop
-to get the expanded inventory. Consent gates are unchanged.
+The bundle starts `uoink_mcp.py` with `UOINK_MCP_TOOLSET=core`. Claude gets
+36 tools, five library resource templates and eleven prompts. The [manifest](manifest.json)
+lists the 36 tools in the order returned by the server.
 
 Resources and prompts are advertised on **stdio** (templates under
 `uoink://library/v1/`). Claude Desktop can attach listed resources through
@@ -78,7 +70,7 @@ its `@` picker. Claude Code CLI 2.1.261 has no native resource reader; that
 client uses `read_library_resource(uri)` instead
 ([docs/claude-code-mcp.md](../docs/claude-code-mcp.md)).
 
-### 99 tools
+### 36 core tools
 
 **Legacy (25)**
 
@@ -140,78 +132,11 @@ client uses `read_library_resource(uri)` instead
 | `discover_candidates` | Plan or run opt-in ScrapeCreators discovery with explicit credit confirmation. |
 | `queue_discovered` | Send up to ten selected discovery results through the normal capture queue. |
 
-**Additional full-mode tools (57)**
+**Transcript**
 
 | Tool | Role |
 |---|---|
-| `list_library_work` | List library work. |
-| `claim_library_work` | Claim library work. |
-| `submit_library_result` | Submit library result. |
-| `apply_reshelving` | Apply reshelving. |
-| `pin_shelf` | Pin library shelf. |
-| `undo_library_apply` | Undo library apply. |
-| `list_sources` | List standing sources. |
-| `register_source` | Register standing source. |
-| `source_status` | Get source status. |
-| `set_source_consent` | Set source consent. |
-| `analyze_self_channel` | Analyze own channel. |
-| `get_schema_version` | Get storage schema version. |
-| `get_user_role` | Get user role. |
-| `set_user_role` | Set user role. |
-| `check_live_status` | Check live video status. |
-| `add_monitored_playlist` | Add monitored playlist. |
-| `list_monitored_playlists` | List monitored playlists. |
-| `remove_monitored_playlist` | Remove monitored playlist. |
-| `poll_monitored_playlist` | Poll monitored playlist. |
-| `list_monitored_playlist_events` | List playlist events. |
-| `get_user_taste` | Get taste memory. |
-| `get_user_memory` | Get user memory. |
-| `update_user_taste` | Update taste memory. |
-| `get_engagement_signal` | Get engagement signal. |
-| `classify_facets` | Classify item facets. |
-| `query_by_facets` | Query item facets. |
-| `get_facet_taxonomy` | Get facet taxonomy. |
-| `assemble_workspace` | Assemble workspace. |
-| `critique_against_corpus` | Critique against corpus. |
-| `list_workspaces` | List workspaces. |
-| `get_workspace` | Get workspace. |
-| `extract_claims` | Extract claims. |
-| `verify_claim` | Record claim evidence. |
-| `list_claims` | List claims. |
-| `get_claim` | Get claim. |
-| `generate_script` | Generate script. |
-| `revise_script` | Revise script. |
-| `get_shot_list` | Generate shot list. |
-| `list_scripts` | List scripts. |
-| `get_script` | Get script. |
-| `write_tweet` | Write tweet or thread. |
-| `write_blog` | Write blog. |
-| `list_writing_pieces` | List writing pieces. |
-| `get_writing_piece` | Get writing piece. |
-| `add_style_anchor` | Add style anchor. |
-| `list_style_anchors` | List style anchors. |
-| `remove_style_anchor` | Remove style anchor. |
-| `uoink_url` | Capture URL. |
-| `uoink_note` | Save note. |
-| `uoink_image` | Save image. |
-| `uoink_x` | Capture X post. |
-| `uoink_page` | Capture web page. |
-| `uoink_reddit_thread` | Capture Reddit thread. |
-| `import_list` | Import a list of videos (HackerTube, HN thread, Reddit thread, YouTube playlist). |
-| `list_allowed_sites` | List allowed sites. |
-| `add_allowed_site` | Add allowed site. |
-| `remove_allowed_site` | Remove allowed site. |
-
-**Research runs and discovery (2)**
-
-| Tool | Role |
-|---|---|
-| `research_start` | Save a research question, scope and budgets; report missing network consent. |
-| `research_discover` | Search consented sources and save a ranked candidate pool. |
-| `research_capture` | Queue selected sources within the run's ASR budget; lite mode by default. |
-| `research_status` | Read capture progress, saved transcript provenance and estimated ASR usage. |
-| `research_evidence` | Find fenced, revision-bound excerpts from this run. |
-| `research_publish` | Verify claims and write local Markdown/HTML reports and a verification ledger. |
+| `get_transcript` | Read the transcript for a video. |
 
 ### Five resource templates (`uoink://library/v1/`)
 

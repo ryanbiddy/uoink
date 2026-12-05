@@ -40,7 +40,7 @@ BROWSER_CATALOG = [
         "name": "Microsoft Edge",
         "url": "edge://extensions/",
         "commands": ["msedge", "msedge.exe"],
-        "progids": ["msedge", "microsoftedge"],
+        "progids": ["msedge", "microsoftedge", "com.microsoft.edgemac"],
         "paths": [
             ("PROGRAMFILES(X86)", "Microsoft/Edge/Application/msedge.exe"),
             ("PROGRAMFILES", "Microsoft/Edge/Application/msedge.exe"),
@@ -87,7 +87,7 @@ BROWSER_CATALOG = [
         "name": "Arc",
         "url": "arc://extensions/",
         "commands": ["arc", "arc.exe"],
-        "progids": ["arc"],
+        "progids": ["arc", "company.thebrowser.browser"],
         "paths": [
             ("LOCALAPPDATA", "Microsoft/WindowsApps/Arc.exe"),
             ("LOCALAPPDATA", "The Browser Company/Arc/Application/Arc.exe"),
@@ -102,6 +102,15 @@ def _browser_by_id(browser_id: str | None):
 
 
 def _default_browser_prog_id() -> str:
+    if sys.platform == "darwin":
+        try:
+            from AppKit import NSWorkspace
+            from Foundation import NSBundle, NSURL
+            app = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(
+                NSURL.URLWithString_("https://example.com"))
+            return str(NSBundle.bundleWithURL_(app).bundleIdentifier()) if app else ""
+        except Exception:
+            return ""
     if sys.platform != "win32":
         return ""
     try:

@@ -159,11 +159,24 @@ chrome.commands.onCommand.addListener(async (command) => {
   }
 });
 
+async function verifyHelperConnection(health) {
+  if (!Number.isInteger(health.pid)) return;
+  const instance = [health.version, health.pid, health.supervisor_run_id || ""].join("/");
+  const { verifiedHelper } = await chrome.storage.session.get("verifiedHelper");
+  if (verifiedHelper === instance) return;
+  // A cached token still works after an upgrade. Bootstrap once so the new
+  // helper also sees a request with this extension's real Origin.
+  if (await STC.getToken({ refresh: true })) {
+    await chrome.storage.session.set({ verifiedHelper: instance });
+  }
+}
+
 async function checkHealthAndUpdateBadge() {
   let isOnline = false;
   try {
     const res = await STC.ping();
     isOnline = !!(res && res.ok);
+    if (isOnline) verifyHelperConnection(res).catch(() => {});
   } catch (e) {
     isOnline = false;
   }

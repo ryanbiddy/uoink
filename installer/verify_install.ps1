@@ -118,6 +118,8 @@ $requiredFiles = @(
     'uoink_splash.py',
     'uoink_tray.py',
     'uoink_usage.py',
+    'uoink_setup_status.py',
+    'uoink_client_apps.py',
     'usage_meter.py',
     'voice_dna.py',
     'whisper_runner.py',

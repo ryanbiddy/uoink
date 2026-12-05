@@ -2454,6 +2454,24 @@ class Index:
             ).fetchone()
         return int(row["n"]) if row else 0
 
+    def setup_saves(self) -> dict:
+        """Small setup projection, reused until a local or external writer changes the index."""
+        with self._lock:
+            stamp = self.source_stamp()
+            cached = getattr(self, "_setup_saves_cache", None)
+            if cached and cached[0] == stamp:
+                return cached[1]
+            row = self._conn.execute(
+                "SELECT video_id AS id, title, COALESCE(NULLIF(source_type, ''), platform) AS source_kind, "
+                "(SELECT COUNT(*) FROM yoinks WHERE deleted_at IS NULL) AS n "
+                "FROM yoinks WHERE deleted_at IS NULL "
+                f"ORDER BY {capture_time_sql()} DESC, video_id DESC LIMIT 1"
+            ).fetchone()
+            latest = {k: row[k] for k in ("id", "title", "source_kind")} if row else None
+            result = {"count": row["n"] if row else 0, "latest": latest}
+            self._setup_saves_cache = (stamp, result)
+            return result
+
     def list_content_paths(self) -> list[dict]:
         """Every non-deleted row's (video_id, corpus_path, sidecar_path),
         for the C-05 path-integrity check and heal."""

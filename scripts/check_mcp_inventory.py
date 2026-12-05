@@ -37,7 +37,8 @@ def check() -> None:
     headings = re.findall(r"^### ([a-z][a-z_]+)$", doc, re.M)
     assert len(headings) == len(names) and set(headings) == set(names), "tool reference drift"
     manifest = json.loads((ROOT / ".mcpb/manifest.json").read_text(encoding="utf-8"))
-    assert [t["name"] for t in manifest["tools"]] == list(names), "MCPB inventory/order drift"
+    assert manifest["server"]["mcp_config"]["env"]["UOINK_MCP_TOOLSET"] == "core"
+    assert [t["name"] for t in manifest["tools"]] == list(tools.CORE_STDIO_TOOLS), "MCPB inventory/order drift"
     assert all(t["description"] == tools.TOOL_REGISTRY[t["name"]].description
                for t in manifest["tools"]), "MCPB description drift"
     assert literal_pin("tests/test_c01_mcp_stdio.py", "CANONICAL_STDIO_TOOLS") == set(names)
@@ -54,13 +55,11 @@ def check() -> None:
         if path == "CHANGELOG.md":
             # History is immutable. Unreleased states the count when it
             # changes; otherwise the current release's statement must hold.
-            text = text.split("## [Unreleased]", 1)[1]
-            releases = list(re.finditer(r"^## \[", text, re.M))
-            unreleased = text[:releases[0].start()] if releases else text
-            if re.search(pattern, unreleased, re.I):
-                text = unreleased
-            elif len(releases) > 1:
-                text = text[:releases[1].start()]
+            sections = re.split(r"^## (?=\[)", text, maxsplit=3, flags=re.M)[1:]
+            assert sections, "CHANGELOG.md: missing release heading"
+            text = sections[0]
+            if text.startswith("[Unreleased]") and not re.search(pattern, text, re.I):
+                text = sections[1] if len(sections) > 1 else ""
         counts = [int(n) for n in re.findall(pattern, text, re.I)]
         assert counts and all(n == len(names) for n in counts), (path, counts)
     print(f"MCP inventory OK: full={len(names)}, core=36, search=9, research={len(research)}; docs, bundle, receipt and metadata agree")

@@ -70,7 +70,7 @@ def helper(handler_code, tmp_path, monkeypatch):
     import uoink_store
     monkeypatch.setattr(uoink_store, "CONFIG_PATH", tmp_path / "store-config.json")
     namespace = {
-        "uoink_usage": uoink_usage,
+        "uoink_usage": uoink_usage, "_record_setup_seen": Mock(),
         "DASHBOARD_PATH": ROOT / "assets/dashboard/index.html", "sys": SimpleNamespace(platform="win32"),
         "__name__": "offline_token_handler", "BaseHTTPRequestHandler": BaseHTTPRequestHandler,
         "HOST": "127.0.0.1", "PORT": PORT, "VERSION": "test", "TOKEN": TEST_TOKEN,

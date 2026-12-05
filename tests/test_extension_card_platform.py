@@ -20,7 +20,7 @@ def test_card_path_and_mac_picker_hint_follow_the_platform():
     paths = _between(HTML, "const EXTENSION_PATH_COPY = {", "};")
     assert '"~/Library/Application Support/Uoink/extension"' in paths
     assert "%LOCALAPPDATA%" in paths
-    init = _between(HTML, "const extensionPlatform = helperPlatform();", "const emptyPasteUrl")
+    init = _between(HTML, "const extensionPlatform = helperPlatform();", 'for (const node of document.querySelectorAll("[data-this-device]"))')
     assert "els.extensionPathText.textContent = EXTENSION_PATH_COPY[extensionPlatform]" in init
     assert 'els.extensionMacPickerHint.hidden = extensionPlatform !== "mac"' in init
 

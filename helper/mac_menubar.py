@@ -8,16 +8,95 @@ import logging
 import os
 from pathlib import Path
 import queue
+import shlex
 import sys
 import threading
-import urllib.request
 import webbrowser
 
 from helper import mac_ui
+import uoink_connect
 from uoink_tray import UoinkTray
 
 log = logging.getLogger("uoink.menubar")
 TEMPLATES = ("menubar-template.png", "menubar-template@2x.png")
+
+
+def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
+    """Return the menu message and the shell command the user can copy."""
+    if (not launcher.is_absolute() or launcher.parent.name != "Helpers"
+            or launcher.parent.parent.name != "Contents" or launcher.parent.parent.parent.suffix != ".app"
+            or launcher.is_symlink() or launcher.parent.is_symlink()
+            or not launcher.is_file() or not os.access(launcher, os.X_OK)):
+        return "Reinstall Uoink from the DMG to restore the bundled command.", ""
+    command = f"{shlex.quote(str(launcher))} connect --list"
+    try:
+        resolved = launcher.resolve(strict=True)
+        bundle_root = resolved.parents[2]
+        temporary = "AppTranslocation" in resolved.parts or (
+            resolved.is_relative_to("/Volumes") and os.statvfs(resolved).f_flag & os.ST_RDONLY
+        )
+    except (OSError, RuntimeError, IndexError):
+        return "Uoink couldn’t check the app’s location.", command
+    if temporary:
+        return "Move Uoink to Applications and open it there to install a lasting link.", command
+    directories = uoink_connect.command_folders(search_path, for_link_install=True)
+    terminal_folders = {Path(entry) for entry in search_path.split(os.pathsep)}
+    # /etc/paths puts /usr/local/bin on every Terminal PATH. Homebrew's folder needs its shell setup.
+    terminal_folders.update(uoink_connect.SYSTEM_COMMAND_FOLDERS[1:])
+
+    def success(message, directory):
+        if directory in terminal_folders:
+            return f"{message}. In Terminal, run uoink status.", ""
+        export = f'export PATH={shlex.quote(str(directory))}:"$PATH"'
+        return f"{message} (add its folder to Terminal's PATH in ~/.zshrc).\n{export}", ""
+
+    # Discovery checks user bins before fallback system bins. New links prefer system bins.
+    discovery = uoink_connect.command_folders(search_path)
+    for directory in dict.fromkeys([*discovery, *directories]):
+        link = directory / "uoink"
+        if os.path.lexists(link):
+            try:
+                if link.samefile(launcher):
+                    return success(f"The command is already available at {link}", directory)
+            except OSError:
+                pass  # A broken link belongs to its owner too.
+            return f"There is already an entry at {link}.", command
+    for directory in directories:
+        try:
+            resolved_dir = directory.resolve()
+            if not directory.is_dir() or resolved_dir.is_relative_to(bundle_root):
+                continue
+            mode = directory.stat().st_mode | resolved_dir.stat().st_mode
+            if mode & 0o002 or not os.access(directory, os.W_OK | os.X_OK):
+                continue
+            link = directory / "uoink"
+            link.symlink_to(launcher)  # Atomic and refuses an occupied name.
+            return success(f"Installed {link}", directory)
+        except FileExistsError:
+            return f"There is already an entry at {link}.", command
+        except (OSError, RuntimeError):
+            continue
+    return "Uoink couldn’t find a writable folder on PATH or in the usual command folders.", command
+
+
+def show_install_command(A):
+    from _platform import mac_bundle_contents
+    contents = mac_bundle_contents()
+    message, command = ("Open the installed Uoink app to find its command.", "")
+    if contents:
+        message, command = install_cli_link(contents / "Helpers/uoink", os.environ.get("PATH", ""))
+    alert = A.NSAlert.alloc().init()
+    alert.setMessageText_("Install the uoink command")
+    if command:
+        message += f"\n\nTo list AI clients, run this in Terminal.\n{command}"
+        alert.addButtonWithTitle_("Copy command")
+    alert.setInformativeText_(message)
+    alert.addButtonWithTitle_("Done")
+    A.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+    if alert.runModal() == A.NSAlertFirstButtonReturn and command:
+        pasteboard = A.NSPasteboard.generalPasteboard()
+        pasteboard.clearContents()
+        pasteboard.setString_forType_(command, A.NSPasteboardTypeString)
 
 
 def resource_bundles(NSBundle):
@@ -119,16 +198,6 @@ def single_instance(data_root: Path):
 
 
 class MenuClient(UoinkTray):
-    def post(self, path, body):
-        request = urllib.request.Request(self._base + path, data=json.dumps(body).encode(),
-                                         headers={"X-Uoink-Token": self._token(),
-                                                  "Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=3) as response:
-                return json.load(response)
-        except Exception:
-            return None
-
     def dashboard(self, settings=False):
         url = self.dashboard_url + ("#settings" if settings else "")
         result = self.post("/helper/dashboard", {"settings": settings})
@@ -188,8 +257,21 @@ def run_menu(client: MenuClient) -> None:
         def folder_(self, sender):
             threading.Thread(target=client.folder, daemon=True).start()
 
+        def installCommand_(self, sender):
+            show_install_command(A)
+
         def update_(self, sender):
             threading.Thread(target=lambda: client.dashboard(settings=True), daemon=True).start()
+
+        def reconnect_(self, sender):
+            agent = next((a for a in client._reconnect if a["name"] == sender.representedObject()), None)
+            if agent:
+                client.reconnect(agent)
+
+        def dismissReminder_(self, sender):
+            agent = next((a for a in client._reconnect if a["name"] == sender.representedObject()), None)
+            if agent:
+                client.dismiss_reconnect(agent)
 
         def recent_(self, sender):
             index = sender.tag()
@@ -210,6 +292,15 @@ def run_menu(client: MenuClient) -> None:
             update_item.setHidden_(title is None)
             if title:
                 update_item.setTitle_(title)
+            agents = {a["name"]: a for a in client._reconnect}
+            for name, item in reconnect_items.items():
+                agent = agents.get(name)
+                item.setHidden_(agent is None)
+                dismiss_items[name].setHidden_(agent is None)
+                if agent:
+                    item.setTitle_(client.reconnect_title(agent))
+                    dismiss_items[name].setTitle_("Dismiss " + agent["label"] + " reminder")
+                    item.setEnabled_(bool(agent.get("can_restart") and name not in client._manual_reconnect))
             try:
                 while True:
                     title, recent = updates.get_nowait()
@@ -244,8 +335,20 @@ def run_menu(client: MenuClient) -> None:
     add(menu, "Open dashboard", "dashboard:")
     add(menu, "Open folder", "folder:")
     add(menu, "Settings", "settings:")
+    add(menu, "Install the uoink command…", "installCommand:")
     update_item = add(menu, "Update available", "update:")
     update_item.setHidden_(True)
+    reconnect_items = {}
+    dismiss_items = {}
+    for name in ("claude-desktop", "codex", "cursor", "vscode"):
+        item = add(menu, "Reconnect Uoink", "reconnect:")
+        item.setRepresentedObject_(name)
+        item.setHidden_(True)
+        reconnect_items[name] = item
+        dismiss = add(menu, "Dismiss reminder", "dismissReminder:")
+        dismiss.setRepresentedObject_(name)
+        dismiss.setHidden_(True)
+        dismiss_items[name] = dismiss
     recent_menu = A.NSMenu.alloc().init()
     recent_menu.setAutoenablesItems_(False)
     recent_item = add(menu, "Recent items", None)

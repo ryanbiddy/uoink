@@ -91,7 +91,8 @@ def test_discovery_manifest_privacy_security_and_transport_contracts(tmp_path) -
     assert len(stdio) == 99
     audit = (ROOT / "docs/mcp-tool-annotations.md").read_text(encoding="utf-8")
     manifest = json.loads((ROOT / ".mcpb/manifest.json").read_text(encoding="utf-8"))
-    assert manifest["manifest_version"] == "0.4" and len(manifest["tools"]) == 99
+    assert manifest["manifest_version"] == "0.4"
+    assert [t["name"] for t in manifest["tools"]] == list(uoink_mcp_tools.CORE_STDIO_TOOLS)
     for name, idempotent in (("discover_candidates", False), ("queue_discovered", True)):
         spec = uoink_mcp_tools.TOOL_REGISTRY[name]
         assert spec.annotations == {"readOnlyHint": False, "destructiveHint": False,

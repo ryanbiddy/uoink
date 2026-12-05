@@ -1036,8 +1036,11 @@ def _assert_dead(pids):
                 except ProcessLookupError:
                     break
                 stat = Path(f"/proc/{pid}/stat")
-                if stat.exists() and stat.read_text().split(") ")[1].startswith("Z"):
-                    break
+                try:
+                    if stat.exists() and stat.read_text().split(") ")[1].startswith("Z"):
+                        break
+                except (ProcessLookupError, FileNotFoundError):
+                    break  # reaped between the check and the read: it is gone
                 time.sleep(.025)
             else:
                 pytest.fail(f"descendant {pid} is still running")

@@ -8,15 +8,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
-## [Unreleased]
+## [3.19.0] - 2026-12-05
 
 ### Added
 
+- Connect Claude Desktop or ChatGPT from setup and copy a question about your latest save once the app reaches Uoink. After an update, the dashboard and menu show which apps need to reopen.
+- Setup checks when your browser button connects, when your first save lands and when your AI reaches Uoink. Copy a question about that save to try in your AI. You can skip any step and come back on the next launch.
+- The library shows how to save your first link and where to connect your AI. Open **Connect your AI** at the top of Settings to jump to the setup card.
+- The Mac menu bar can install the bundled `uoink` command. If it can’t install the command, you can copy the full path to list AI clients in Terminal.
 - `uoink queue` lists saves waiting to retry after a rate limit, bot check or live stream, with the next try and the reason. Add `--all` to include finished, failed and cancelled rows.
+
+### Changed
+
+- The MCP server still exposes 99 tools by default, 36 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`.
 
 ### Fixed
 
+- When you move Uoink and reconnect Claude Code, Connect keeps your environment settings and the toolset you picked.
+- Connecting an AI app that is already connected no longer rewrites its settings, so the backup still holds your settings from before Uoink was added.
+- If you finished setup in 3.18, Uoink remembers that when you upgrade. New installs still show setup until you finish or hide it.
+- Connect repairs disabled AI connections and replaces old connection settings while keeping your other preferences.
+- On Mac and Linux, Uoink finds the `uoink` and `claude` commands in the usual install folders. The Mac menu can also install `uoink` in one of those folders without replacing an existing command.
+- Connect can repair a Claude Code connection after you move Uoink or change toolsets. For example, `uoink connect claude-code --toolset full --write` switches an existing connection to the full toolset. If Claude rejects the replacement, Uoink tries to restore the previous entry and tells you whether it succeeded.
+- After an update, the library recognizes AI connections you already set up. You can dismiss a desktop app’s reconnect reminder for that release.
 - Saving a link that is already waiting to retry no longer adds a second queue entry. Uoink keeps the original entry and its next try time.
+- Pasting an X post with a video into the dashboard captures the video as well as the text, from Sources and from the Library box. Before, only the text was saved. Retrying a failed X video in Activity retries the video.
 
 ## [3.18.1] - 2026-11-27
 

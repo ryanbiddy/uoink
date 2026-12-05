@@ -69,6 +69,7 @@ sys.path.insert(0, str(HERE))
 # Isolation must be validated before any later import can open default data.
 import uoink_install_isolation as _install_isolation  # noqa: E402
 import uoink_usage
+import uoink_setup_status as setup_status
 _install_isolation.apply_from_process()
 
 
@@ -345,9 +346,7 @@ def _validate_facets(body: dict) -> tuple[dict, str | None]:
             return {}, "tags must be a list of strings"
         out["__tags"] = [t.strip().lower() for t in raw_tags if t and t.strip()][:32]
     return out, None
-# Tier 2 GUI: served by the /splash route and wrapped by uoink_splash.py at
-# first boot for each installed version (gated by
-# %LOCALAPPDATA%\Uoink\.first-run-done containing VERSION).
+# The /splash window opens while the checked setup is unfinished.
 SPLASH_PATH = HERE / "assets" / "splash" / "index.html"
 # Capture and routine health checks use the service worker, but content.js
 # still reads /settings directly for the screenshot picker, and its shared
@@ -408,16 +407,7 @@ SUBPROCESS_KW = ({"creationflags": CREATE_NO_WINDOW} if sys.platform == "win32"
 
 
 def _splash_should_spawn(sentinel: Path) -> bool:
-    """Show the splash once per installed version.
-
-    v2.2 visual smoke caught that a plain "file exists" sentinel suppresses the
-    splash on upgrades. Keep the same file path for compatibility, but treat its
-    contents as the last version that showed the splash.
-    """
-    try:
-        return sentinel.read_text(encoding="utf-8").strip() != VERSION
-    except OSError:
-        return True
+    return not setup_status.setup_complete(sentinel)
 
 # ---- Hardening limits (P1-3 / P1-4) ---------------------------------------
 MAX_BODY_BYTES = 64 * 1024            # 64KB POST body cap
@@ -11288,9 +11278,10 @@ _CAPTURE_SOURCES = {
         # the same path the extension's "Uoink this post" uses). Route the
         # dashboard box there too so the two surfaces agree, and tell the
         # truth about what happens -- no "not supported yet" on a shipped
-        # feature. A video in the post is queued by the extension button.
-        "note": "Captures the post text and the author's thread. For a "
-                "video in the post, use the extension's Uoink button.",
+        # feature. When the post has a video, the dashboard box queues it
+        # with a second /extract request, as the extension popup does.
+        "note": "Captures the post text and the author's thread, plus the "
+                "video if the post has one.",
     },
     "x_article": {
         "label": "X Article",
@@ -17077,11 +17068,11 @@ def _mcp_config_payload() -> dict:
 # Fix 4A -- one-click agent setup. Detect installed desktop AI clients and
 # write Uoink's MCP server entry into their config in place (with a backup).
 # Creator-facing: the dashboard turns these into "Connect Claude Desktop"
-# buttons instead of dumping raw JSON. Detection is read-only; connect only
-# ever edits a JSON config file -- it never installs or launches anything.
+# buttons. Detection is read-only. Claude Code registers its entry through
+# its CLI. The other writable clients use the local JSON configuration writer.
 # ---------------------------------------------------------------------------
 # Canonical client ids the connect endpoint accepts.
-AGENT_CLIENTS = ("claude-desktop", "cursor", "cline", "continue")
+AGENT_CLIENTS = ("claude-desktop", "codex", "claude-code", "cursor", "vscode", "cline", "continue")
 
 
 def _agent_client_specs() -> list[dict]:
@@ -17089,13 +17080,31 @@ def _agent_client_specs() -> list[dict]:
     paths whose existence means "this client is installed". Continue's current
     YAML config needs manual merging; the JSON writer must not modify it."""
     from agent_config_writer import claude_desktop_paths, cline_config, cline_storage, roaming_dir
+    from uoink_connect import _path_executable, claude_config_path
+    from agent_config_writer import codex_config
+    from uoink_client_apps import launch_target, mac_bundles
     home = Path.home()
     appdata = roaming_dir()
     local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
     if sys.platform == "darwin":
         local = home / "Applications"
     claude_paths = claude_desktop_paths()
+    claude_cli = _path_executable("claude")
+    desktop = mac_bundles("codex") if sys.platform == "darwin" else launch_target("codex")
     return [
+        {
+            "name": "claude-code", "label": "Claude Code", "config_path": claude_config_path(),
+            "markers": [Path(claude_cli)] if claude_cli else [],
+            "cli": claude_cli,
+        },
+        {
+            "name": "codex", "label": "ChatGPT" if desktop else "Codex",
+            "config_path": codex_config(), "markers": [codex_config().parent],
+        },
+        {
+            "name": "vscode", "label": "VS Code", "config_path": appdata / "Code/User/mcp.json",
+            "markers": [appdata / "Code", home / ".vscode/extensions"],
+        },
         {
             "name": "claude-desktop",
             "label": "Claude Desktop",
@@ -17153,70 +17162,32 @@ def _uoink_mcp_entry() -> dict:
 
 
 def _entry_runs_uoink_mcp(command: str, args: list[str]) -> bool:
-    """Match `uoink mcp` by its PATH name, through `cmd /c`, or by this install's launcher."""
-    import ntpath
-    import posixpath
-    windows = sys.platform == "win32"
-    paths = ntpath if windows else posixpath
-    if (windows and len(args) > 1 and args[0].lower() == "/c"
-            and paths.normcase(paths.basename(command)) in ("cmd", "cmd.exe")):
-        # Clients that start no shell reach the .cmd launcher through cmd /c.
-        command, args = args[1], args[2:]
-    if args != ["mcp", *_install_isolation.child_argv()]:
-        return False
-    if paths.normcase(command) in (("uoink", "uoink.cmd") if windows else ("uoink",)):
-        return True
-    if not paths.isabs(command):
-        return False
-    from uoink_connect import bundle_resources
-    resources = bundle_resources(HERE)
-    if resources is not None:
-        # The bundle's Resources/uoink starts the app, which never routes to the CLI.
-        launchers = [resources.parent / "Helpers/uoink"]
-    else:
-        name = "uoink.cmd" if windows else "uoink"
-        launchers = [HERE / "cli" / name, HERE / name]
-    # Follow a PATH symlink back to the launcher, like the one the Mac guide creates.
-    actual = paths.normcase(paths.realpath(command))
-    return any(actual == paths.normcase(paths.realpath(str(launcher))) for launcher in launchers)
+    from uoink_connect import entry_runs_uoink_mcp
+    return entry_runs_uoink_mcp(command, args, HERE, _install_isolation.child_argv())
 
 
 def _entry_launches_uoink(entry) -> bool:
-    """Match this install's stdio launch, regardless of the user's entry name."""
-    if not isinstance(entry, dict) or entry.get("disabled") is True or entry.get("enabled") is False:
-        return False
-    actual_args = entry.get("args")
-    if not isinstance(entry.get("command"), str) or not isinstance(actual_args, list):
-        return False
-    if not all(isinstance(arg, str) for arg in actual_args) or entry.get("type", "stdio") != "stdio":
-        return False
-    if _entry_runs_uoink_mcp(entry["command"], actual_args):
-        return True
-    try:
-        command, args = _mcp_stdio_command()
-    except OSError:
-        # An incomplete app bundle has no launcher to match; detection must not fail the scan.
-        return False
-    if len(actual_args) != len(args):
-        return False
-    import ntpath
-    import posixpath
-    paths = ntpath if sys.platform == "win32" else posixpath
-    normalize = lambda value: paths.normcase(paths.normpath(value))
-    return (normalize(entry["command"]) == normalize(command)
-            and all(normalize(actual) == normalize(expected) if paths.isabs(expected)
-                    else actual == expected for actual, expected in zip(actual_args, args)))
+    from uoink_connect import entry_launches_uoink
+    return entry_launches_uoink(entry, _entry_runs_uoink_mcp, _mcp_stdio_command)
 
 
-def _client_is_connected(config_path: Path) -> bool:
+def _client_is_connected(config_path: Path, section="mcpServers") -> bool:
     """True when a JSON client's MCP entry launches this Uoink install."""
     try:
         if not config_path.exists():
             return False
-        data = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        if config_path.suffix == ".toml":
+            import tomllib
+            data = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
+        else:
+            source = config_path.read_text(encoding="utf-8-sig")
+            if section == "servers":  # VS Code's user-level mcp.json accepts JSONC.
+                from agent_config_writer import jsonc_text
+                source = jsonc_text(source)
+            data = json.loads(source)
     except (OSError, UnicodeError, ValueError, RecursionError):
         return False
-    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    servers = data.get(section) if isinstance(data, dict) else None
     return isinstance(servers, dict) and any(_entry_launches_uoink(entry) for entry in servers.values())
 
 
@@ -17271,16 +17242,39 @@ def _continue_connection(spec: dict) -> tuple[Path, bool, str]:
 def _detect_ai_clients() -> list[dict]:
     """Scan for installed desktop AI clients. Pure read; never writes."""
     out: list[dict] = []
+    from agent_config_writer import claude_extension_installed
+    from uoink_client_apps import launch_target, mac_bundles, matches_image, process_images
+    images = process_images()
     for spec in _agent_client_specs():
-        installed = any(p.exists() for p in spec["markers"])
+        name = spec["name"]
+        bundles = mac_bundles(name)
+        target = launch_target(name, bundles=bundles) if bundles else launch_target(name)
+        installed = bool(bundles or target) or any(p.exists() for p in spec["markers"])
+        targets = [("mac", str(bundle)) for bundle in bundles] or [target]
+        running = any(matches_image(name, candidate, image) for image in images for candidate in targets)
+        if name == "claude-code" and spec.get("cli"):
+            cli = Path(spec["cli"])
+            running = cli in images or (sys.platform.startswith("linux") and
+                                        any(image.name == cli.name for image in images))
+        if sys.platform.startswith("linux") and name in ("cursor", "vscode"):
+            process_name = "cursor" if name == "cursor" else "code"
+            running = any(image.name.lower() == process_name for image in images)
+            installed = installed or running
+        if name == "codex" and not (target or bundles):
+            running = any(image.name.lower() in ("codex", "codex.exe") for image in images)
         cfg = spec["config_path"]
-        details = {}
+        details = {"running": running, "can_restart": bool(target)}
+        if len(bundles) > 1:
+            details["multiple_bundles"] = True
+        if name == "claude-desktop":
+            details["extension_installed"] = claude_extension_installed()
         if spec["name"] == "continue":
             cfg, connected, reason = _continue_connection(spec)
             details["connected_reason"] = reason
         else:
             paths = spec.get("config_paths", [cfg])
-            connected = all(_client_is_connected(path) for path in paths)
+            section = {"codex": "mcp_servers", "vscode": "servers"}.get(name, "mcpServers")
+            connected = all(_client_is_connected(path, section) for path in paths)
             details["config_paths"] = [str(path) for path in paths]
         out.append({
             "name": spec["name"],
@@ -17294,20 +17288,102 @@ def _detect_ai_clients() -> list[dict]:
     return out
 
 
+_setup_clients = setup_status.DetectionCache()
+
+
+def _record_setup_seen(kind, name):
+    from contextlib import contextmanager
+    from uoink_client_apps import rotate_receipts
+    root = _settings_path().parent
+
+    @contextmanager
+    def version_lock(path):
+        with _settings_file_lock(path):
+            rotate_receipts(root, VERSION, _atomic_write_text)
+            yield
+
+    setup_status.record(root, kind, name, version_lock, _atomic_write_text)
+
+
+def _reconnect_notices():
+    from uoink_client_apps import DESKTOP_IDS, reconnect_ids, reconnect_key
+    pending = reconnect_ids(_settings_path().parent)
+    if not pending:
+        return []
+    notices = []
+    for agent in _setup_clients.get(_detect_ai_clients)["agents"]:
+        key = reconnect_key(agent)
+        if (key in DESKTOP_IDS and key in pending and agent["installed"]
+                and (agent["connected"] or agent.get("extension_installed"))):
+            notices.append(dict(agent, release=VERSION))
+    return notices
+
+
+def _dismiss_reconnect(name, release):
+    from uoink_client_apps import DESKTOP_IDS, reconnect_key
+    if release != VERSION or name not in AGENT_CLIENTS:
+        raise ValueError("The reconnect notice changed. Refresh and try again.")
+    agents = _setup_clients.get(_detect_ai_clients)["agents"]
+    key = next((reconnect_key(agent) for agent in agents if agent["name"] == name), None)
+    if key not in DESKTOP_IDS:
+        raise ValueError("The reconnect notice changed. Refresh and try again.")
+    root = _settings_path().parent
+    path = root / setup_status.FILENAME
+    with _settings_file_lock(path.with_suffix(".lock")):
+        data = setup_status._read(path)
+        if data.get("helper_version") != release:
+            raise ValueError("The helper release changed.")
+        dismissed = data.get("dismissed", [])
+        data["dismissed"] = sorted({k for k in DESKTOP_IDS if isinstance(dismissed, list) and k in dismissed} | {key})
+        _atomic_write_text(path, json.dumps(data), root=root)
+
+
+def _setup_status_payload():
+    from uoink_client_apps import reconnect_key
+    root = _settings_path().parent
+    extension, seen = setup_status.evidence(root)
+    detected = _setup_clients.get(_detect_ai_clients)
+    labels = {reconnect_key(agent): agent["label"] for agent in detected["agents"]}
+    for receipt in seen:
+        key = uoink_usage.CLIENTS.get(receipt["name"].lower())
+        receipt["label"] = labels.get(key, receipt["label"])
+    return {"extension": extension, "saves": _get_index().setup_saves(),
+            "ai": {"seen": seen, "detected": detected}}
+
+
 def _connect_ai_client(name: str) -> dict:
     """Merge Uoink into every active config selected by the dashboard."""
-    from agent_config_writer import ConfigError, apply_edits, plan_edit
+    from agent_config_writer import ConfigError, apply_edits, plan_edit, plan_codex_edit, claude_extension_installed
+    from uoink_connect import python_command, server_entry
+    # Claude manages its own settings. Scanning the other clients here also looks up its CLI twice.
+    if (name or "").strip().lower() == "claude-code":
+        from uoink_connect import claude_config_path, connect_claude_code
+        flags = _install_isolation.child_argv()
+        entry = server_entry("claude-code", HERE, python_command(HERE), flags)
+        if connect_claude_code(entry, HERE, flags, yes=True, background=True):
+            from uoink_connect import _claude_user_entry
+            if _claude_user_entry() is not None:
+                raise ConfigError("Claude Code could not replace its Uoink entry. The earlier entry is still there. "
+                                  "Run uoink connect claude-code in your terminal to see the steps.", 409)
+            raise ConfigError("Claude Code could not add Uoink. Copy the command and run it in your terminal.", 409)
+        return {"client": "claude-code", "label": "Claude Code", "config_path": str(claude_config_path())}
     spec = _agent_client_spec(name)
     if spec is None:
         raise ConfigError("That AI client is not supported.", 404)
+    if name == "claude-desktop" and claude_extension_installed():
+        return {"client": name, "label": spec["label"], "action": "extension_installed"}
+    if name == "vscode":
+        return {"client": name, "label": spec["label"], "install_link": _mcp_config_payload()["install_links"][name]}
     if spec.get("manual_only"):
         raise ConfigError("Continue uses YAML configuration. Run 'uoink connect continue' "
                           "and follow its merge instructions. Nothing was changed.", 409)
     paths = spec.get("config_paths", [spec["config_path"]])
-    if not any(p.exists() for p in spec["markers"]) and not paths[0].parent.exists():
+    from uoink_client_apps import launch_target
+    if not any(p.exists() for p in spec["markers"]) and not paths[0].parent.exists() and not launch_target(name):
         raise ConfigError(f"{spec['label']} doesn't look installed on this machine.", 409)
-    entry = _uoink_mcp_entry()
-    edits = [plan_edit(path, spec["label"], "mcpServers", entry) for path in paths]
+    entry = server_entry(name, HERE, python_command(HERE), _install_isolation.child_argv())
+    edits = ([plan_codex_edit(paths[0], entry)] if name == "codex" else
+             [plan_edit(path, spec["label"], "mcpServers", entry) for path in paths])
     apply_edits(edits, spec["label"])
     first = edits[0]
     return {
@@ -21093,8 +21169,7 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/splash" or bare == "/splash/":
             # Public local UI shell, same posture as /dashboard. The splash JS
             # performs the /token handshake before reading any token-gated
-            # endpoint, and the failure/success variant is decided by the page
-            # itself via fetch("/diagnose").
+            # endpoint, including the local setup receipts.
             return self._handle_splash()
         if bare == "/token":
             return self._handle_token()
@@ -21284,8 +21359,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_yoink_markdown(bare)
         if bare.startswith("/yoinks/") and bare.endswith("/details"):
             return self._handle_yoink_details(bare)
+        if bare == "/setup/status":
+            try:
+                return self._send_json(200, _setup_status_payload())
+            except (OSError, sqlite3.Error):
+                return self._send_json(503, {"ok": False, "error": "Setup status is temporarily unavailable."})
+        if bare == "/setup/options":
+            from uoink_splash import setup_options
+            return self._send_json(200, setup_options())
         if bare == "/agents/detect":
             return self._handle_agents_detect()
+        if bare == "/agents/reconnect":
+            return self._send_json(200, {"ok": True, "agents": _reconnect_notices()})
+        if bare.startswith("/agents/restart/"):
+            return self._handle_agent_operation(bare)
         if bare == "/open-folder":
             return self._handle_open_folder()
         if bare == "/jobs/stream":
@@ -21367,6 +21454,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "error": "too many requests",
                                          "retry_after_seconds": retry_after})
         self._send_json(200, {"ok": True, "token": TOKEN})
+        origin = self.headers.get("Origin")
+        if origin:  # The origin gate above already matched the complete allowed ID.
+            _record_setup_seen("extension", "Firefox" if origin.startswith("moz-") else "Chromium")
 
     # ---- /dashboard ----
     def _handle_dashboard(self):
@@ -24268,6 +24358,17 @@ class Handler(BaseHTTPRequestHandler):
         Token-gated. CTA on the Finished/Splash screens + dashboard."""
         if not self._require_token():
             return
+        selected = parse_qs(urlparse(self.path).query).get("browser", [""])[0]
+        if selected:
+            from uoink_browser import _browser_by_id, _browser_executable
+            spec = _browser_by_id(selected)
+            executable = _browser_executable(spec) if spec else None
+            if executable:
+                try:
+                    subprocess.Popen([executable, "https://www.youtube.com"], **SUBPROCESS_KW)
+                    return self._send_json(200, {"ok": True, "action": "opened_new"})
+                except OSError:
+                    return self._send_json(503, {"ok": False, "error": "Open YouTube in your browser to continue."})
         if _focus_youtube_window():
             return self._send_json(200, {
                 "ok": True, "action": "focused_existing", "url": None})
@@ -24802,7 +24903,12 @@ class Handler(BaseHTTPRequestHandler):
                 uoink_usage.count("mcp_clients", client.get("name") if isinstance(client, dict) else None)
             except Exception:
                 pass
-            return self._send_mcp_result(request_id, _mcp_initialize_result(body))
+            reply = self._send_mcp_result(request_id, _mcp_initialize_result(body))
+            try:
+                _record_setup_seen("client", client.get("name") if isinstance(client, dict) else None)
+            except Exception:
+                log.debug("Could not queue HTTP setup receipt", exc_info=True)
+            return reply
         if method == "notifications/initialized":
             # JSON-RPC notifications have no response id/body. Return an
             # empty 202 so strict clients don't see a non-MCP `{ok:true}`.
@@ -26140,11 +26246,17 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/agents/detect failed")
             return self._send_json(500, {
                 "ok": False, "error": "Couldn't scan for AI clients."})
-        return self._send_json(200, {
-            "ok": True,
-            "agents": agents,
-            "any_installed": any(a["installed"] for a in agents),
-        })
+        return self._send_json(200, setup_status.agents_payload(agents))
+
+    def _handle_agent_operation(self, bare, action=None):
+        from uoink_client_apps import operation
+        try:
+            state = operation(bare.removeprefix("/agents/restart/"), action)
+        except ValueError as exc:
+            return self._send_json(400, {"ok": False, "error": str(exc)})
+        if state == "opened":
+            _setup_clients.invalidate()
+        return self._send_json(200, {"ok": True, "state": state})
 
     def _handle_agents_connect(self, bare: str):
         """POST /agents/connect/<client> -- merge Uoink's MCP server entry
@@ -26166,6 +26278,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False,
                 "error": "Couldn't update that AI client's settings. "
                          "Nothing was changed."})
+        _setup_clients.invalidate()
         return self._send_json(200, {"ok": True, **result})
 
     def _handle_reyoink(self, bare: str):
@@ -26672,13 +26785,58 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_settings_output_folder_pick(body)
         if bare == "/settings/test-key":
             return self._handle_settings_test_key(body)
+        if bare == "/setup/browser":
+            from uoink_splash import JsApi
+            api = JsApi()
+            if not isinstance(body.get("browser"), str):
+                return self._send_json(400, {"ok": False, "error": "Choose an installed browser."})
+            if body.get("action") == "store":
+                opened = api.open_store(body.get("browser"))
+            elif body.get("action") == "extensions":
+                opened = api.open_extensions_page(body.get("browser"))
+            else:
+                opened = False
+            return self._send_json(200, {"ok": bool(opened)})
+        if bare == "/setup/progress":
+            action = body.get("action")
+            root = _settings_path().parent
+            if action == "extension":
+                if not setup_status.evidence(root)[0]["seen"]:
+                    return self._send_json(409, {"ok": False, "error": "Waiting for the extension."})
+                marker = ".extension-loaded"
+            elif action == "finish":
+                status = _setup_status_payload()
+                if not (status["extension"]["seen"] and status["saves"]["count"] and status["ai"]["seen"]):
+                    return self._send_json(409, {"ok": False, "error": "Setup still has an unfinished step."})
+                marker = setup_status.COMPLETE
+            elif action == "hide":
+                marker = setup_status.COMPLETE
+            else:
+                return self._send_json(400, {"ok": False, "error": "Unknown setup action."})
+            try:
+                _atomic_write_text(root / marker, VERSION + "\n", root=root)
+            except OSError:
+                return self._send_json(503, {"ok": False, "error": "Could not save setup progress."})
+            return self._send_json(200, {"ok": True})
         if bare.startswith("/agents/connect/"):
             return self._handle_agents_connect(bare)
+        if bare == "/agents/reconnect/dismiss":
+            try:
+                _dismiss_reconnect(body.get("name"), body.get("release"))
+            except (AttributeError, ValueError):
+                return self._send_json(409, {"ok": False, "error": "Refresh the reconnect notice."})
+            except OSError:
+                return self._send_json(503, {"ok": False, "error": "Could not save the dismissal."})
+            return self._send_json(200, {"ok": True})
+        if bare.startswith("/agents/restart/"):
+            return self._handle_agent_operation(bare, body.get("action", "") if isinstance(body, dict) else "")
         if bare == "/helper/quit":
             return self._handle_helper_quit()
         if sys.platform == "darwin" and bare == "/helper/dashboard":
             settings = isinstance(body, dict) and body.get("settings") is True
-            return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings)})
+            connect_ai = isinstance(body, dict) and body.get("connect_ai") is True
+            return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings,
+                                                                      connect_ai=connect_ai)})
         if sys.platform == "darwin" and bare == "/helper/ui":
             from helper.mac_ui import menu_connected
             connected = isinstance(body, dict) and menu_connected(body.get("pid"))
@@ -28482,9 +28640,10 @@ def _is_installed_layout() -> bool:
     return _bundled_interpreter(gui=True) is not None
 
 
-def _spawn_dashboard_window(*, reason: str, settings: bool = False) -> bool:
+def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False) -> bool:
     """Open the local dashboard window without making the helper re-bind."""
-    url = _install_isolation.helper_url("/dashboard") + ("#settings" if settings else "")
+    fragment = "#connect-ai" if connect_ai else "#settings" if settings else ""
+    url = _install_isolation.helper_url("/dashboard") + fragment
     if sys.platform.startswith("linux"):
         log.info("dashboard: %s (%s)", url, reason)
         return True
@@ -28607,6 +28766,14 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # active output root to %LOCALAPPDATA%\Uoink\output before the first
     # /extract would try to write to it.
     _apply_output_root_fallback()
+
+    try:
+        from uoink_client_apps import rotate_receipts
+        receipt_root = _settings_path().parent
+        with _settings_file_lock(receipt_root / "setup-status.lock"):
+            rotate_receipts(receipt_root, VERSION, _atomic_write_text, startup=True)
+    except (ValueError, OSError) as exc:
+        log.info("Setup history unavailable: %s", exc)
 
     if sys.platform == "darwin":
         try:
@@ -28818,18 +28985,14 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
         except Exception as e:
             log.warning("tray: failed to start (non-fatal): %s", e)
 
-        # Tier 2 GUI: spawn the pywebview splash window once per installed
-        # version. %LOCALAPPDATA%\Uoink\.first-run-done stores the last version
-        # shown (uoink_splash.py writes it on dismiss / after its 8 s linger).
+        # Keep offering setup until it was completed or explicitly hidden.
         # Subprocess so pywebview's GUI loop doesn't fight serve_forever() for
         # the main thread; pythonw.exe so the launch doesn't flash a console.
         # Non-fatal -- if pywebview / WebView2 isn't available the boot toast is
         # the fallback.
         splash_spawned = False
         try:
-            _splash_sentinel = DATA_ROOT / ".first-run-done"
-            # A quiet start leaves the sentinel alone, so the next normal
-            # start still shows this version's splash.
+            _splash_sentinel = DATA_ROOT / setup_status.COMPLETE
             if not quiet and _splash_should_spawn(_splash_sentinel):
                 _splash_script = str(HERE / "uoink_splash.py")
                 _splash_pyw = str(_bundled_interpreter(gui=True) or sys.executable)
@@ -28858,7 +29021,7 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
         except Exception as exc:
             log.warning("menu bar could not start: %s", exc)
         try:
-            if not quiet and _splash_should_spawn(DATA_ROOT / ".first-run-done"):
+            if not quiet and _splash_should_spawn(DATA_ROOT / setup_status.COMPLETE):
                 mac_ui.spawn("uoink_splash")
                 splash_spawned = True
                 log.info("splash: spawned (version %s)", VERSION)
@@ -29390,7 +29553,7 @@ def _call_http_registry_tool(name: str, arguments: dict,
             return ResourceError("deadline_exceeded").envelope()
         return {
             "ok": False,
-            "error": f"could not reach the Uoink helper at {url}: {exc}",
+            "error": "Could not reach the Uoink helper. Open Uoink, wait for the dashboard, then try again.",
         }
 
     try:

@@ -11,8 +11,7 @@ it does not include Python, the app, or your library. The CLI requires the
 3.10.0 release of Uoink or later.
 
 On a Mac (Apple Silicon, macOS 15 or later; preview), follow [the Mac install guide](https://github.com/ryanbiddy/uoink/blob/main/docs/mac/INSTALL.md).
-The CLI is `<installed Uoink.app>/Contents/Helpers/uoink`. Use a PATH symlink
-to that shim, then run `uoink connect <client>` to print the actual app paths.
+The CLI is `<installed Uoink.app>/Contents/Helpers/uoink`. Choose **Install the uoink command** in the Uoink menu bar, then run `uoink connect <client>` to print the actual app paths.
 The command uses `Contents/Resources/Python/bin/python3 -B -s` and
 `Contents/Resources/uoink_mcp.py`, including when the app lives outside
 `/Applications`. Claude Desktop's file is
@@ -23,7 +22,7 @@ On Mac, use `uoink connect claude-code` with the standalone skill instead of
 the static Windows plugin MCP entry below. For example,
 `uoink skill install --to "$HOME/.claude/skills"`. For Codex, use
 `uoink skill install --to "$HOME/.agents/skills"` and the printed Codex MCP
-recipe. Claude Code passed Mac acceptance; other clients are untested there.
+recipe. Claude Code passed Mac acceptance. We haven’t checked these other Mac setups end to end.
 
 ## Claude Code
 
@@ -56,8 +55,9 @@ PyPI; see Zing's [CONNECT.md](https://github.com/ryanbiddy/zing/blob/main/docs/C
 and make sure `zing` is on PATH. Run `zing doctor` once. The plugin includes
 the `zing` skill and the `uoink-zing` suite skill, which teaches the flow from
 finding a reference in Uoink to rendering with Zing and saving the breakdown
-back to Uoink. Both skills are also in `skills/` for other agents. The Zing
-plugin is **not yet tested** in Claude Code beyond `claude plugin validate`.
+back to Uoink. Both skills are also in `skills/` for other agents. We checked
+the Zing plugin with `claude plugin validate`. We haven’t run its tools in
+Claude Code yet.
 
 ## Codex, pi, Hermes Agent, and OpenClaw
 
@@ -94,10 +94,12 @@ By default, `connect` prints the config and its destination. Run
 Cursor. Cursor's recipe uses the smaller `core` toolset. For Codex, merge
 the printed entry into your TOML file by hand.
 
-Official documentation was checked on 2026-10-21. The table separates verified
-formats and routes from remaining documentation gaps. All actual client
-connections are **not yet tested**. UI routes do not imply a JSON import or an
-undocumented file path. Platform-specific recipes refuse unsupported platforms.
+On Windows, we tested stdio with Claude Desktop and Cursor. Claude Code and Codex CLI
+each saved and listed a note over MCP on a clean Windows install.
+
+For other clients, the table records the documentation we checked on
+2026-10-21 and any gaps. We haven’t run those recipes end to end.
+When a row names a setup menu, use that menu. Platform-specific recipes refuse unsupported platforms.
 
 See the [complete connection guide](https://github.com/ryanbiddy/uoink/blob/main/docs/connect-your-agent.md)
 for merge instructions, the Windows Obsidian mirror and Mac read-only alternative,

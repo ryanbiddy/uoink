@@ -70,7 +70,7 @@ def launch(app: Path, scratch: Path, output: Path, report: dict, *, translocated
         port = sock.getsockname()[1]
     require(port != 5179, "Refusing the live helper port")
     env = bundle_smoke.environment(scratch, port)
-    (Path(env["UOINK_ISOLATED_PROFILE"]) / ".first-run-done").write_text(
+    (Path(env["UOINK_ISOLATED_PROFILE"]) / ".setup-complete").write_text(
         (app / "Contents/Resources/VERSION").read_text())
     # LaunchServices needs explicit overrides; its parent does not inherit our env.
     keys = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME",

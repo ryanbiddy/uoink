@@ -250,7 +250,9 @@ test.describe("empty library", { tag: "@empty" }, () => {
   test("empty library state", async ({ dash: { page } }, testInfo) => {
     await gotoDashboard(page);
     await waitForLibrary(page, { empty: true });
-    await expect(page.locator("#libraryEmpty h2")).toHaveText("No saved uoinks yet.");
+    await expect(page.locator("#libraryEmpty h2")).toHaveText("Save your first link");
+    await expect(page.locator("#libraryEmpty [data-focus-library-box]")).toHaveCount(1);
+    await expect(page.locator("#pageSummary")).toHaveText("");
     await expect(page.locator("#libraryGrid .uoink-card")).toHaveCount(0);
     // The count badge hides at zero, or says 0.
     const count = page.locator("#libraryCount");
@@ -265,9 +267,48 @@ test.describe("empty library", { tag: "@empty" }, () => {
       await shot(page, testInfo, flow);
     }
   });
+  test("empty library state preserves the sharing choice on a Settings deep link", async ({ dash: { page } }) => {
+    let prompts = 0;
+    await page.route("**/settings/usage-prompt", route => route.fulfill({ json: { show: ++prompts === 1 } }));
+    await gotoDashboard(page, "#connect-ai");
+    const card = page.locator("#settings-connect-ai");
+    await expect(card.locator("h2")).toBeFocused();
+    await expect(page.locator("#settingsAgentsTitle")).toBeInViewport({ ratio: 1 });
+    await expect(card).toHaveCSS("scroll-margin-top", "16px");
+    await expect(card.getByRole("group", { name: "Open setup in your editor" }).getByRole("button", { name: "Add to Cursor" })).toBeVisible();
+    expect(prompts).toBe(0);
+    const library = page.locator(".nav-button[data-tab-button=library]");
+    await library.click();
+    await expect(page.locator("#usageOptInCard")).toBeVisible();
+    await page.locator(".nav-button[data-tab-button=settings]").click();
+    await library.click();
+    await expect(page.locator("#usageOptInCard")).toBeVisible();
+    expect(prompts).toBe(1);
+  });
 });
 
 test.describe("1,000-item library", { tag: "@big" }, () => {
+  test("the search box stays in place when the last match disappears", async ({ dash: { page } }) => {
+    // A connected library has no onboarding card above search.
+    await page.route("**/setup/status", route => route.fulfill({ json: { ai: { seen: [{ name: "cursor" }] } } }));
+    await gotoDashboard(page);
+    await waitForLibrary(page);
+    const box = page.locator("#searchInput");
+    const matching = "pricing lessons";
+    await box.fill(matching);
+    await expect(page.locator("#libraryGrid .card-title").first()).toContainText(/pricing lessons/i);
+    const before = await box.boundingBox();
+    await box.fill("unmatchedtestphraseqx");
+    const empty = page.getByRole("heading", { name: "No Library matches." });
+    await expect(empty).toBeVisible();
+    await expect(box).toBeFocused();
+    expect(Math.abs((await box.boundingBox()).y - before.y)).toBeLessThanOrEqual(1);
+    expect((await empty.boundingBox()).y).toBeGreaterThan(before.y + before.height);
+    await box.fill(matching);
+    await expect(empty).toBeHidden();
+    await expect(page.locator("#libraryGrid .card-title").first()).toContainText(/pricing lessons/i);
+  });
+
   test("a 1,000-item library scrolls without layout breakage", async ({ dash: { page } }, testInfo) => {
     const info = expectInfo();
     await gotoDashboard(page);

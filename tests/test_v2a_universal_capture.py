@@ -208,7 +208,7 @@ def test_dashboard_has_universal_capture_box():
         'id="universalCaptureChip"',
         'id="universalCaptureButton"',
         'id="universalCaptureNote"',
-        'id="emptyPasteUrl"',
+        'data-focus-library-box>Paste a link</button>',
     ):
         _assert(marker in DASHBOARD, f"dashboard missing {marker}")
     print("ok  universal capture box + empty-state entry present")
@@ -240,7 +240,7 @@ def test_dashboard_x_video_only_copy_is_honest():
 
 def test_new_copy_has_no_em_dashes():
     # Voice DNA: no em dashes in user-facing copy. Check the strings we added.
-    for snippet in ("Uoink anything", "Paste a URL to uoink",
+    for snippet in ("Uoink anything", "Paste a link",
                     "Detection runs as you paste"):
         idx = DASHBOARD.find(snippet)
         _assert(idx != -1, f"expected copy present: {snippet}")

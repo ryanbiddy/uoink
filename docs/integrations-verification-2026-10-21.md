@@ -2,7 +2,7 @@
 
 Completed in `Yoink-integrations2` on `feat/integrations-verify`, still at
 `f45ee1e`. There are 48 entries: 10 added, 45 with verified official documentation,
-and 3 explicitly unverified. Actual client acceptance remains not yet tested.
+and 3 explicitly unverified. This review checked recipe formats and sources. For runs in real clients, see [Connect your agent](connect-your-agent.md#client-recipes-and-documentation-checks).
 All source links below were checked on 2026-10-21.
 
 Zed's gap is its conflicting Mac settings paths, not the MCP object shape.

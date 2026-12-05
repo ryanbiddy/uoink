@@ -250,7 +250,7 @@ def test_ui_routes_are_authenticated_before_state_or_actions(monkeypatch):
     handler.do_GET()
 
 
-def test_splash_once_per_version_and_cocoa_fallback(monkeypatch, tmp_path):
+def test_splash_reopens_until_complete_including_cocoa_fallback(monkeypatch, tmp_path):
     import uoink_splash as splash
     monkeypatch.setattr(splash.sys, "platform", "darwin")
     monkeypatch.setattr(ui, "watch_parent", Mock())
@@ -271,16 +271,17 @@ def test_splash_once_per_version_and_cocoa_fallback(monkeypatch, tmp_path):
                          ("webview.platforms.cocoa", ModuleType("webview.platforms.cocoa"))]:
         monkeypatch.setitem(sys.modules, name, module)
     splash.main()
-    assert sentinel.read_text().strip() == splash.VERSION
+    assert not sentinel.exists()
+    sentinel.write_text("finished-on-an-older-version")
     splash.main()
     webview.start.assert_called_once_with(gui="cocoa")
-    sentinel.write_text("previous-version")
+    sentinel.unlink()
     webview.start.side_effect = RuntimeError("WebKit missing")
     opened = Mock(return_value=True)
     monkeypatch.setattr(splash.webbrowser, "open", opened)
     splash.main()
     opened.assert_called_once_with(splash._splash_url())
-    assert sentinel.read_text().strip() == splash.VERSION
+    assert not sentinel.exists()
 
 
 def test_splash_chrome_discovery_uses_mac_app_and_existing_open_action(monkeypatch):
@@ -405,4 +406,4 @@ def test_mac_dashboard_and_splash_pass_the_pointer_screen(monkeypatch, tmp_path,
     assert webview.create_window.call_args.kwargs["screen"] is chosen
     webview.start.assert_called_once_with(gui="cocoa")
     opened.assert_not_called()
-    assert not (tmp_path / ".first-run-done").exists()  # Written only once WebKit loads.
+    assert not (tmp_path / ".first-run-done").exists()  # Opening a window is not completion.

@@ -18,16 +18,24 @@ Release maintainers: the `mac-sign` job builds the same DMG as the
 `uoink-macos-arm64-signed` artifact. Follow [ACCEPTANCE.md](ACCEPTANCE.md) on a
 real Mac before publishing it.
 
-The installed app starts a menu-bar process and shows the welcome window once
-per version. Open dashboard, Open folder, Settings, Recent items and Quit Uoink
+On a new install, Uoink shows the setup window at startup until you finish or
+hide it. Open dashboard, Open folder, Settings, Recent items and Quit Uoink
 are in its menu. The splash and dashboard use WKWebView, with a default-browser
 fallback if Cocoa cannot start. Follow [ACCEPTANCE.md](ACCEPTANCE.md) to check
 these paths on a real Mac.
 
 ## Put the CLI on your PATH
 
-The app does not change your shell or write to `/usr/local`. For a user-local
-command, run:
+Choose **Install the uoink command** in the Uoink menu bar. Uoink checks for
+an existing command before adding a link. It tries folders on the app’s PATH
+first, then `/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin` and `~/bin`.
+It uses the first existing folder it can safely write to.
+
+If the alert shows an `export PATH` line, add it to `~/.zshrc` and open a new
+Terminal window. Run `uoink status` to check the link. If Uoink couldn’t add
+the link, choose **Copy command** and paste it in Terminal to list AI clients.
+
+To set up a user-local command yourself, run:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
@@ -88,7 +96,9 @@ unrelated entries. Back up the file first. Restart the client after editing.
 
 The dashboard's MCP config and Add to Cursor / VS Code links use the same
 resolver. Its Claude Desktop connect action preserves other entries and writes
-a backup. Client acceptance remains untested until someone tries these on a Mac.
+a backup when updating an existing file. Claude Code passed Mac acceptance.
+We haven’t checked Claude Desktop, Cursor, Codex CLI and VS Code end to end on
+a Mac. The Cursor and VS Code editor install prompts also await a Mac check.
 
 For Claude Desktop's extension flow, open `uoink-<VERSION>-macos.mcpb` from the
 same release. Select the installed **Uoink.app** in its Uoink app setting. The

@@ -82,7 +82,7 @@ def test_one_primary_per_view():
         tag = DASHBOARD[DASHBOARD.rindex("<button", 0, DASHBOARD.index(marker)):DASHBOARD.index(marker) + len(marker)]
         assert 'class="button link"' in tag, marker
     assert "lead: i === 0" in DASHBOARD
-    assert '`<button class="button${index === 0 ? " primary" : ""}" type="button" data-connect-agent=' in DASHBOARD
+    assert '`<button class="button${agent === automatic[0] ? " primary" : ""}" type="button" data-connect-agent=' in DASHBOARD
 
 
 def test_setup_primary_follows_the_current_step():

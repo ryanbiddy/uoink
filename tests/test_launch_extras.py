@@ -303,12 +303,15 @@ def test_library_no_matches_remains_visible_beside_capture_rows(run_state):
       state.libraryState = "no_matches"; state.library = [];
       state.libraryRuns = [{id: "one", state: %s, url: "https://show.example/one", label: "Podcast"}];
       renderLibrary();
-      const rendered = els.libraryEmpty.classList.contains("hidden");
+      const rendered = els.libraryNoMatches.classList.contains("hidden");
       renderLibraryCaptures();
-      return {rendered, refreshed: els.libraryEmpty.classList.contains("hidden"), copy: els.libraryEmpty.innerHTML};
+      return {rendered, refreshed: els.libraryNoMatches.classList.contains("hidden"),
+              firstSaveHidden: els.libraryEmpty.classList.contains("hidden")};
     })()''' % json.dumps(run_state))
     assert result["rendered"] is False and result["refreshed"] is False
-    assert "No Library matches" in result["copy"]
+    assert result["firstSaveHidden"]
+    html = (ROOT / "assets/dashboard/index.html").read_text(encoding="utf-8")
+    assert html.index('id="searchInput"') < html.index('id="libraryNoMatches"') < html.index("No Library matches.")
 
 
 def test_library_capture_dismissal_uses_empty_fallback_when_state_is_unset():
@@ -317,9 +320,11 @@ def test_library_capture_dismissal_uses_empty_fallback_when_state_is_unset():
       state.libraryRuns = [{id: "one", state: "failed", url: "https://show.example/one"}];
       renderLibrary();
       state.libraryRuns = []; renderLibraryCaptures();
-      return {hidden: els.libraryEmpty.classList.contains("hidden"), copy: els.libraryEmpty.innerHTML};
+      return {hidden: els.libraryEmpty.classList.contains("hidden"), noMatchesHidden: els.libraryNoMatches.classList.contains("hidden")};
     })()''')
-    assert result["hidden"] is False and "No saved uoinks yet" in result["copy"]
+    assert result == {"hidden": False, "noMatchesHidden": True}
+    html = (ROOT / "assets/dashboard/index.html").read_text(encoding="utf-8")
+    assert html.index('id="libraryEmpty"') < html.index("Save your first link") < html.index('id="searchInput"')
 
 
 @pytest.mark.parametrize("artwork", ["https://cdn.example/show.jpg", "http://cdn.example/show.jpg", ""])

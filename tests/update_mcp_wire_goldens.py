@@ -25,7 +25,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from uoink_mcp_tools import without_descriptions
+from uoink_mcp_tools import CORE_STDIO_TOOLS, without_descriptions
 
 from tests.mcp_wire import ROOT, HttpClient, StdioClient, initialize_request, registry_golden, rpc
 from tests.mcp_wire_fixtures import seed_library
@@ -95,9 +95,10 @@ def update_metadata_only():
     updated = refresh_metadata(golden, tools)
     manifest_path = ROOT / ".mcpb/manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert [t["name"] for t in manifest["tools"]] == [t["name"] for t in tools]
-    for bundled, live in zip(manifest["tools"], tools):
-        bundled["description"] = live["description"]
+    assert [t["name"] for t in manifest["tools"]] == list(CORE_STDIO_TOOLS)
+    descriptions = {tool["name"]: tool["description"] for tool in tools}
+    for bundled in manifest["tools"]:
+        bundled["description"] = descriptions[bundled["name"]]
     target.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Metadata-only refresh: {len(tools)} tools; input contracts and other wire fixtures unchanged")

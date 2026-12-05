@@ -59,29 +59,17 @@ Runtime order:
 
 1. `server.py` starts the loopback helper.
 2. The tray starts if pystray is available.
-3. If `.first-run-done` does not match the current version, the splash subprocess starts.
+3. On a normal launch, the helper opens setup if the profile has no `.setup-complete` marker.
 4. While that splash is visible, the regular ready toast is skipped.
-5. The splash owns browser-button setup. The dashboard opens later by user action or first capture.
+5. The window checks the browser button, the first library save and the AI connection. Open dashboard takes the user to the library.
 
 This keeps first run to one primary window after the wizard closes.
 
 ## Splash Wrapper
 
-`uoink_splash.py` is launched as a subprocess by `server.py` when the once-per-version sentinel is missing or stale. It opens `http://127.0.0.1:5179/splash` in a frameless pywebview window.
+`uoink_splash.py` hosts the local `/splash` page in a separate process. The window stays available while the user works in the browser or AI client. When the button first reaches the helper while setup is waiting, the native host restores and shows the window once.
 
-Native API:
-
-- `extension_status()` returns the installed extension folder, manifest state, extension-loaded sentinel state, preferred browser, and detected browser list.
-- `open_extensions_page(browser_id)` opens the matching browser extension settings page.
-- `copy_extension_path()` copies the installed extension folder.
-- `mark_extension_loaded()` writes the extension sentinel and dismisses the splash.
-- `open_dashboard()` and `open_settings()` open dashboard windows and dismiss the splash.
-- `close()` and `minimize()` are explicit dismiss actions and write the once-per-version splash sentinel.
-
-Auto-close:
-
-- The 8-second linger closes the splash window without writing `.first-run-done`.
-- The sentinel is written only by explicit user actions that call `_dismiss()`, including close, minimize, opening dashboard/settings, or marking extension setup complete.
+Closing the window or choosing **Skip for now** leaves unfinished setup available on the next normal launch. The helper writes `.setup-complete` after all three checks pass or the user chooses **Don't show setup again**. This marker survives version upgrades.
 
 ## Browser Guidance
 
@@ -102,30 +90,15 @@ The native wrapper detects the default HTTPS browser on Windows through the `Url
 - Opera GX, `opera://extensions/`
 - Arc, `arc://extensions/`
 
-These mappings identify the detected browser; they do not indicate which browsers Uoink has been tested in. If no listed browser is detected, the splash falls back to `your Chromium browser` with `chrome://extensions/` and keeps the Copy path button visible.
+On macOS, setup asks NSWorkspace for the default HTTPS handler. If the default browser is unsupported, setup offers an installed Chromium browser. If none is detected, the user can copy the store link or extensions address.
 
 ## Splash HTML
 
-`assets/splash/index.html` asks the native API for extension status before it checks key status.
+The page gets a local token and polls `GET /setup/status` every two seconds. Its own same-origin token request leaves the extension check pending. Only a successful request from an allowed extension origin counts. Once verified, setup writes `.extension-loaded` and advances.
 
-Brand and offline safety (IN-14):
+The save check reads the library index. Existing saves count. The AI step offers the installed clients, their setup actions and a question that names the latest save. Writing a configuration shows restart instructions. A successful client handshake over HTTP or stdio earns the connection check.
 
-- The splash fetches no web fonts. It carries no `fonts.googleapis.com` link, so a first boot on an offline or locked-down machine renders with the system UI face (Segoe UI on Windows) and Consolas for mono. No external font request at runtime.
-- The header wordmark is plain `UOINK` text, not the magnet-U glyph plus `OINK`. The magnet identity stays on the window and taskbar icon; the header spells the name so it cannot read as `OINK`.
-- The dismiss control is a bordered icon button with an inline SVG X, not a lowercase text `x`.
-
-Extension mode:
-
-- The headline names the detected browser.
-- The primary button opens that browser's extension settings page.
-- Steps show the matching extension URL, Developer mode, Load unpacked, and the installed extension folder.
-- Copy path remains the universal fallback.
-
-Other modes:
-
-- Missing-key and bad-key modes send users to Settings.
-- Happy mode offers YouTube and Dashboard.
-- Failure mode points at diagnostics.
+Local connection receipts live in `setup-status.json` alongside settings. The extension receipt contains its last-seen time and browser family. AI receipts contain the client name and last-seen time. Setup leaves optional Anthropic features in Settings.
 
 ## Tray Menu
 
@@ -161,7 +134,7 @@ The dark set gives the ink plate a thin rim so it doesn't vanish on the ink canv
 
 - browser detection data includes per-browser extension URLs
 - extension status returns browser metadata
-- auto-close does not write the splash sentinel
-- explicit close still writes the splash sentinel
+- the window restores and receives focus once when the button connects
+- closing unfinished setup leaves it available on the next launch
 - splash HTML has no Chrome-only setup copy
 - the tray menu has one quit action and no duplicate stop row

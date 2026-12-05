@@ -100,7 +100,10 @@ def test_tray_asks_the_local_helper_only(monkeypatch, tmp_path):
         return {"update_available": True, "latest": "3.16.0"}, 200
     monkeypatch.setattr(tray, "_get", fake_get)
     tray._refresh_update()
-    assert asked == ["/update/check?cached_only=1"]
+    # The update item reads only the helper's cached answer. 3.19.0 also asks the
+    # same local helper which AI apps need to reopen; nothing else is requested.
+    assert asked[0] == "/update/check?cached_only=1"
+    assert set(asked) <= {"/update/check?cached_only=1", "/agents/reconnect"}
     assert tray.update_title() == "Update available: 3.16.0"
     # The helper going away (or a cleared cache) removes the item.
     monkeypatch.setattr(tray, "_get", lambda *a, **k: (None, None))

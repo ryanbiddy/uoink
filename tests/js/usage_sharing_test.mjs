@@ -34,8 +34,15 @@ assert.deepEqual(p.writes.at(-1).body, { usage_sharing: false });
 assert.equal(p.status('usageSharing'), 'Saved');
 
 p.setHandler(async () => ({ ok: true, show: false }));
+p.state.activeTab = 'settings';
+const beforePrompt = p.writes.length;
+await p.c.showUsagePrompt();
+assert.equal(p.writes.length, beforePrompt);
+p.state.activeTab = 'library';
 await p.c.showUsagePrompt();
 assert.equal(p.writes.at(-1).path, '/settings/usage-prompt');
+await p.c.showUsagePrompt();
+assert.equal(p.writes.length, beforePrompt + 1);
 assert.equal(p.nodes.get('usageOptInCard').classList.contains('hidden'), true);
 p.setHandler(async () => { throw new Error('offline'); });
 await p.c.refreshUsageDisclosure();

@@ -37,9 +37,10 @@ function splashContext(host) {
     style: {},
     classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)},
   };
-  const context = vm.createContext({window, document: target(), splash, Promise});
+  const context = vm.createContext({window, document: target(), splash, Promise, stopPolling() {}});
   vm.runInContext(bridge + dismiss, context);
-  const api = {close: () => calls.push('close'), minimize: () => calls.push('minimize')};
+  const api = {close: () => calls.push('close'), minimize: () => calls.push('minimize'),
+    focus_after_extension: () => calls.push('focus')};
   // pywebview adds its API, then fires the event on window (never document).
   const bridgeArrives = () => {
     window.pywebview = {api};
@@ -120,3 +121,13 @@ console.log('PASS: a bridge later than the wait still closes the window');
   assert.equal(s.timers.length, 0, 'nothing to wait for in a browser');
 }
 console.log('PASS: in a plain browser the page hides and nothing throws');
+
+for (const host of ['webview2', 'webkit']) {
+  const s = splashContext(host);
+  vm.runInContext('focusAfterExtension()', s.context);
+  assert.deepEqual(s.calls, []);
+  s.bridgeArrives();
+  s.bridgeArrives();
+  assert.deepEqual(s.calls, ['focus'], host + ' restores setup once when the bridge is ready');
+}
+console.log('PASS: a late native bridge delivers the pending focus request once');
