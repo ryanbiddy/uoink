@@ -161,7 +161,11 @@ def test_file_writers_preserve_unrelated_config(tmp_path, monkeypatch, platform,
         before = cfg.read_bytes()
         result = server._connect_ai_client(client)
         assert result["action"] == action
-        assert Path(result["backup_path"]).read_bytes() == before
+        # A second connect changes nothing, so the backup keeps the settings
+        # from before Uoink was added.
+        assert Path(result["backup_path"]).read_bytes() == original
+        if action == "updated":
+            assert cfg.read_bytes() == before
         data = json.loads(cfg.read_text(encoding="utf-8"))
         assert data["theme"] == "雪 dark"
         assert data["mcpServers"]["other"] == json.loads(original)["mcpServers"]["other"]
