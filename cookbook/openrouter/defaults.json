@@ -1,0 +1,41 @@
+{
+  "stt_model": "openai/whisper-large-v3-turbo",
+  "tts_model": "hexgrad/kokoro-82m",
+  "tts_voice": "af_alloy",
+  "chat_model": "google/gemini-4-hydrogen",
+  "image_model": "google/gemini-3.1-flash-image",
+  "video_model": "google/veo-3.1-lite",
+  "bench_image_models": [
+    "google/gemini-3.1-flash-image",
+    "openai/gpt-image-2.6-flare",
+    "black-forest-labs/flux-3-image-klein"
+  ],
+  "bench_tts": [
+    {
+      "model": "hexgrad/kokoro-82m",
+      "voice": "af_alloy"
+    },
+    {
+      "model": "elevenlabs/eleven-flash-v2.5",
+      "voice": "george"
+    },
+    {
+      "model": "google/gemini-3.8-flash-tts",
+      "voice": "Kore",
+      "format": "wav"
+    }
+  ],
+  "edit_models": [
+    "microsoft/mai-image-2.7",
+    "microsoft/mai-image-2.7-flash",
+    "black-forest-labs/flux-3-image",
+    "openai/gpt-image-2.6-flare",
+    "google/gemini-3.1-flash-image"
+  ],
+  "launch_prompts": {
+    "image": "Draw a lunar rover beside a small crater in low sunlight. Leave out lettering.",
+    "reference": "Turn the reference frame into a pencil drawing. Keep the framing and shadows.",
+    "speech": "Low sunlight brings out the ridges along the rim of the crater.",
+    "video": "Move slowly toward the lunar surface. Keep the camera steady."
+  }
+}

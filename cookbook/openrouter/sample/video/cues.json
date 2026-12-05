@@ -1,0 +1,430 @@
+{
+ "ok": true,
+ "contract": "uoink.cues.read",
+ "version": 1,
+ "operation": "get",
+ "data": {
+  "item": {
+   "id": "nr5Pj6GQL2o",
+   "title": "Tour of the Moon in 4K",
+   "channel": "NASA Goddard",
+   "platform": "youtube",
+   "source_type": "video",
+   "source_url": "https://www.youtube.com/watch?v=nr5Pj6GQL2o",
+   "published_at": "2018-04-09T14:05:53Z",
+   "duration_seconds": 297.0,
+   "captured_at": "2026-12-02T03:46:54Z",
+   "description": "Take a virtual tour of the Moon in all-new 4K resolution, thanks to data provided by NASA's Lunar Reconnaissance Orbiter spacecraft. This video is public domain and along with other supporting visualizations can be downloaded from the Scientific Visualization Studio at: http://svs.gsfc.nasa.gov/4619\n\nCredit: NASA's Goddard Space Flight Center/David Ladd & Ernie Wright"
+  },
+  "held_count": 1,
+  "review_note": "Uoink held back 1 non-speech label.",
+  "timing": {
+   "source": "captions",
+   "caption_kind_known": true,
+   "word_timings": false
+  },
+  "range": {
+   "start": null,
+   "end": null
+  },
+  "cue_count": 65,
+  "page": {
+   "limit": 5000,
+   "offset": 0,
+   "total": 65,
+   "next_offset": null
+  },
+  "cues": [
+   {
+    "start": 11.011,
+    "end": 15.048,
+    "text": "The Moon. It’s our nearest\nneighbor in space, and data we",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=9s"
+   },
+   {
+    "start": 15.048,
+    "end": 18.785,
+    "text": "gather from its features can\ntell us a lot about the rest of",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=13s"
+   },
+   {
+    "start": 18.785,
+    "end": 22.289,
+    "text": "our solar system. And through\nthe eyes of the LRO spacecraft,",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=16s"
+   },
+   {
+    "start": 22.289,
+    "end": 26.827,
+    "text": "we can explore the lunar surface\nin all new ways in fascinating",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=20s"
+   },
+   {
+    "start": 26.827,
+    "end": 30.998,
+    "text": "detail. Our tour begins on the\nwestern border, where the near",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=24s"
+   },
+   {
+    "start": 30.998,
+    "end": 35.168,
+    "text": "side of the Moon meets the far\nside. The enormous feature is a",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=28s"
+   },
+   {
+    "start": 35.168,
+    "end": 41.208,
+    "text": "lunar crater and it’s known as\nthe Orientale basin. Here, LRO’s",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=33s"
+   },
+   {
+    "start": 41.208,
+    "end": 43.477,
+    "text": "terrain map combines with\nsurface gravity measurements",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=39s"
+   },
+   {
+    "start": 43.477,
+    "end": 46.947,
+    "text": "from the GRAIL mission. This\ndata reveals structure in the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=41s"
+   },
+   {
+    "start": 46.947,
+    "end": 50.417,
+    "text": "lunar crust, beneath the\nsurface, giving us a window into",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=44s"
+   },
+   {
+    "start": 50.417,
+    "end": 56.089,
+    "text": "the geologic features of the\nMoon’s interior. Our next",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=48s"
+   },
+   {
+    "start": 56.089,
+    "end": 59.259,
+    "text": "location receives little direct\nsunlight and has some of the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=54s"
+   },
+   {
+    "start": 59.259,
+    "end": 62.729,
+    "text": "coldest recorded temperatures in\nthe solar system – the South",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=57s"
+   },
+   {
+    "start": 62.729,
+    "end": 66.466,
+    "text": "Pole. The highlighted spots\nsignify potential water ice,",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=60s"
+   },
+   {
+    "start": 66.466,
+    "end": 70.17,
+    "text": "based on temperature readings\nfrom LRO’s Diviner instrument",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=64s"
+   },
+   {
+    "start": 70.17,
+    "end": 75.876,
+    "text": "and reflectance from its laser\naltimeter LOLA. LOLA also allows",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=68s"
+   },
+   {
+    "start": 75.876,
+    "end": 79.379,
+    "text": "us to peer into the darkness of\nShackleton crater by bringing us",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=73s"
+   },
+   {
+    "start": 79.379,
+    "end": 87.754,
+    "text": "this digital elevation model.\nIt’s 21 kilometers wide, and 4",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=77s"
+   },
+   {
+    "start": 87.754,
+    "end": 91.425,
+    "text": "kilometers deep, but it pales in\ncomparison to the largest known",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=85s"
+   },
+   {
+    "start": 91.425,
+    "end": 95.295,
+    "text": "impact crater in the Earth-Moon\nsystem – the South Pole-Aitken",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=89s"
+   },
+   {
+    "start": 95.295,
+    "end": 103.937,
+    "text": "Basin. Sitting on the far side,\nit’s 2500 kilometers across and",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=93s"
+   },
+   {
+    "start": 103.937,
+    "end": 108.375,
+    "text": "13 kilometers deep. We don’t yet\nknow exactly how old the basin",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=101s"
+   },
+   {
+    "start": 108.375,
+    "end": 112.512,
+    "text": "is, but it was first seen in the\n1960s by spacecraft flying",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=106s"
+   },
+   {
+    "start": 112.512,
+    "end": 119.152,
+    "text": "around the far side. As much as\nwe use LRO data to investigate",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=110s"
+   },
+   {
+    "start": 119.152,
+    "end": 123.123,
+    "text": "areas we can’t see from Earth,\nwe also probe familiar territory",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=117s"
+   },
+   {
+    "start": 123.123,
+    "end": 126.36,
+    "text": "on the lunar near side, to bring\nback images with an all-new",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=121s"
+   },
+   {
+    "start": 126.36,
+    "end": 132.199,
+    "text": "level of detail. This is Tycho\ncrater; it’s around 100 million",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=124s"
+   },
+   {
+    "start": 132.199,
+    "end": 141.174,
+    "text": "years old. Here, the Lunar\nReconnaissance Orbiter Camera",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=130s"
+   },
+   {
+    "start": 141.174,
+    "end": 144.745,
+    "text": "captures the central peak with a\n100 meter-wide bolder at the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=139s"
+   },
+   {
+    "start": 144.745,
+    "end": 150.083,
+    "text": "summit – the origins of which\nare still a mystery. Continuing",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=142s"
+   },
+   {
+    "start": 150.083,
+    "end": 153.987,
+    "text": "across Moon’s nearside, we will\narrive in an area ripe for",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=148s"
+   },
+   {
+    "start": 153.987,
+    "end": 157.858,
+    "text": "future exploration, due to the\ndiversity of impact and volcanic",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=151s"
+   },
+   {
+    "start": 157.858,
+    "end": 162.195,
+    "text": "materials. It features a\nprominent crater so bright it’s",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=155s"
+   },
+   {
+    "start": 162.195,
+    "end": 165.065,
+    "text": "not only visible through\ntelescopes, but also to the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=160s"
+   },
+   {
+    "start": 165.065,
+    "end": 169.569,
+    "text": "naked eye. Welcome to the\nAristarchus plateau. Here,",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=163s"
+   },
+   {
+    "start": 169.569,
+    "end": 173.273,
+    "text": "infrared shows the mineral\npyroxene in orange, and a splash",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=167s"
+   },
+   {
+    "start": 173.273,
+    "end": 176.61,
+    "text": "of plagioclase in blue from\nAristarchus crater. This region",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=171s"
+   },
+   {
+    "start": 176.61,
+    "end": 183.617,
+    "text": "can tell us a lot about the rich\nvolcanic history of the Moon.",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=174s"
+   },
+   {
+    "start": 183.617,
+    "end": 186.219,
+    "text": "As much as we study the Moon\nlooking for sites to visit, we",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=181s"
+   },
+   {
+    "start": 186.219,
+    "end": 190.29,
+    "text": "also look back at places we’ve\nalready been. This is because",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=184s"
+   },
+   {
+    "start": 190.29,
+    "end": 193.994,
+    "text": "the new data that LRO is\ngathering helps us reinterpret",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=188s"
+   },
+   {
+    "start": 193.994,
+    "end": 197.33,
+    "text": "the geology of familiar places,\ngiving scientists a better",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=191s"
+   },
+   {
+    "start": 197.33,
+    "end": 201.034,
+    "text": "understanding of the sequence of\nevents in early lunar history.",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=195s"
+   },
+   {
+    "start": 201.034,
+    "end": 205.105,
+    "text": "Here, we descend to the Apollo\n17 landing site in the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=199s"
+   },
+   {
+    "start": 205.105,
+    "end": 208.408,
+    "text": "Taurus-Littrow valley, which is\ndeeper than the Grand Canyon.",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=203s"
+   },
+   {
+    "start": 208.408,
+    "end": 216.216,
+    "text": "The path the astronauts took\nover the course of three days is\nshown.",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=206s"
+   },
+   {
+    "start": 216.216,
+    "end": 218.919,
+    "text": "The Lunar Reconnaissance\nOrbiter Camera is even able to",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=214s"
+   },
+   {
+    "start": 218.919,
+    "end": 222.055,
+    "text": "capture a view of the bottom\nhalf of the Apollo 17 Lunar",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=216s"
+   },
+   {
+    "start": 222.055,
+    "end": 225.859,
+    "text": "Lander, which still sits on the\nsurface, as well as the rover",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=220s"
+   },
+   {
+    "start": 225.859,
+    "end": 231.631,
+    "text": "vehicle. These images help\npreserve our accomplishment of",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=223s"
+   },
+   {
+    "start": 231.631,
+    "end": 237.971,
+    "text": "human exploration on the Moon’s\nsurface. Moving onward, we make",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=229s"
+   },
+   {
+    "start": 237.971,
+    "end": 241.074,
+    "text": "our way to our final\ndestination. This location",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=235s"
+   },
+   {
+    "start": 241.074,
+    "end": 244.811,
+    "text": "contains regions that exist in\npermanent shadow, as well as",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=239s"
+   },
+   {
+    "start": 244.811,
+    "end": 247.881,
+    "text": "ones that bask in nearly\nperpetual light. It’s the",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=242s"
+   },
+   {
+    "start": 247.881,
+    "end": 252.119,
+    "text": "North Pole. Detailed terrain\nmeasurements by LOLA allow",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=245s"
+   },
+   {
+    "start": 252.119,
+    "end": 255.288,
+    "text": "scientists to model sunlight and\nshadow at the poles over decades",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=250s"
+   },
+   {
+    "start": 255.288,
+    "end": 259.526,
+    "text": "and centuries. Sunlit peaks and\ncrater rims here may be ideal",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=253s"
+   },
+   {
+    "start": 259.526,
+    "end": 263.263,
+    "text": "locations for generating solar\npower for future expeditions to",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=257s"
+   },
+   {
+    "start": 263.263,
+    "end": 266.933,
+    "text": "the Moon. This updated\nvisualization of the lunar",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=261s"
+   },
+   {
+    "start": 266.933,
+    "end": 270.036,
+    "text": "landscape stands as a testament\nto the functionality and",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=264s"
+   },
+   {
+    "start": 270.036,
+    "end": 272.205,
+    "text": "abilities of the Lunar\nReconnaissance Orbiter",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=268s"
+   },
+   {
+    "start": 272.205,
+    "end": 276.877,
+    "text": "spacecraft. And as the mission\ncontinues to gather data, it",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=270s"
+   },
+   {
+    "start": 276.877,
+    "end": 279.513,
+    "text": "will provide us with many more\nopportunities to take",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=274s"
+   },
+   {
+    "start": 279.513,
+    "end": 283.683,
+    "text": "a tour of our Moon.",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=277s"
+   },
+   {
+    "start": 290.69,
+    "end": 295.862,
+    "text": "[beeping]",
+    "deep_link": "https://youtube.com/watch?v=nr5Pj6GQL2o&t=288s"
+   }
+  ]
+ }
+}

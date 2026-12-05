@@ -1,0 +1,42 @@
+{
+  "tasks": [
+    {
+      "id": "rovers",
+      "image": "rovers.jpg",
+      "instruction": "Repaint the white body panels of the large rover on the right in bright red. Keep the two smaller rovers, the ground and the lighting the same."
+    },
+    {
+      "id": "wheel",
+      "image": "wheel.jpg",
+      "instruction": "Change the wire mesh wheel into a black rubber off-road tire. Keep the fender, the vehicle and the ground the same."
+    },
+    {
+      "id": "crater",
+      "image": "crater.jpg",
+      "instruction": "Add the caption TYCHO CRATER in small white capital letters in the bottom left corner."
+    },
+    {
+      "id": "labels",
+      "image": "rovers.jpg",
+      "instruction": "Turn this photo into a labeled diagram. Add four white callout labels with thin leader lines: MAST CAMERA pointing to the camera head on top of the large rover's mast, ROBOTIC ARM pointing to the large rover's arm, SOJOURNER 1997 pointing to the smallest rover, and SPIRIT AND OPPORTUNITY 2004 pointing to the mid-size rover. Change nothing else."
+    },
+    {
+      "id": "remove",
+      "image": "rovers.jpg",
+      "instruction": "Remove the two smaller rovers on the left and fill in the ground where they stood. Keep the large rover and everything else exactly the same."
+    },
+    {
+      "id": "poster",
+      "image": "crater.jpg",
+      "instruction": "Turn this into a travel poster. Add exactly this text and no other text: at the top in large capitals VISIT TYCHO CRATER, and at the bottom in smaller capitals 85 KILOMETERS WIDE. 108 MILLION YEARS OLD. NO ATMOSPHERE, NO CROWDS. Keep the crater photo recognizable."
+    },
+    {
+      "id": "composite",
+      "image": [
+        "crater.jpg",
+        "rovers.jpg"
+      ],
+      "instruction": "Place the large rover from the second image on the near rim of the crater in the first image. Match the harsh lunar light and shadows of the first image. Do not include the two smaller rovers."
+    }
+  ]
+}

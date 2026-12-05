@@ -1,0 +1,10 @@
+{
+  "ok": true, "contract": "uoink.cues.read", "version": 1, "operation": "get",
+  "data": {
+    "item": {"id": "sample", "title": "Light", "channel": "Fixture", "platform": "podcast", "source_type": "episode", "source_url": "https://example.test/episode", "published_at": null, "captured_at": null, "description": null, "duration_seconds": 15},
+    "timing": {"source": "local_asr", "caption_kind_known": true, "word_timings": false},
+    "range": {"start": null, "end": null}, "cue_count": 2,
+    "page": {"limit": 5000, "offset": 0, "total": 2, "next_offset": null},
+    "cues": [{"start": 0, "end": 4, "text": "The light turns green."}, {"start": 11.5, "end": 15, "text": "The gate opens."}]
+  }
+}
