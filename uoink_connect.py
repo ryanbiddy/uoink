@@ -274,6 +274,9 @@ def python_command(app_dir: Path) -> Path:
     return (bundled if bundled.is_file() else Path(sys.executable)).resolve()
 
 
+_TOOLSETS = ("full", "core", "search", "research")
+
+
 def default_toolset(client: str) -> str:
     """Keep chat clients and Cursor within their default tool budgets."""
     return "core" if client in ("claude-desktop", "codex", "cursor") else "full"
@@ -288,7 +291,7 @@ def server_entry(client: str, app_dir: Path, python: Path, isolation_args=(), to
         args = ["-B", "-s", str(resources / "uoink_mcp.py"), *isolation_args]
     env = {"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     toolset = toolset or default_toolset(client)
-    if toolset not in ("full", "core", "search", "research"):
+    if toolset not in _TOOLSETS:
         raise ValueError("toolset must be full, core, search or research")
     if toolset != "full":
         env["UOINK_MCP_TOOLSET"] = toolset
@@ -393,11 +396,10 @@ def _claude_user_entry() -> dict | None:
 
 def connect_claude_code(entry: dict, app_dir: Path, isolation_args, yes: bool, *, background=False,
                         toolset_chosen=False) -> int:
-    """Add or repair the user-scope entry. A working entry keeps its toolset unless one was chosen."""
+    """Add or repair the user-scope entry, preserving the user's env and toolset."""
     previous = _claude_user_entry()
-    add = claude_add_argv(entry)
     if previous is None:
-        return _run_add(add, "Claude Code", yes=yes, background=background)
+        return _run_add(claude_add_argv(entry), "Claude Code", yes=yes, background=background)
 
     def runs_uoink_mcp(command, args):
         return entry_runs_uoink_mcp(command, args, app_dir, isolation_args)
@@ -410,6 +412,17 @@ def connect_claude_code(entry: dict, app_dir: Path, isolation_args, yes: bool, *
         if not background:
             print("Claude Code is already connected to Uoink.")
         return 0
+    extra_env = {}
+    if isinstance(previous_env, dict):
+        extra_env = {key: value for key, value in previous_env.items()
+                     if key not in entry["env"] and not key.startswith("UOINK_")}
+        env = {**extra_env, **entry["env"]}
+        prior_toolset = previous_env.get("UOINK_MCP_TOOLSET")
+        if not toolset_chosen and prior_toolset in _TOOLSETS:
+            env["UOINK_MCP_TOOLSET"] = prior_toolset
+        entry = {**entry, "env": env}
+    add = (["claude", "mcp", "add-json", "--scope", "user", "uoink", json.dumps(entry)]
+           if extra_env else claude_add_argv(entry))
     if not background:
         print("Replace the uoink server in your Claude Code user settings.", file=sys.stderr)
     return _run_add(add, "Claude Code", yes=yes, background=background, previous=previous)
@@ -520,7 +533,7 @@ def command_folders(search_path: str | None = None, *, for_link_install: bool = 
             usual = (*SYSTEM_COMMAND_FOLDERS, *user_bins) if for_link_install else (*user_bins, *SYSTEM_COMMAND_FOLDERS)
             entries.extend(map(str, usual))
     folders = []
-    seen = {_resolved_cwd()}
+    seen = set() if for_link_install else {_resolved_cwd()}
     for index, entry in enumerate(entries):
         if os.name == "nt" and entry.startswith('"') and entry.endswith('"'):
             entry = entry[1:-1]
@@ -618,7 +631,10 @@ class _BatchArgumentError(ValueError):
 def _client_command(command: list[str], background: bool):
     options = ({"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if background else {})
-    if sys.platform == "win32" and Path(command[0]).suffix.lower() in {".bat", ".cmd"}:
+    if sys.platform in ("darwin", "linux"):
+        # /usr/bin/env in an npm shebang needs the same search path we used to find the CLI.
+        options["env"] = {**os.environ, "PATH": os.pathsep.join(map(str, command_folders()))}
+    elif sys.platform == "win32" and Path(command[0]).suffix.lower() in {".bat", ".cmd"}:
         if any(c in arg for arg in command for c in ",;&|<>^%\"'!()\r\n"):
             raise _BatchArgumentError("Run the printed command in PowerShell to use this batch launcher with these paths.")
         # /s removes the outer quote pair, leaving the shim and argument quotes intact.
@@ -656,7 +672,8 @@ def _run_add(argv: list[str], label: str, yes: bool, *, background: bool = False
         return 1
     try:
         launcher = _client_launcher(argv[0])
-        add = _client_command([*launcher, *argv[1:]], background)
+        # Claude may echo user-supplied env values when adding a JSON entry.
+        add = _client_command([*launcher, *argv[1:]], background or argv[1:3] == ["mcp", "add-json"])
         if previous is not None:
             scope = ["--scope", "user", "uoink"]
             remove = _client_command([*launcher, "mcp", "remove", *scope], background)
@@ -674,12 +691,14 @@ def _run_add(argv: list[str], label: str, yes: bool, *, background: bool = False
     if not _confirmed(yes):
         print("Cancelled.", file=sys.stderr)
         return 1
+    remove_failed = False
     if previous is not None:
         if _claude_user_entry() != previous:
             raise ConfigError("The uoink entry in Claude Code changed. Try connecting again.", 409)
-        if _run_client_command(remove, label, background):
+        remove_failed = _run_client_command(remove, label, background) != 0
+        if remove_failed and _claude_user_entry() is not None:
             return 1
-    if _run_client_command(add, label, background):
+    if remove_failed or _run_client_command(add, label, background):
         if previous is not None:
             if _run_client_command(restore, label, background):
                 raise ConfigError("Claude Code could not add Uoink or restore its previous entry. Check its server list.", 409)

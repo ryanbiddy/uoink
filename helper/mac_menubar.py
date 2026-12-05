@@ -50,8 +50,9 @@ def install_cli_link(launcher: Path, search_path: str) -> tuple[str, str]:
         export = f'export PATH={shlex.quote(str(directory))}:"$PATH"'
         return f"{message} (add its folder to Terminal's PATH in ~/.zshrc).\n{export}", ""
 
-    # Check every folder before adding anything. Never shadow another install.
-    for directory in directories:
+    # Discovery checks user bins before fallback system bins. New links prefer system bins.
+    discovery = uoink_connect.command_folders(search_path)
+    for directory in dict.fromkeys([*discovery, *directories]):
         link = directory / "uoink"
         if os.path.lexists(link):
             try:

@@ -82,6 +82,33 @@ def test_codex_changes_only_value_bytes_and_keeps_multiline_comments(home):
     assert writer.plan_codex_edit(cfg, entry).replacement == after
 
 
+def test_codex_repairs_remote_and_disabled_settings(home):
+    cfg = writer.codex_config()
+    cfg.parent.mkdir()
+    before = (b'[mcp_servers.uoink]\nserverUrl = "old"\nhttpUrl = "old"\nheaders = { X = "old" }\n'
+              b'disabled = true\nenabled = false\nstartup_timeout_sec = 20\n'
+              b'[mcp_servers.other.headers]\nX = "keep"\n')
+    cfg.write_bytes(before)
+    server._connect_ai_client("codex")
+    assert server._client_is_connected(cfg, "mcp_servers")
+    servers = tomllib.loads(cfg.read_text(encoding="utf-8"))["mcp_servers"]
+    assert {"serverUrl", "httpUrl", "headers", "disabled"}.isdisjoint(servers["uoink"])
+    assert servers["uoink"]["enabled"] and servers["uoink"]["startup_timeout_sec"] == 20
+    assert servers["other"] == {"headers": {"X": "keep"}}
+    assert cfg.with_suffix(".toml.bak").read_bytes() == before
+
+
+def test_codex_refuses_remote_headers_subtable(home):
+    cfg = writer.codex_config()
+    cfg.parent.mkdir()
+    before = b'[mcp_servers.uoink]\ncommand = "old"\n[mcp_servers.uoink.headers]\nX = "keep"\n'
+    cfg.write_bytes(before)
+    with pytest.raises(writer.ConfigError, match="layout Uoink can't edit safely") as error:
+        server._connect_ai_client("codex")
+    assert error.value.http_status == 422
+    assert cfg.read_bytes() == before and list(cfg.parent.iterdir()) == [cfg]
+
+
 def test_malformed_toml_refusal(home, capsys):
     cfg = writer.codex_config()
     cfg.parent.mkdir()

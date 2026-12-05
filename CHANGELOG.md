@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- When you move Uoink and reconnect Claude Code, Connect keeps your environment settings and the toolset you picked.
+- Connecting an AI app that is already connected no longer rewrites its settings, so the backup still holds your settings from before Uoink was added.
 - If you finished setup in 3.18, Uoink remembers that when you upgrade. New installs still show setup until you finish or hide it.
 - Connect repairs disabled AI connections and replaces old connection settings while keeping your other preferences.
 - On Mac and Linux, Uoink finds the `uoink` and `claude` commands in the usual install folders. The Mac menu can also install `uoink` in one of those folders without replacing an existing command.

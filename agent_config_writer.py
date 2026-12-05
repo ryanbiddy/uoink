@@ -19,6 +19,7 @@ from uoink_core.storage import checked_path, pinned_parent, read_checked_bytes
 
 
 _LINK_MESSAGE = "The settings file is a symbolic link. Merge the printed recipe into its target."
+_OBSOLETE_STDIO_KEYS = ("url", "serverUrl", "httpUrl", "headers", "disabled")
 
 
 class ConfigError(ValueError):
@@ -153,7 +154,7 @@ def plan_edit(path: Path, label: str, section: str, entry: dict) -> ConfigEdit:
             env_key = "environment" if "environment" in entry else "env"
             if not isinstance(current, dict) or not isinstance(current.get(env_key, {}), dict):
                 raise ConfigError(f"The existing {label} Uoink entry and its {env_key} must be objects.", 422)
-            for key in ("url", "serverUrl", "httpUrl", "headers", "disabled"):
+            for key in _OBSOLETE_STDIO_KEYS:
                 current.pop(key, None)
             if isinstance(entry.get("command"), list):
                 current.pop("args", None)
@@ -213,7 +214,8 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
         action = "updated" if "uoink" in servers else "added"
         current = servers.setdefault("uoink", {})
         current.update(command=entry["command"], args=entry["args"])
-        current.pop("url", None)
+        for key in _OBSOLETE_STDIO_KEYS:
+            current.pop(key, None)
         if current.get("enabled") is False:
             current["enabled"] = True
         variables = current.setdefault("env", {})
@@ -249,8 +251,8 @@ def plan_codex_edit(path: Path, entry: dict) -> ConfigEdit:
                 body_start = len(output) + 1
             elif table in tables and parsed:
                 key = next(iter(parsed))
-                obsolete = (table, key) in (("mcp_servers.uoink", "url"),
-                                            ("mcp_servers.uoink.env", "UOINK_MCP_TOOLSET"))
+                obsolete = ((table == "mcp_servers.uoink" and key in _OBSOLETE_STDIO_KEYS)
+                            or (table == "mcp_servers.uoink.env" and key == "UOINK_MCP_TOOLSET"))
                 if table == "mcp_servers.uoink" and key == "env" and isinstance(parsed[key], dict):
                     found.add("mcp_servers.uoink.env")
                     if parsed[key] != variables:
@@ -482,6 +484,11 @@ def _previous_backup(backup: _ConfigFile, cleanup: ExitStack, label: str):
 
 def apply_edits(edits: list[ConfigEdit], label: str) -> None:
     """Prepare every file and backup before replacing any settings."""
+    # An unchanged file needs no write. Rewriting it would replace the .bak
+    # that still holds the settings from before Uoink was first added.
+    edits = [edit for edit in edits if edit.original != edit.replacement]
+    if not edits:
+        return
     with ExitStack() as cleanup:
         configs = []
         backups = []

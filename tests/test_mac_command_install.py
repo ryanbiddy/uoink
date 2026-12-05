@@ -99,6 +99,39 @@ def test_install_checks_user_bin_before_writing_to_path(layout, monkeypatch):
     assert occupied.read_text() == "another install"
 
 
+def test_user_command_shadows_existing_system_link(layout, monkeypatch):
+    command, terminal, symlink = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    system = Path.home() / "opt/homebrew/bin"
+    local = Path.home() / ".local/bin"
+    monkeypatch.setattr(uoink_connect, "SYSTEM_COMMAND_FOLDERS", (system,))
+    for directory in (system, local):
+        directory.mkdir(parents=True)
+    (system / "uoink").hardlink_to(command)
+    occupied = local / "uoink"
+    occupied.write_text("another install")
+    occupied.chmod(0o755)
+    assert uoink_connect.command_folders(str(terminal)) == [terminal, local, system]
+    message, fallback = install_cli_link(command, str(terminal))
+    assert f"already an entry at {occupied}" in message
+    assert shlex.split(fallback) == [str(command), "connect", "--list"]
+    symlink.assert_not_called()
+
+
+def test_install_checks_command_folder_that_is_cwd(layout, monkeypatch):
+    command, terminal, symlink = layout
+    monkeypatch.setattr(sys, "platform", "darwin")
+    occupied = Path.home() / "bin/uoink"
+    occupied.parent.mkdir()
+    occupied.touch()
+    monkeypatch.chdir(occupied.parent)
+    assert occupied.parent not in uoink_connect.command_folders(str(terminal))
+    message, fallback = install_cli_link(command, str(terminal))
+    assert f"already an entry at {occupied}" in message
+    assert shlex.split(fallback) == [str(command), "connect", "--list"]
+    symlink.assert_not_called()
+
+
 @pytest.mark.parametrize("kind", ["other", "same", "broken"])
 def test_occupied_name_anywhere_in_path(layout, monkeypatch, kind):
     command, folder, symlink = layout
