@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Changed
+
+- Video capture uses yt-dlp 2026.11.23 (was 2026.10.26). yt-dlp-ejs stays at 0.8.0.
+
 ## [3.19.0] - 2026-12-05
 
 ### Added
