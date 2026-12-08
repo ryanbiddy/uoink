@@ -156,4 +156,4 @@ uvicorn==0.54.0
 whisperx==3.8.6
 yarl==1.25.1
 yt-dlp-ejs==0.8.0 --hash=sha256:79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4
-yt-dlp==2026.10.26
+yt-dlp==2026.11.23

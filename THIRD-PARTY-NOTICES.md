@@ -146,7 +146,7 @@ The 3.18.1 inventory starts with the 3.18.0 installer. Updated entries use the s
 | uvicorn | 0.54.0 | BSD-3-Clause | https://uvicorn.dev/ |
 | whisperx | 3.8.6 | BSD-2-Clause | https://github.com/m-bain/whisperx |
 | yarl | 1.25.1 | Apache-2.0 | https://github.com/aio-libs/yarl |
-| yt-dlp | 2026.10.26 | Unlicense | https://github.com/yt-dlp/yt-dlp |
+| yt-dlp | 2026.11.23 | Unlicense | https://github.com/yt-dlp/yt-dlp |
 | yt-dlp-ejs | 0.8.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
 
 ## Supplemental upstream notices
