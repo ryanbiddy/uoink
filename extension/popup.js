@@ -198,14 +198,17 @@ async function captureXPost(url, interval) {
   }
   const count = Number(textData.tweets_captured) || 1;
   const posts = `${count} post${count === 1 ? "" : "s"}`;
-  const hasVideo = Boolean(textData.metadata && textData.metadata.has_video);
-  if (hasVideo) {
+  // The post holding the video (a quoted video saves from the pasted post).
+  const ui = globalThis.UoinkUI;
+  const videoUrl = ui && ui.xVideoPostUrl ? ui.xVideoPostUrl(textData.metadata, url)
+    : (textData.metadata && textData.metadata.has_video ? url : "");
+  if (videoUrl) {
     // saveOnly: as before, the video half isn't copied or opened in Claude.
     // E3/E7: if it fails, the SW notifies and records the real reason, and
     // this popup (while still open) shows it after the prefix. L-2: a full
     // queue says the video wasn't queued instead of hiding the dropped video.
     const handed = await handOffCapture(
-      { route: "video", url, interval, saveOnly: true },
+      { route: "video", url: videoUrl, interval, saveOnly: true },
       {
         failurePrefix: `Saved ${posts}. Video: `,
         queueFullMessage: `Saved ${posts}. Video not queued -- the queue is full. `

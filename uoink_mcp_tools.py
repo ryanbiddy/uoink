@@ -372,11 +372,16 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
     title = None
     folder = None
     current_phase = "metadata"
+    # 3.19.1: someone waits on this call, so it gets the bounded waits: a
+    # link already being saved, or another save holding the slot, answers now.
+    getattr(b, "_mark_request_thread", lambda _url: None)(url)
     with b._manual_extraction_ownership(url) as ownership:
         try:
             ownership.raise_if_unavailable()
             if ownership.conflict:
                 raise RuntimeError(ownership.conflict)
+            if getattr(ownership, "busy", None):
+                return b._busy_reply(url, interval, b.LONG_VIDEO_MODE_FULL, ownership)[1]
             if ownership.completed_while_waiting and ownership.reused:
                 result = dict(ownership.reused)
                 corpus_path = result.get("corpus_path")
@@ -1880,7 +1885,13 @@ def uoink_url(args: dict[str, Any]) -> dict[str, Any]:
     if isinstance(probe.payload, dict):
         # The clipboard copy repeats yoink_md with screenshots inlined as
         # base64; an agent reply never needs it.
-        return {k: v for k, v in probe.payload.items() if k != "corpus_md_paste"}
+        reply = {k: v for k, v in probe.payload.items() if k != "corpus_md_paste"}
+        metadata = reply.get("metadata")
+        if isinstance(metadata, dict) and isinstance(metadata.get("x_capture"), dict):
+            # An X post saved as text: the slim view, as uoink_x replies.
+            from uoink_core import x_evidence as _x_evidence  # noqa: WPS433
+            reply["metadata"] = dict(metadata, x_capture=_x_evidence.slim_capture(metadata["x_capture"]))
+        return reply
     return _err("The capture finished without a result. Check that Uoink is running, then try again.")
 
 

@@ -59,6 +59,11 @@ def _app_version() -> str:
 # FxTwitter's docs ask callers to name themselves.
 FXTWITTER_USER_AGENT = f"Uoink/{_app_version()} (+https://uoink.app)"
 MAX_THREAD_HOPS = 25  # ancestor cap so a hostile chain can't loop us
+# The whole walk up a chain gets this long. Each request also has its own
+# timeout, but 25 slow hops could otherwise hold a save for many minutes.
+CHAIN_TIME_BUDGET_SEC = 60
+CHAIN_TIME_LIMIT_REASON = "time limit reached, earlier posts in the chain were cut short"
+_chain_clock = time.monotonic  # tests move it forward instead of waiting
 # Most a single answer may be. One post's JSON is a few KB; an Article body
 # from FxTwitter can be a few hundred KB.
 SYNDICATION_MAX_BYTES = 1024 * 1024
@@ -526,13 +531,24 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
     includes it, refetching by id otherwise. A missing ancestor stops the
     walk without failing the capture: you still get everything below it.
     ``dom_post`` (the open tab's text) only ever applies to the shared post."""
+    deadline = _chain_clock() + CHAIN_TIME_BUDGET_SEC
+
+    def left(cap=timeout):
+        """Seconds the next request may take: never past the chain budget."""
+        return min(cap, max(1, int(deadline - _chain_clock())))
+
     if _fetch is None:
         def fetcher(post_id, **kwargs):
+            # Syndication and the FxTwitter supplement each get what is left,
+            # so one hop never takes twice its share.
             page = dom_post if str(post_id) == str(tweet_id) else None
-            return fetch_tweet_json(post_id, fxtwitter=fxtwitter, dom_post=page, **kwargs)
+            data = fetch_syndication_json(post_id, timeout=kwargs.get("timeout", timeout))
+            return complete_payload(data, post_id, timeout=left(), dom_post=page,
+                                    fxtwitter=fxtwitter and deadline - _chain_clock() >= 1)
 
         def complete_parent(payload, post_id):
-            return complete_payload(payload, post_id, timeout=timeout, fxtwitter=fxtwitter)
+            return complete_payload(payload, post_id, timeout=left(),
+                                    fxtwitter=fxtwitter and deadline - _chain_clock() >= 1)
     else:
         # An injected fetcher never unexpectedly opens a live supplement request.
         fetcher, complete_parent = _fetch, None
@@ -540,7 +556,7 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         # Test injection: an FxTwitter-shaped record for an embedded parent.
         def complete_parent(payload, post_id):
             try:
-                extra = _supplement(post_id, timeout=timeout)
+                extra = _supplement(post_id, timeout=left())
             except (ValueError, OSError):
                 extra = None
             return _merge_fxtwitter_full_text(payload, extra)
@@ -567,6 +583,10 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         if hops >= MAX_THREAD_HOPS or parent_id in seen:
             missing("ancestor limit reached" if hops >= MAX_THREAD_HOPS else "cycle detected")
             break
+        if deadline - _chain_clock() < 1:
+            missing(CHAIN_TIME_LIMIT_REASON)
+            break
+        hop_timeout = left()
         hops += 1
         parent_payload = current["parent_payload"]
         try:
@@ -576,9 +596,11 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
                 parent = _shape_tweet(parent_payload)
             else:
                 parent = _shape_tweet(fetcher(current["in_reply_to_id"],
-                                              timeout=timeout))
+                                              timeout=hop_timeout))
         except (ValueError, OSError):
-            missing("unavailable or request failed")
+            # A request cut off by the chain budget is a time limit, not a gone post.
+            missing(CHAIN_TIME_LIMIT_REASON if deadline - _chain_clock() < 1
+                    else "unavailable or request failed")
             break  # ancestor gone; keep what we have
         if parent["id"] != parent_id or not x_evidence.has_content(parent["evidence"]):
             missing("unavailable or invalid response")
@@ -591,6 +613,37 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         current = parent
     chain.reverse()
     return chain
+
+
+_VIDEO_POST_URL_RE = re.compile(r"^https://(?:x|twitter)\.com/[A-Za-z0-9_]+/status/\d+$")
+
+
+def video_post_url(metadata: dict, url: str) -> str:
+    """The post to capture as a video after its text is saved: the pasted
+    post when it has the video, else the latest earlier post in the chain
+    that does. "" when nothing captured has a video. Same rule as the
+    dashboard paste box (xPostVideoUrl)."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    capture = metadata.get("x_capture") if isinstance(metadata.get("x_capture"), dict) else {}
+    posts = capture.get("posts") if isinstance(capture.get("posts"), list) else []
+
+    def has_video(post):
+        return (isinstance(post, dict) and isinstance(post.get("media"), list)
+                and any(isinstance(m, dict) and m.get("type") in ("video", "gif") for m in post["media"]))
+    if not metadata.get("has_video"):
+        # A video in the post it quotes: the video pipeline (yt-dlp) saves it
+        # from the pasted link, as /extract/any always did.
+        shared = posts[-1] if posts else {}
+        return url if isinstance(shared, dict) and has_video(shared.get("quote")) else ""
+    with_video = [post for post in posts if has_video(post)]
+    pasted = tweet_id_from_url(url) or ""
+    if not with_video or any(str(post.get("id")) == pasted for post in with_video):
+        return url
+    holder = with_video[-1]
+    link = str(holder.get("url") or "")
+    if _VIDEO_POST_URL_RE.match(link):
+        return link
+    return f"https://x.com/i/status/{holder['id']}" if is_post_id(holder.get("id")) else url
 
 
 def _snippet(text: str, limit: int = 60) -> str:
@@ -610,6 +663,9 @@ def render_markdown(tweets: list[dict], source_url: str) -> str:
              "post and the earlier posts in the author's own chain. Replies "
              "below the shared post aren't served by X's public endpoint.")
     lines += [f"*{scope}*", ""]
+    if (root["evidence"].get("missing_parent") or {}).get("reason") == CHAIN_TIME_LIMIT_REASON:
+        lines += [f"*Earlier posts in this chain were cut short: X took longer than "
+                  f"{CHAIN_TIME_BUDGET_SEC} seconds to answer, so Uoink saved the posts it had.*", ""]
     for index, tweet in enumerate(tweets, start=1):
         lines.append(f"## {index}/{count}")
         lines.extend(x_evidence.render_post(tweet["evidence"]))

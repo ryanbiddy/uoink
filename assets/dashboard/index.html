@@ -1131,6 +1131,8 @@
       flex-basis: 100%;
     }
 
+    /* 3.19.1: a waiting row names the link that is running; long links wrap. */
+    .activity-busy-note { overflow-wrap: anywhere; }
     .state-detail {
       min-width: 0;
       overflow-wrap: anywhere;
@@ -13315,11 +13317,14 @@
     // earlier post of the same thread, is a second /extract request for the
     // post that holds the video. Returns "" when there is no video.
     function xPostVideoUrl(data, url) {
+      // Same rule as x_extractor.video_post_url and UoinkUI.xVideoPostUrl.
       const meta = (data && data.metadata) || {};
-      if (!meta.has_video) return "";
       const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
-      const withVideo = posts.filter((post) => post && Array.isArray(post.media)
+      const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
         && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
+      // A video in the post it quotes: the video capture saves it from the pasted link.
+      if (!meta.has_video) return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+      const withVideo = posts.filter(hasVideo);
       const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
       if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
       const holder = withVideo[withVideo.length - 1];
@@ -16112,6 +16117,9 @@
       dropLibraryRun(run);
       if (run.source === "podcast_episode") {
         setLibraryCaptureNote(data.message || "Podcast episode queued.");
+      } else if (data.queued && data.reason === "capture_busy") {
+        // 3.19.1: another save holds the helper; this one waits its turn.
+        setLibraryCaptureNote(`${data.busy || "Another save is still running."} This one is queued and starts when that one is done.`);
       } else if (data.queued) {
         const at = captureClock(data.retry_after);
         setLibraryCaptureNote(`YouTube asked Uoink to wait, so it's queued${at ? ` and retries on its own at ${at}` : ""}.`);
@@ -16648,6 +16656,12 @@
           items.push({ ...base, tone: "wait", word: "Paused",
             detail: `YouTube asked for a bot check.${at ? ` Retries ${at}` : " Retries on its own"}`,
             strip: captureStripHtml(1), actions: "" });
+          return;
+        }
+        if (row.reason === "capture_busy") {
+          // 3.19.1: queued behind another save; it starts when that one is done.
+          items.push({ ...base, tone: "wait", word: "Waiting",
+            detail: row.busy || BUSY_ROW_FALLBACK, strip: captureStripHtml(1), actions: "" });
           return;
         }
         items.push({ ...base, tone: "wait", word: "Waiting",
@@ -17864,7 +17878,9 @@
       const waiting = !failed && !done && !cancelled && (["queued", "pending"].includes(status) || index === 1);
       const label = done ? "Ready" : cancelled ? "Cancelled" : failed
         ? (index < 0 ? "Failed" : `Failed at ${CAPTURE_STEPS[index]} (${index + 1} of 5)`)
-        : waiting ? (row.kind === "podcast_transcribe" ? "Waiting" : "Waiting · one YouTube capture at a time")
+        : waiting ? (row.kind === "podcast_transcribe" ? "Waiting"
+          : row.reason === "capture_busy" ? "Waiting · another save is running"
+          : "Waiting · one YouTube capture at a time")
         : captureStepLine(index, phase) || "Capturing";
       const steps = CAPTURE_STEPS.map((label, step) => ({ label, state: done ? "done" : cancelled ? "todo"
         : step < index ? "done" : step !== index ? "todo" : failed ? "fail" : "now" }));
@@ -18077,6 +18093,9 @@
       return `<span class="step-strip" aria-hidden="true">${model.steps.map((step) => `<i class="step ${step.state}${step.state === "now" && advanced ? " advanced" : ""}"></i>`).join("")}</span>`;
     }
 
+    // The helper's own fallback when it no longer knows what was running.
+    const BUSY_ROW_FALLBACK = "Another save was running when this one was saved.";
+
     function activityRowHtml(entry) {
       const row = entry.row;
       const saved = entry.saved || (row.kind === "podcast_transcribe" && (state.library || [])
@@ -18086,6 +18105,8 @@
         ? { ...row, channel: saved.channel } : row;
       const model = entry.model || activitySteps(row);
       const retryCopy = activityRetrySchedule(entry);
+      // 3.19.1: queued behind another save: say which one, as Library does.
+      const busyRow = [row, entry.pending].find((item) => item && item.reason === "capture_busy");
       // The strip describes current work; the drawer keeps the last failed
       // attempt's steps and diagnostic. No job or queue state is changed.
       const display = entry.retryPending && model.failed
@@ -18108,6 +18129,7 @@
           <p class="activity-meta">${[htmlEscape(activityTranscript(entry)), time ? `<time datetime="${htmlEscape(when)}">${htmlEscape(time)}</time>` : "Time not reported"].filter(Boolean).join(" · ")}</p>
           ${retryCopy && (model.failed || entry.retryPending || (entry.pending && normalizedStatus(entry.pending) === "running")) ? `<p class="activity-retry-copy">${htmlEscape(retryCopy)}</p>` : ""}
           ${row.kind === "notification" && row.message ? `<p class="activity-meta">${htmlEscape(row.message)}</p>` : ""}
+          ${busyRow ? `<p class="activity-meta activity-busy-note">${htmlEscape(busyRow.busy || BUSY_ROW_FALLBACK)}</p>` : ""}
         </div><div class="activity-row-actions">${actions}</div>
       </article>`;
     }

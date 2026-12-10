@@ -54,6 +54,21 @@ class WorkerCrashed(RuntimeError):
     """The child process ended before it answered."""
 
 
+class TranscriptionStalled(WorkerCrashed):
+    """The child sent nothing for the whole inactivity window; it was ended.
+
+    A capture stops as unfinished on this (keeping its downloaded media) so
+    Finish can try again, instead of saving the note without words."""
+
+    def __init__(self, phase, seconds):
+        minutes = max(1, round(seconds / 60))
+        super().__init__(f"Transcription stopped making progress during {phase}, so Uoink "
+                         f"ended it after {minutes} minute{'s' if minutes != 1 else ''} "
+                         "with no progress.")
+        self.phase = phase
+        self.seconds = seconds
+
+
 # ---- configuration -----------------------------------------------------
 _config: dict[str, Any] | None = None
 
@@ -537,7 +552,8 @@ def _inactivity_seconds(duration):
 
 def _await(child, job_id, duration, cancel, progress, checkpoint):
     phase = "startup"
-    deadline = time.monotonic() + _inactivity_seconds(duration)
+    window = _inactivity_seconds(duration)
+    deadline = time.monotonic() + window
     while True:
         _check_cancel(cancel)
         remaining = deadline - time.monotonic()
@@ -545,7 +561,7 @@ def _await(child, job_id, duration, cancel, progress, checkpoint):
             message = child.messages.get(timeout=max(0, min(.1, remaining)))
         except queue.Empty:
             if remaining <= 0:
-                raise WorkerCrashed(f"Transcription stopped making progress during {phase}. Try again.")
+                raise TranscriptionStalled(phase, window)
             continue
         if message is _EOF:
             # Windows can close the pipe just before it publishes the exit code.
@@ -578,7 +594,8 @@ def _await(child, job_id, duration, cancel, progress, checkpoint):
                 _send(child.proc, {"id": job_id, "control": "continue"})
             except (ValueError, OSError):
                 raise _crashed(child.proc.poll()) from None
-        deadline = time.monotonic() + _inactivity_seconds(duration)
+        window = _inactivity_seconds(duration)
+        deadline = time.monotonic() + window
 
 
 def call(op: str, args: dict, *, cancel_event=None, progress=None, checkpoint=None,

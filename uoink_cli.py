@@ -526,6 +526,9 @@ def queue_command(ns, server):
         # Rows from older versions can hold raw yt-dlp text; scrub it as the logs do.
         error = row.get("last_error")
         item["last_error"] = server._sanitize_error(str(error)) if error else None
+        if error and error == getattr(server, "PENDING_CAPTURE_BUSY", None):
+            # Queued behind another save: waiting, not a refusal.
+            item.update(last_error=None, reason=error)
         queue.append(item)
     return {"ok": True, "counts": overview.get("counts", {}),
             "next_retry_at": overview.get("next_retry_at"), "queue": queue}
@@ -1077,8 +1080,23 @@ def human(payload, *, index=None):
         return text_item(payload, index) + capture_limits(payload["card"])
     if "corpus_md" in payload:
         return "\n".join(terminal_label(line) for line in payload["corpus_md"].splitlines())
+    def capture_video(value):
+        # An X post saved from a link: its text is saved; this is its video.
+        if not isinstance(value, dict):
+            return ""
+        if value.get("queued"):
+            return f"\nVideo: queued in the retry queue (uoink queue shows #{label(value.get('pending_id'))})"
+        if value.get("ok") is True:
+            return "\nVideo: saved" + (f" in {label(value['folder'])}" if value.get("folder") else "")
+        return "\nVideo: " + label(value.get("error") or "not saved")
+    if isinstance(payload.get("x_text"), dict) and payload.get("folder"):
+        # An X post with a video: the video save answers, x_text is its text.
+        text = payload["x_text"]
+        return (f"Saved the video: {label(payload.get('title') or '')} in {label(payload['folder'])}"
+                f"\nPost text: saved [{label(text.get('video_id') or '')}]")
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
+                + capture_video(payload.get("video"))
                 + capture_limits(payload.get("metadata") or payload))
     if "path" in payload:
         return label(payload["path"])
