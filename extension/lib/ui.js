@@ -120,14 +120,39 @@
   }
 
   function queuedMessage(data, options = {}) {
+    const suffix = options.suffix ? ` ${options.suffix}` : "";
+    // 3.19.1: queued because another save holds the helper, not a retry.
+    if (data && data.reason === "capture_busy") {
+      return `Queued - another save is still running. This one starts when that one is done.${suffix}`;
+    }
     const mins = minutesUntil(data && (
       data.next_retry_in_seconds
       ?? data.retry_in_seconds
       ?? data.next_retry_at
+      ?? data.retry_after
     ));
     const retry = mins == null ? "soon" : (mins <= 0 ? "now" : `in ${mins} min`);
-    const suffix = options.suffix ? ` ${options.suffix}` : "";
     return `Queued - will retry ${retry}.${suffix}`;
+  }
+
+  // The post to capture as a video after an X post's text is saved, or ""
+  // for none. Same rule as x_extractor.video_post_url and the dashboard's
+  // xPostVideoUrl: the pasted post, the latest earlier post in its chain
+  // with a video, or the pasted post when only the post it quotes has one.
+  function xVideoPostUrl(metadata, url) {
+    const meta = metadata || {};
+    const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
+    const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
+      && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
+    // A video in the post it quotes: the video capture saves it from the pasted link.
+    if (!meta.has_video) return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+    const withVideo = posts.filter(hasVideo);
+    const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+    if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
+    const holder = withVideo[withVideo.length - 1];
+    const link = String(holder.url || "");
+    if (/^https:\/\/(?:x|twitter)\.com\/[A-Za-z0-9_]+\/status\/\d+$/.test(link)) return link;
+    return /^\d+$/.test(String(holder.id || "")) ? `https://x.com/i/status/${holder.id}` : url;
   }
 
   function prettyHookType(value) {
@@ -215,6 +240,7 @@
     formatTokenEstimate,
     minutesUntil,
     queuedMessage,
+    xVideoPostUrl,
     prettyHookType,
     healthEntries,
     healthTooltip,

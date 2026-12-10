@@ -379,12 +379,26 @@ def disclosures(post):
     return notes
 
 
+def _slim_disclosures(post):
+    notes = []
+    if post.get("text_completeness"):
+        notes.append(f"Text: {_one_line(post['text_completeness'])}.")
+    parent = post.get("missing_parent")
+    if isinstance(parent, dict):
+        notes.append(f"Parent {_one_line(parent.get('id'))} not captured: {_one_line(parent.get('reason'))}.")
+    if post.get("unavailable_reason"):
+        notes.append(f"Post unavailable: {_one_line(post['unavailable_reason'])}.")
+    return notes
+
+
 def summary_lines(evidence):
     """Disclosures for bounded cards and CLI text, including nested quotes."""
     lines = ["Capture scope: " + evidence.get("scope", "unknown") + "."]
     lines.extend(evidence.get("limits", []))
     def visit(post, prefix=""):
-        notes = post.get("disclosures") or disclosures(post)
+        # A tool reply carries slim_post() records, which keep only some fields.
+        notes = post.get("disclosures") or (disclosures(post) if "capture_provider" in post
+                                            else _slim_disclosures(post))
         lines.extend(prefix + note for note in notes)
         if post.get("quote"):
             visit(post["quote"], f"Quoted post {_one_line(post['quote']['id'])}: ")
