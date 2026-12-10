@@ -3698,6 +3698,8 @@ def _resolve_video_transcript(
             "reason": reason,
             "model": model_name,
             "error": _sanitize_error(str(e)),
+            # 3.19.1: a stall stops the capture as unfinished (it keeps its media).
+            **({"stopped": True} if isinstance(e, asr_worker.TranscriptionStalled) else {}),
             **expectation,
         }
     finally:
@@ -5040,6 +5042,35 @@ _TRANSCRIPT_BACKFILL_GONE_TEXT = (
 )
 _transcript_backfill_instance = None
 _transcript_backfill_instance_lock = threading.Lock()
+
+
+def _transcription_stalled_error(folder: Path, asr_fallback: dict) -> "ExtractionPhaseError":
+    """3.19.1: the error a capture stops with when its transcription stalled.
+    An unfinished folder (a first save, or a
+    retry of one) gets a note in capture-not-finished.txt saying what
+    happened; the message says whether Finish can reuse a download there.
+    A finished save that was being refreshed stays as it was."""
+    stopped = _sanitize_error(str(asr_fallback.get("error") or "Transcription stopped making progress."))
+    marker = folder / CAPTURE_INCOMPLETE_NAME
+    if not marker.is_file() or marker.is_symlink():
+        return ExtractionPhaseError(
+            "transcript", f"{stopped} Your earlier save is unchanged. Try again later.")
+    # The same rule Finish uses (_run_extraction's reused_media): a whole
+    # video.mp4/.webm/.mkv, never sampled sections or a separate audio file.
+    reusable = any(path.suffix.lower() in (".mp4", ".webm", ".mkv") and not path.is_symlink()
+                   and path.is_file() and path.stat().st_size > 0 for path in folder.glob("video.*"))
+    kept = ("The downloaded video is still in this folder."
+            if reusable else "Finish downloads the video again.")
+    try:
+        with open(marker, "a", encoding="utf-8") as handle:
+            handle.write(f"\nWhat happened ({_now_iso().replace('T', ' ')}): {stopped} {kept}\n")
+    except OSError as e:
+        log.warning("could not note the stopped transcription: %s", _sanitize_error(str(e)))
+    return ExtractionPhaseError(
+        "transcript", f"{stopped} " + (
+            "The downloaded video is kept. Press Finish in Settings, Library health "
+            "to complete this save from it." if reusable else
+            "Press Finish in Settings, Library health to try again. It downloads the video again."))
 
 
 def _capture_incomplete_record(folder: Path) -> dict:
@@ -7001,12 +7032,14 @@ def _youtube_network_slot(cancel_event):
     resume = None
     if manual is not None and manual.process_lock_held:
         manual.process_lock_held = False
+        getattr(manual, "drop_holder", lambda: None)()
         _extract_lock.release()
 
         def resume():
             if not _extract_lock.acquire(blocking=False):
                 return False
             manual.process_lock_held = True
+            getattr(manual, "claim_holder", lambda: None)()
             return True
 
     elif standing is not None:
@@ -9809,7 +9842,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                                 and path.is_file()):
                             st = path.stat()
                             downloaded_media[path] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             # Log the real cause (duration + the budget we actually used) so
             # helper.log has a trace -- the old path discarded this and left the
             # 2-hour failure looking like "nothing happened".
@@ -9826,7 +9859,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "may be very long, or the connection to YouTube is slow or being "
                 "throttled. Try again on a faster connection, or pick a shorter "
                 "video."
-            )
+            ) from exc
 
         if phase_callback:
             phase_callback("transcript")
@@ -9967,6 +10000,10 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 **({"settings": dict(_read_settings() or {}, asr_fallback_enabled=True)}
                    if finish_on_disk else {}),
             )
+            if isinstance(asr_fallback, dict) and asr_fallback.get("stopped"):
+                # 3.19.1: stop as an unfinished save. The downloaded media and
+                # capture-not-finished.txt stay so Finish can try again.
+                raise _transcription_stalled_error(output_folder, asr_fallback)
         entries, held_lines = _review_entries(entries, transcript_source == "asr", duration)
         if not shelf_hint:
             # One more routing pass now that the words spoken are known.
@@ -11525,7 +11562,15 @@ def _suite_capture_run_tool(name: str, key: str, canonical: str) -> dict:
 def _suite_capture_settle(job_id: str, source: str, canonical: str, name: str, key: str):
     result = _suite_capture_run_tool(name, key, canonical)
     item_id = None
-    if result.get("ok") is True:
+    # 3.19.1: a queued answer (another save running, a rate limit) is not a
+    # save yet. The job follows its retry-queue row until that settles. An
+    # X post's text can be saved while its video half queued or failed.
+    video = result.get("video") if isinstance(result.get("video"), dict) else {}
+    pending_id = (result.get("pending_id") if result.get("queued")
+                  else video.get("pending_id") if video.get("queued") else None)
+    video_error = (_suite_capture_tool_error(video)
+                   if video and video.get("ok") is not True else None)
+    if result.get("ok") is True and pending_id is None:
         try:
             item_id = _suite_capture_row_id(_suite_capture_find_saved(source, canonical))
         except Exception:
@@ -11534,14 +11579,42 @@ def _suite_capture_settle(job_id: str, source: str, canonical: str, name: str, k
         job = _suite_capture_jobs.get(job_id)
         if job is None:
             return
-        if result.get("ok") is True:
-            job.update(status="saved", item_id=item_id)
+        if result.get("ok") is True and pending_id is not None:
+            job.update(pending_id=pending_id)
+        elif result.get("ok") is True:
+            job.update(status="saved", item_id=item_id,
+                       message=f"The post text is saved. Video: {video_error}" if video_error else None)
         else:
             job.update(status="error", message=_suite_capture_tool_error(result))
 
 
+def _suite_capture_follow_queue(job: dict) -> dict:
+    """A suite job waiting in the retry queue: queued until its row settles."""
+    if job.get("status") != "queued" or job.get("pending_id") is None:
+        return job
+    try:
+        row = _get_index().get_pending(int(job["pending_id"])) or {}
+    except Exception:
+        return job
+    if row.get("status") == "succeeded":
+        try:
+            item_id = _suite_capture_row_id(_suite_capture_find_saved(job["source"], job["canonical"]))
+        except Exception:
+            item_id = None
+        return dict(job, status="saved", item_id=item_id)
+    if row.get("status") == "cancelled":
+        return dict(job, status="error", message="The queued capture was cancelled.")
+    if row.get("status") == "failed" or not row:
+        # The busy code is the reason it waited, not why it failed.
+        error = row.get("last_error") if row.get("last_error") != PENDING_CAPTURE_BUSY else None
+        return dict(job, status="error", message=_sanitize_error(
+            str(error or "The queued capture did not finish.")))
+    return job
+
+
 def _suite_capture_prune_locked() -> None:
     while len(_suite_capture_jobs) >= _SUITE_CAPTURE_JOB_CAP:
+        # A job following an unsettled retry-queue row is still queued: kept.
         done = [k for k, v in _suite_capture_jobs.items() if v["status"] != "queued"]
         if not done:
             return
@@ -11616,7 +11689,9 @@ def _suite_capture_start(body) -> tuple[int, dict]:
 
     if source in _SUITE_CAPTURE_BACKGROUND_SOURCES:
         with _suite_capture_lock:
-            if any(j["status"] == "queued" for j in _suite_capture_jobs.values()):
+            # A job that waits in the retry queue is not running here.
+            if any(j["status"] == "queued" and j.get("pending_id") is None
+                   for j in _suite_capture_jobs.values()):
                 return _suite_capture_error(
                     429, "busy", "Uoink is already saving a link for another "
                     "app. Try again in a minute.")
@@ -11655,10 +11730,18 @@ def _suite_capture_job_status(job_id: str) -> tuple[int, dict]:
     with _suite_capture_lock:
         job = dict(_suite_capture_jobs.get(job_id) or {})
     if job:
+        followed = _suite_capture_follow_queue(job)
+        if followed is not job:
+            # Settled: store it, so the busy check and pruning see it too.
+            with _suite_capture_lock:
+                if job_id in _suite_capture_jobs:
+                    _suite_capture_jobs[job_id] = dict(followed)
+        job = followed
         return _suite_capture_ok(
             job["status"], job["source"], job["canonical"],
             item_id=job["item_id"], job_id=job_id,
-            message=job["message"] if job["status"] == "error" else None)
+            # An error says why; a save can say what happened to its video.
+            message=job["message"] if job["status"] in ("error", "saved") else None)
     public = _get_public_job(job_id)
     if not public:
         return _suite_capture_error(404, "not_found", "Uoink has no capture job with that id.")
@@ -13804,9 +13887,20 @@ class _ManualOwnership:
     checks before returning success; a partial publication or damaged
     sidecar is never ``reused=True``."""
     __slots__ = ("lock", "error", "already_captured", "completed_while_waiting",
-                 "conflict", "reused", "process_lock_held")
+                 "conflict", "reused", "process_lock_held", "busy", "url", "same_link", "key")
     from threading import local as _thread_local
+    from threading import Lock as _Lock
+    from datetime import datetime as _datetime
     _pacing = _thread_local()
+    # 3.19.1: who holds the process slot now, one immutable (owner, url,
+    # since) swapped in whole, so a save that cannot get the slot names the
+    # right link. Standing captures leave it empty.
+    _holder = [None]
+    # 3.19.1: capture keys whose owner waits for the slot (the retry queue,
+    # playlists), key -> how many. A request for such a link answers with its
+    # retry-queue row instead of waiting behind it.
+    slot_waiters = {}
+    _waiters_lock = _Lock()
 
     def __init__(self):
         self.lock = None
@@ -13816,19 +13910,61 @@ class _ManualOwnership:
         self.conflict = None
         self.reused = None
         self.process_lock_held = False
+        self.busy = None
+        self.url = None
+        self.same_link = None
+        self.key = None
+
+    @classmethod
+    def holder(cls):
+        """(owner, url, since) of the manual capture holding the slot, or None."""
+        return cls._holder[0]
+
+    def claim_holder(self):
+        self._holder[0] = (self, self.url, self._datetime.now().isoformat(timespec="seconds"))
+
+    def drop_holder(self):
+        current = self._holder[0]
+        if current is not None and current[0] is self:
+            self._holder[0] = None
+
+    def _waiting(self, step):
+        # Keyed by the capture key, so every form of one link is one waiter.
+        if not self.key:
+            return
+        with self._waiters_lock:
+            count = self.slot_waiters.get(self.key, 0) + step
+            if count > 0:
+                self.slot_waiters[self.key] = count
+            else:
+                self.slot_waiters.pop(self.key, None)
 
     @contextlib.contextmanager
-    def process_slot(self):
-        _extract_lock.__enter__()
-        self.process_lock_held = True
+    def process_slot(self, wait=None):
+        # 3.19.1: wait=None waits for the slot (retry queue, playlists). A
+        # request passes seconds; if the slot stays taken that long it gets
+        # ``busy`` (what is running) instead and must not extract.
+        if wait is None:
+            self._waiting(1)
+            try:
+                _extract_lock.__enter__()
+            finally:
+                self._waiting(-1)
+        elif not _extract_lock.acquire(timeout=wait):
+            self.busy = _capture_slot_busy_note()
+            yield
+            return
         previous = getattr(self._pacing, "owner", None)
-        self._pacing.owner = self
         try:
+            self.process_lock_held = True
+            self.claim_holder()
+            self._pacing.owner = self
             yield
         finally:
             self._pacing.owner = previous
             if self.process_lock_held:
                 self.process_lock_held = False
+                self.drop_holder()
                 _extract_lock.__exit__(None, None, None)
 
     @property
@@ -13931,31 +14067,160 @@ def _manual_extraction_ownership(url: str):
     # wait (capture-identity lock, then process lock). Completion during
     # either wait is reused; a row that already existed is a deliberate refresh.
     existed_before = ownership.corpus_row(video_id) is not None
+    ownership.url = url
+    # 3.19.1: a save someone is waiting on (a pasted /extract reports a live
+    # capture; uoink_video marks its thread) waits a few seconds for the
+    # slot, then gets ``busy`` instead of hanging behind a long capture. The
+    # retry queue and playlists still wait their turn. A second request for
+    # a link being saved still waits for it and reuses the finished save.
+    # globals().get: tests load this function into bare namespaces.
+    live = globals().get("_live_extract_local")
+    request = bool(getattr(live, "key", None)) or getattr(ownership._pacing, "request", None) == url
+    ownership._pacing.request = None
+    wait = globals().get("_EXTRACT_SLOT_WAIT_SEC", 10) if request else None
+    ownership.key = key
+    if request and ownership.slot_waiters.get(key):
+        # A capture of this link (a retry-queue row, a playlist video, a
+        # followed source) holds its identity and itself waits for the slot:
+        # waiting here would wait behind both. Answer now.
+        try:
+            ownership.same_link = moments.pending_capture(_get_index(), url) or False
+        except Exception:
+            ownership.same_link = False  # False: a waiter with no queue row
+        ownership.busy = ("This link already waits in the retry queue." if ownership.same_link
+                          else _capture_slot_busy_note())
     # Never wait on an identity while holding the process slot: its owner may
     # be queued for YouTube and need that slot back to finish publication.
-    try:
-        intent = _manual_capture_intent(key)
+    if ownership.busy is None:
         try:
-            ownership.lock = _ServerCaptureBackend.acquire_identity(key)
-        finally:
-            if intent is not None:
-                intent.close()
-    except OSError as exc:
-        log.exception("capture identity lock unavailable for manual extraction")
-        ownership.error = (f"capture ownership unavailable ({type(exc).__name__}); "
-                           "try again in a moment")
-    if ownership.lock is None and ownership.error is None:
-        ownership.error = ("another capture of this video is still running; "
-                           "try again in a moment")
+            intent = _manual_capture_intent(key)
+            try:
+                ownership.lock = _ServerCaptureBackend.acquire_identity(key)
+            finally:
+                if intent is not None:
+                    intent.close()
+        except OSError as exc:
+            log.exception("capture identity lock unavailable for manual extraction")
+            ownership.error = (f"capture ownership unavailable ({type(exc).__name__}); "
+                               "try again in a moment")
+        if ownership.lock is None and ownership.error is None:
+            ownership.error = ("another capture of this video is still running; "
+                               "try again in a moment")
     try:
-        with ownership.process_slot():
-            if ownership.lock is not None and video_id:
+        # Inside the try from here on: the identity is released on every path.
+        if ownership.lock is not None and video_id and ownership.busy is None:
+            # 3.19.1: check right after the identity wait, before the slot: a save
+            # that finished while this request waited (or a conflict) answers now,
+            # even when another capture takes the slot the moment it is free.
+            ownership.recheck(video_id, ownership.corpus_row(video_id), existed_before=existed_before)
+        settled = ownership.conflict or (ownership.completed_while_waiting and ownership.reused)
+        with (ownership.process_slot(wait) if ownership.busy is None and not settled
+              else contextlib.nullcontext()):
+            if (ownership.lock is not None and video_id and ownership.busy is None
+                    and not settled):
                 ownership.recheck(video_id, ownership.corpus_row(video_id),
                                   existed_before=existed_before)
             yield ownership
     finally:
         if ownership.lock is not None:
             _ServerCaptureBackend.release_identity(key, ownership.lock)
+
+
+# 3.19.1: how long a save request waits for the capture slot before it is
+# queued (/extract) or answered "busy" (/extract/any's generic path). Found
+# 2026-12-08: one stalled transcription held the slot and every later save
+# hung until its client gave up.
+_EXTRACT_SLOT_WAIT_SEC = 10
+# The retry-queue code (last_error) of a save queued behind another save, and
+# what was running then, by pending id (process-local; the code persists).
+PENDING_CAPTURE_BUSY = "capture_busy"
+_pending_busy_notes: dict = {}
+_BUSY_PHASE_WORDS = {"metadata": "reading the link", "download": "downloading",
+                     "screenshots": "taking screenshots", "transcript": "transcribing",
+                     "write": "writing the note", "save": "saving", "comments": "reading comments"}
+
+
+def _mark_request_thread(url: str) -> None:
+    """The next manual capture of ``url`` on this thread is one someone
+    waits on (an MCP or CLI uoink_video call): it gets the bounded waits.
+    Used once."""
+    _ManualOwnership._pacing.request = url
+
+
+def _capture_slot_busy_note() -> str:
+    """Plain words for what holds the capture slot: the link, and since when."""
+    holder = _ManualOwnership.holder()
+    url = holder[1] if holder else None
+    since = holder[2] if holder else None
+    if not url:
+        # A followed source's new video takes the slot without a manual owner.
+        return "Another save is still running."
+    phase = None
+    try:
+        phase = next((entry.get("phase") for entry in _live_extracts_public()
+                      if entry.get("source_url") == url and entry.get("phase") != "waiting"), None)
+    except Exception:
+        phase = None
+    detail = ", ".join(part for part in (
+        _BUSY_PHASE_WORDS.get(phase) if phase else None,
+        f"since {str(since).replace('T', ' ')}" if since else None) if part)
+    return f"Another save is still running: {url}" + (f" ({detail})." if detail else ".")
+
+
+def _busy_reply(url: str, interval: int, long_video_mode: str, ownership) -> tuple[int, dict]:
+    """The answer for a save that could not start: this link already waits
+    in the retry queue (that row), or another save holds the slot (queued)."""
+    pending = getattr(ownership, "same_link", None)
+    if pending:
+        return 200, {"ok": True, "queued": True, "already_queued": True,
+                     "pending_id": pending["pending_id"], "retry_after": pending.get("retry_after"),
+                     "reason": "capture_busy", "busy": ownership.busy,
+                     "message": "This link already waits in the retry queue. Run uoink queue to see it."}
+    if pending is False:
+        # Another capture of this link (a playlist, a followed source) waits
+        # for the slot: it saves this link, so no second queue row.
+        return 503, {"ok": False, "retryable": True, "busy": ownership.busy,
+                     "error": (f"{ownership.busy} Uoink is about to save this link "
+                               "already. It shows up in your library when that is done.")}
+    return _queue_busy_capture(url, interval, long_video_mode, ownership.busy)
+
+
+def _queue_busy_capture(url: str, interval: int, long_video_mode: str,
+                        note: str) -> tuple[int, dict]:
+    """Put a save that could not get the capture slot into the retry queue
+    (the same queue as a rate limit) and answer right away."""
+    retry_after = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        pending_id, inserted = _get_index().enqueue_pending_once(
+            url, interval, retry_after, long_video_mode)
+    except Exception as e:
+        log.warning("POST /extract -> could not queue a busy save: %s", _sanitize_error(str(e)))
+        return 503, {"ok": False, "retryable": True, "busy": note,
+                     "error": f"{note} Try this one again when it finishes."}
+    if inserted:
+        _remember_pending_long_video_mode(pending_id, long_video_mode)
+        _pending_busy_notes[pending_id] = note
+        while len(_pending_busy_notes) > 500:
+            _pending_busy_notes.pop(next(iter(_pending_busy_notes)))
+        try:
+            # A code, not words: Library and Activity read it as "waiting".
+            _get_index().set_pending_error(pending_id, PENDING_CAPTURE_BUSY)
+        except Exception as e:
+            log.warning("POST /extract -> could not store the busy reason: %s",
+                        _sanitize_error(str(e)))
+    else:
+        existing = _get_index().get_pending(pending_id) or {}
+        retry_after = existing.get("retry_after") or retry_after
+        long_video_mode = existing.get("long_video_mode") or long_video_mode
+    log.info("POST /extract -> queued (capture busy) pending_id=%d", pending_id)
+    return 200, {
+        "ok": True, "queued": True, "pending_id": pending_id,
+        **({} if inserted else {"already_queued": True}),
+        "retry_after": retry_after, "reason": "capture_busy", "busy": note,
+        "long_video_mode": long_video_mode,
+        "message": (f"{note} This save waits in the retry queue and starts when that "
+                    "one is done. Run uoink queue to see it."),
+    }
 
 
 def _settle_source_capture(job_id: str, *, video_id: str | None,
@@ -17922,6 +18187,11 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
 
 def _pending_with_long_video_mode(row: dict) -> dict:
     shaped = dict(row)
+    if shaped.get("last_error") == PENDING_CAPTURE_BUSY:
+        # 3.19.1: waiting for another save, not a refusal. The UI reads reason.
+        shaped.update(reason=PENDING_CAPTURE_BUSY, last_error=None,
+                      busy=_pending_busy_notes.get(shaped.get("pending_id"))
+                      or "Another save was running when this one was saved.")
     persisted = shaped.get("long_video_mode")
     if persisted:
         shaped["long_video_mode"] = _normalize_long_video_mode(persisted)
@@ -18192,6 +18462,8 @@ def _retry_pending_one() -> bool:
         return True
     finally:
         idx.release_pending_cancel_event(pending_id, cancel_event)
+        import shelf_router
+        shelf_router.forget_hints(DATA_ROOT, [url], finished_only=True)
 
 
 def _retry_pending_delay(outcome: tuple[int | None, str], consecutive: int,
@@ -19089,6 +19361,64 @@ def _persist_reddit_thread(result: dict, *, topic: str | None = None):
         topic_classifier=_route_topic)
 
 
+def _handler_reply(handler, method, body: dict) -> tuple[int, dict]:
+    """Run a Handler method that answers with _send_json and return its
+    (status, payload) instead of sending it."""
+    replies = []
+    had_own = "_send_json" in vars(handler)
+    previous = vars(handler).get("_send_json")
+    handler._send_json = lambda status, payload: replies.append((status, payload)) or payload
+    try:
+        method(body)
+    finally:
+        if had_own:
+            handler._send_json = previous
+        else:
+            del handler._send_json
+    if not replies:
+        return 500, {"ok": False, "error": "The capture finished without a result."}
+    return replies[-1]
+
+
+def _x_note_fields(video_id) -> dict:
+    """The saved X note as the video answer names it (folder, slug, its
+    Markdown), so a caller that copies yoink_md after a save still can."""
+    try:
+        row = _get_index().get_yoink(video_id) or {}
+        corpus = Path(row["corpus_path"])
+        return {"folder": str(corpus.parent), "video_slug": row.get("slug") or corpus.parent.name,
+                "yoink_md": read_checked_bytes(DESKTOP_ROOT, corpus).decode("utf-8", "replace")}
+    except Exception:
+        return {}
+
+
+def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
+    """3.19.1: /extract/any (and so `uoink capture` and uoink_url) for an X
+    post. Save its text the way /extract/x does, then the video through
+    /extract when the post or an earlier post in its chain has one, as the
+    dashboard paste box does. An empty post goes to the video pipeline alone.
+
+    The answer keeps the shape /extract/any gave before: a saved video
+    answers as /extract does (``x_text`` names the text save); otherwise the
+    text save answers with its folder and Markdown, and ``video`` says what
+    happened to the video (queued or failed)."""
+    status, text = _handler_reply(handler, handler._handle_extract_x, body)
+    if not text.get("ok"):
+        if text.get("code") == "empty":
+            return _handler_reply(handler, handler._handle_extract, body)
+        return status, text
+    saved = {k: text.get(k) for k in ("video_id", "title", "tweets_captured")}
+    video_url = x_extractor.video_post_url(text.get("metadata"), body["url"])
+    if video_url:
+        video_status, video = _handler_reply(handler, handler._handle_extract,
+                                             dict(body, url=video_url))
+        if video.get("ok") is True and not video.get("queued"):
+            return video_status, dict(video, x_text=saved)
+        # The clipboard copy repeats the note with screenshots inlined.
+        text = dict(text, video={k: v for k, v in video.items() if k != "corpus_md_paste"})
+    return status, {**_x_note_fields(text.get("video_id")), **text}
+
+
 def _capture_hn_thread(body):
     url = body["url"]
     shelf, error = _shelf_from_body(body)
@@ -19110,7 +19440,7 @@ def _capture_hn_thread(body):
         log.exception("Hacker News thread save failed")
         saved = None
     if not saved:
-        return 500, {"ok": False, "error": "Could not save the Hacker News thread locally."}
+        return 500, {"ok": False, "code": "save_failed", "error": "Could not save the Hacker News thread locally."}
     return 200, {**result, "video_id": saved}
 
 
@@ -25273,10 +25603,10 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/extract/x persist failed")
             return self._send_json(500, {
                 "ok": False,
-                "error": "Captured the posts but couldn't save them locally."})
+                "code": "save_failed", "error": "Captured the posts but couldn't save them locally."})
         if not video_id:
             return self._send_json(500, {
-                "ok": False, "error": "Couldn't save the X posts."})
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
         _save_x_video_poster(video_id, result)
         log.info("POST /extract/x -> ok (%s, %d posts)",
                  video_id, result.get("tweets_captured", 0))
@@ -25326,10 +25656,10 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/extract/x-article persist failed")
             return self._send_json(500, {
                 "ok": False,
-                "error": "Read the article but couldn't save it locally."})
+                "code": "save_failed", "error": "Read the article but couldn't save it locally."})
         if not video_id:
             return self._send_json(500, {
-                "ok": False, "error": "Couldn't save the X article."})
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X article."})
         log.info("POST /extract/x-article -> ok (%s, %d images)",
                  video_id, result.get("image_count", 0))
         return self._send_json(200, {
@@ -27662,8 +27992,10 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             return self._send_json(400, {"ok": False, "error": err})
         try:
-            changed = _get_index().cancel_pending(pending_id)
-            if not changed and _get_index().pending_status(pending_id) == "publishing":
+            idx = _get_index()
+            row = idx.get_pending(pending_id)
+            changed = idx.cancel_pending(pending_id)
+            if not changed and idx.pending_status(pending_id) == "publishing":
                 return self._send_json(409, {
                     "ok": False,
                     "error": "Publication has started; it is too late to cancel this capture.",
@@ -27677,6 +28009,9 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False,
                 "error": "pending row not found or already terminal",
             })
+        import shelf_router
+        if row:
+            shelf_router.forget_hints(DATA_ROOT, [row["url"]], finished_only=True)
         _pending_long_video_mode(pending_id, remove=True)
         log.info("queue cancel: pending_id=%d", pending_id)
         self._send_json(200, {"ok": True})
@@ -27733,7 +28068,7 @@ class Handler(BaseHTTPRequestHandler):
         if not canonical:
             return self._send_json(400, {
                 "ok": False,
-                "error": ("URL must be http(s) with a valid hostname "
+                "code": "invalid_url", "error": ("URL must be http(s) with a valid hostname "
                           "(yt-dlp accepts 1,800+ sites; the helper "
                           "filters attacker-shaped inputs)")})
         if _shelf_from_body(body, remember_url=canonical)[1]:
@@ -27747,6 +28082,9 @@ class Handler(BaseHTTPRequestHandler):
                         PLATFORM_TIKTOK, PLATFORM_INSTAGRAM):
             body = dict(body)
             body["url"] = canonical
+            if platform == PLATFORM_TWITTER and (_read_settings() or {}).get("x_text_capture_enabled"):
+                # 3.19.1: an X post saves its text first, then its video.
+                return self._send_json(*_capture_x_post_any(self, body))
             return self._handle_extract(body)
 
         if _platform.sys.platform == "darwin" and _platform.mac_bundle_contents() is not None:
@@ -27754,6 +28092,7 @@ class Handler(BaseHTTPRequestHandler):
                 canonical = source_subscriptions.check_public_http_url(canonical)
             except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
                 return self._send_json(400, {"ok": False, "error": f"URL refused or unreachable: {e}",
+                                            **source_subscriptions.capture_network_facts(e),
                                             "url": canonical, "platform": platform})
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
@@ -27764,13 +28103,19 @@ class Handler(BaseHTTPRequestHandler):
         # so the user gets a useful message rather than a generic 500.
         log.info("POST /extract/any (generic) url=%s -> running", canonical)
         DESKTOP_ROOT.mkdir(parents=True, exist_ok=True)
+        busy = None
         try:
-            with _ManualOwnership().process_slot():
-                metadata = _fetch_metadata(canonical)
+            owner = _ManualOwnership()
+            if hasattr(owner, "url"):
+                owner.url = canonical  # named to a save that waits behind this one
+            # 3.19.1: wait a few seconds for the slot, then say what is running.
+            with owner.process_slot(globals().get("_EXTRACT_SLOT_WAIT_SEC", 10)):
+                busy = getattr(owner, "busy", None)
+                metadata = None if busy else _fetch_metadata(canonical)
         except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
             return self._send_json(400, {
                 "ok": False, "error": f"URL refused or unreachable: {e}",
-                "url": canonical, "platform": platform})
+                **source_subscriptions.capture_network_facts(e), "url": canonical, "platform": platform})
         except subprocess.CalledProcessError as e:
             detail = friendly_error(e) if callable(globals().get(
                 "friendly_error")) else str(e)
@@ -27780,7 +28125,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log.exception("/extract/any (generic) metadata failed")
             return self._send_json(500, {
-                "ok": False, "error": str(e),
+                "ok": False, "error": str(e), **source_subscriptions.capture_network_facts(e),
+                "url": canonical, "platform": platform})
+        if busy:
+            log.info("POST /extract/any (generic) -> 503 (capture slot busy)")
+            return self._send_json(503, {
+                "ok": False, "retryable": True, "busy": busy,
+                "error": f"{busy} Try this one again when it finishes.",
                 "url": canonical, "platform": platform})
 
         title = metadata.get("title") or "Untitled"
@@ -27890,6 +28241,7 @@ class Handler(BaseHTTPRequestHandler):
                 "corpus_path": str(corpus_path),
                 "sidecar_path": str(sidecar_path),
                 "metadata_json": json.dumps({
+                    "url": canonical,
                     "platform": platform,
                     "author": _auth,
                     "duration_seconds": sidecar["duration_seconds"],
@@ -27899,12 +28251,10 @@ class Handler(BaseHTTPRequestHandler):
                     "upload_date": sidecar["upload_date"],
                 }),
             }, content=("\n".join(corpus_lines)[:65000]))
-        except index.sqlite3.IntegrityError as e:
-            log.exception("/extract/any generic identity conflict")
-            return self._send_json(500, {"ok": False, "error": str(e),
-                                         "folder": str(folder)})
         except Exception as e:
             log.warning("/extract/any generic upsert_yoink failed: %s", e)
+            return self._send_json(500, {"ok": False, "code": "save_failed",
+                                         "error": str(e), "folder": str(folder)})
 
         return self._send_json(200, {
             "ok": True,
@@ -28095,6 +28445,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(200, {
                         "ok": True, "queued": True, **pending,
                         **moments.add(idx, video_id, pin, pending_id=pending["pending_id"])})
+            if getattr(ownership, "busy", None):
+                # 3.19.1: this link is still being saved, or another save holds
+                # the slot (a long download or a transcription). Answer now:
+                # queued, already queued, or already saving. A pin on a video
+                # that is already saved was answered just above.
+                status, reply = _busy_reply(url, interval, long_video_mode, ownership)
+                if video_id and reply.get("pending_id"):
+                    reply.update(moments.add(_get_index(), video_id, pin,
+                                             pending_id=reply["pending_id"]))
+                return self._send_json(status, reply)
             if ownership.completed_while_waiting and ownership.reused:
                 _record_single_extract_job(url, started_at, result=ownership.reused)
                 log.info("POST /extract -> ok (reused capture of %s)", ownership.already_captured)
@@ -28215,6 +28575,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": msg,
                     "error_detail": detail,
                     "failure_phase": failure_phase,
+                    **source_subscriptions.capture_network_facts(e, phase=failure_phase),
                     "job_id": (job or {}).get("id"),
                 })
 

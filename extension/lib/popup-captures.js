@@ -23,7 +23,8 @@
     const waiting = !failed && !done && !cancelled && (["queued", "pending"].includes(state) || index === 1);
     const label = done ? "Done" : cancelled ? "Cancelled" : failed
       ? (index < 0 ? "Failed" : `Failed at ${STEPS[index]} (${index + 1} of 5)`)
-      : waiting ? "Waiting · one YouTube capture at a time"
+      : waiting ? (row.reason === "capture_busy" ? "Waiting · another save is running"
+        : "Waiting · one YouTube capture at a time")
       : ["Capturing", index < 0 ? "" : `${STEPS[index]} (${index + 1} of 5)`].filter(Boolean).join(" · ");
     return { index, failed, done, waiting, cancelled, label,
       segments: STEPS.map((_, i) => done ? "done" : cancelled ? "todo"

@@ -11,6 +11,7 @@ from html import unescape
 from urllib.parse import parse_qs, urlsplit
 
 import article_extractor as article
+import source_subscriptions
 from reddit_extractor import DEFAULT_DEPTH_LIMIT, MAX_COMMENTS, USER_AGENT
 
 SOURCE_TYPE = "hn_thread"
@@ -66,12 +67,11 @@ def _fetch_item(item):
         conn.request("GET", f"/api/v1/items/{item}",
                      headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
         resp = conn.getresponse()
-        if resp.status == 404:
-            raise ValueError("Algolia could not find this Hacker News item.")
-        if resp.status == 429:
-            raise ValueError("Algolia is rate-limiting requests. Try again in a minute.")
         if resp.status != 200:
-            raise ValueError(f"Algolia returned HTTP {resp.status} for this Hacker News item.")
+            message = {404: "Algolia could not find this Hacker News item.",
+                       429: "Algolia is rate-limiting requests. Try again in a minute."}.get(
+                           resp.status, f"Algolia returned HTTP {resp.status} for this Hacker News item.")
+            raise source_subscriptions.ServiceError("fetch_failed", message, http_status=resp.status)
         raw = bytearray()
         deadline = time.monotonic() + TIMEOUT
         while len(raw) <= MAX_BYTES:
@@ -83,10 +83,10 @@ def _fetch_item(item):
             raw.extend(chunk)
         if len(raw) > MAX_BYTES:
             raise ValueError("This Hacker News thread exceeds the download limit.")
-    except TimeoutError:
-        raise ValueError("Algolia took too long to return the Hacker News thread.") from None
-    except (OSError, http.client.HTTPException):
-        raise ValueError("Could not reach the Hacker News API at hn.algolia.com.") from None
+    except TimeoutError as exc:
+        raise ValueError("Algolia took too long to return the Hacker News thread.") from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise ValueError("Could not reach the Hacker News API at hn.algolia.com.") from exc
     finally:
         conn.close()
     try:
@@ -270,7 +270,10 @@ def extract_hn_thread(url):
         return _render(story, focus)
     except article.ExtractionLimit:
         return {"ok": False, "code": "parse_failed", "error": "This thread exceeds the text processing limit."}
+    except source_subscriptions.ServiceError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc), **exc.details}
     except ValueError as exc:
-        return {"ok": False, "code": "fetch_failed", "error": str(exc)}
+        return {"ok": False, "code": "fetch_failed", "error": str(exc),
+                **source_subscriptions.capture_network_facts(exc.__cause__)}
     except (TypeError, AttributeError, KeyError, OverflowError, OSError):
         return {"ok": False, "code": "parse_failed", "error": "Algolia returned invalid thread data."}

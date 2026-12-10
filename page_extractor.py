@@ -512,7 +512,7 @@ def extract_page(idx, url: str, *,
     initial URL admission check for the optional browser fallback."""
     canonical = normalize_page_url(url)
     if not canonical:
-        return {"ok": False,
+        return {"ok": False, "code": "invalid_url",
                 "error": ("url must be http(s) with a valid hostname")}
     if render_mode not in _RENDER_MODES:
         return {"ok": False,
@@ -526,15 +526,18 @@ def extract_page(idx, url: str, *,
         canonical, render_mode=render_mode, include_screenshot=include_screenshot,
         follow_links_depth=depth, check_url=check_url, http_open=http_open,
         redirect_allowed=(lambda target: host_is_allowed(idx, target)) if enforce_allowlist else None)
+    source_url = result.get("fetched_url") or canonical
+    if source_url != canonical:
+        result["final_url"] = source_url
     # Honest handling of X's login/nojs wall: a plain fetch of an x.com
     # Article or page comes back as "JavaScript is not available", not the
     # content. Fail cleanly with actionable copy instead of persisting the
     # wall as a junk uoink (the v3.3.2 behaviour Ryan hit).
-    if ((result.get("ok") and _is_x_login_wall(canonical, result)) or
-            (urlparse(canonical).hostname in _X_HOSTS and
+    if ((result.get("ok") and _is_x_login_wall(source_url, result)) or
+            (urlparse(source_url).hostname in _X_HOSTS and
              "JavaScript page" in result.get("diagnostic", ""))):
         import x_article_extractor  # lazy: keeps this module's import graph flat
-        article = x_article_extractor.canonical_article_url(canonical)
+        article = x_article_extractor.canonical_article_url(source_url)
         wall = {
             **result,
             "ok": False,
@@ -557,7 +560,7 @@ def extract_page(idx, url: str, *,
         # 3.18: say what the fetch got, and offer the page the way the user's
         # browser shows it (the extension's Uoink this page reads that tab).
         state = page_state(result.get("diagnostic") or "")
-        result.update(page_state=state, open_url=canonical, error=PAGE_STATE_COPY[state])
+        result.update(page_state=state, open_url=source_url, error=PAGE_STATE_COPY[state])
     return result
 
 
@@ -584,14 +587,41 @@ def page_state(diagnostic: str) -> str:
 
 def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
     """The sole static fetch boundary; admission and redirects stay in policy."""
+    chain = [url]
+
+    def admit_redirect(target):
+        # Runs after the address checks that need no DNS lookup and before the
+        # target is resolved: nothing refused here is ever looked up.
+        parsed = urlparse(target)
+        if urlparse(chain[-1]).scheme == "https" and parsed.scheme == "http":
+            raise source_subscriptions.ServiceError("page_redirect", "This page redirects from HTTPS to HTTP.")
+        if target in chain:
+            raise source_subscriptions.ServiceError("page_redirect", "This page has a redirect loop.")
+        if len(chain) > 5:
+            raise source_subscriptions.ServiceError("page_redirect", "This page has more than 5 redirects.")
+        if redirect_allowed is not None and not redirect_allowed(target):
+            if not normalize_page_url(target):
+                # A trailing-dot or non-ASCII host: the allowlist cannot name it,
+                # so "save it" or "allow it" advice could never work.
+                raise source_subscriptions.ServiceError(
+                    "page_redirect", "This page redirects to an address Uoink cannot open.")
+            address = parsed._replace(params="", query="", fragment="").geturl()
+            shown = address[:200]
+            if shown == address:
+                message = f"This page moved to {shown}. Save that link instead, or allow {parsed.hostname} first."
+            else:
+                message = f"This page moved to an address beginning with {shown}. Open the original link in your browser to copy the full address."
+            raise source_subscriptions.ServiceError("page_redirect", message, redirect_url=shown)
+        chain.append(target)
+
     try:
         with (http_open or source_subscriptions.public_http_open)(
                 url, headers={"User-Agent": _USER_AGENT},
                 timeout=_PAGE_FETCH_TIMEOUT_SEC,
-                **({"redirect_allowed": redirect_allowed} if redirect_allowed else {})) as resp:
+                check_public_redirect=admit_redirect) as resp:
             if resp.status != 200:
                 return None, {"fetched_at": _now_iso(), "fetched_url": url}, {"code": "upstream_http_error",
-                                        "error": f"upstream returned HTTP {resp.status}"}
+                                        "http_status": resp.status, "error": f"upstream returned HTTP {resp.status}"}
             raw = resp.read(_PAGE_MAX_BYTES + 1)
             final_url = resp.geturl() if hasattr(resp, "geturl") else url
         if len(raw) > _PAGE_MAX_BYTES:
@@ -599,8 +629,17 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
                 "code": "page_fetch_too_large", "error": "page exceeds the fetch byte limit"}
         return raw, {"fetched_at": _now_iso(), "fetched_url": final_url}, None
     except Exception as exc:
+        if isinstance(exc, source_subscriptions.ServiceError) and exc.code == "page_redirect":
+            return None, {}, {"code": exc.code, "error": str(exc), **exc.details}
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+            if 300 <= exc.code < 400:
+                return None, {}, {"code": "page_redirect", "error": "This page redirects to an address Uoink cannot open."}
+        if isinstance(exc, ValueError):
+            return None, {}, {"code": "page_fetch_failed", "error": "The page returned an invalid address or response."}
         return None, {}, {
             "code": getattr(exc, "code", None) or "page_fetch_failed",
+            **source_subscriptions.capture_network_facts(exc),
             "error": (f"fetch failed: {exc}")[:240]}
 
 
@@ -651,7 +690,9 @@ def _extract_article_page(url, *, render_mode, include_screenshot,
     if "login or paywall" in primary.get("diagnostic", ""):
         return primary
     script_backed = bool(re.search(br"<script\b", raw, re.I))
-    if _CRAWL4AI_AVAILABLE:
+    # The browser would navigate again outside the pinned redirect chain.
+    # For a moved page, use the bytes already admitted for its destination.
+    if _CRAWL4AI_AVAILABLE and fetch_info["fetched_url"] == url:
         try:
             (check_url or source_subscriptions.check_public_http_url)(url)
         except source_subscriptions.ServiceError as exc:
@@ -680,7 +721,7 @@ def _extract_article_page(url, *, render_mode, include_screenshot,
         except Exception as exc:
             label({"ok": False, "diagnostic": f"browser extractor failed: {type(exc).__name__}"}, ENGINE_CRAWL4AI)
 
-    result = _extract_stdlib(url, include_screenshot=include_screenshot, html=raw)
+    result = _extract_stdlib(fetch_info["fetched_url"], include_screenshot=include_screenshot, html=raw)
     result["metadata"] = {**(result.get("metadata") or {}), **primary.get("metadata", {})}
     result["title"] = primary.get("title") or result.get("title")
     diagnostic = (primary.get("diagnostic") if primary.get("code") == "article_body_not_found"
@@ -914,7 +955,7 @@ def persist_page_yoink(idx, extract_result: dict, *,
     md = extract_result.get("markdown") or ""
     metadata = extract_result.get("metadata") or {}
     provenance = {key: extract_result[key] for key in (
-        "extraction_engine", "extraction_version", "fetched_at", "fetched_url", "extraction_attempts",
+        "extraction_engine", "extraction_version", "fetched_at", "fetched_url", "final_url", "extraction_attempts",
         "article_status", "article_text_length", "output_truncated", "diagnostic")
         if key in extract_result}
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
@@ -973,6 +1014,9 @@ def persist_page_yoink(idx, extract_result: dict, *,
         sidecar_path = folder / f"{stem}.json"
         attribution = ""
         if source_type == SOURCE_TYPE_PAGE:
+            final_link = article_extractor.safe_link(provenance.get("final_url"), url)
+            if final_link:
+                attribution += f"Redirected to: {final_link}\n\n"
             for label, key in (("Author", "author"), ("Published", "published_date"), ("Site", "site_name")):
                 if metadata.get(key):
                     attribution += f"**{label}:** {article_extractor._escape(str(metadata[key]))}\n\n"

@@ -30,8 +30,11 @@ uoink get "ITEM_ID_FROM_SEARCH"
 uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
-CLI calls print one JSON envelope. Exit 0 means `ok: true`, 1 means a refusal
-or failure, and 2 means invalid CLI usage. Diagnostics go to stderr. Use JSON
+Check links before a batch with `uoink has`, and use `uoink shelves counts` for shelf totals.
+CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
+3 means a lookup found a missing link, and 4 means a save is queued or retryable.
+The [CLI reference](https://github.com/ryanbiddy/uoink/blob/main/docs/cli.md) covers save results and shell quoting.
+Diagnostics go to stderr. Use JSON
 for evidence; `--text` is a short display that may truncate content.
 For complex arguments, write a JSON object to a temporary file and run:
 

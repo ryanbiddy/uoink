@@ -94,8 +94,8 @@ def test_capture_shelf_is_remembered_for_the_capture(tmp_path):
     fake = SimpleNamespace(DATA_ROOT=tmp_path, _classify_capture_url=lambda url: {
         "ok": True, "source": "youtube_video", "canonical": "https://www.youtube.com/watch?v=abcdefghijk"})
     ns = cli.parser().parse_args(["capture", "https://youtu.be/abcdefghijk", "--shelf", "Synth patches"])
-    assert cli.friendly_call(ns, fake) == ("uoink_video", {"url": "https://www.youtube.com/watch?v=abcdefghijk"})
-    assert shelf_router.hint_for(tmp_path, "https://youtu.be/abcdefghijk") == "Synth patches"
+    assert cli.friendly_call(ns, fake) == ("uoink_video", {"url": "https://www.youtube.com/watch?v=abcdefghijk",
+                                                         "shelf": "Synth patches"})
     playlist = SimpleNamespace(DATA_ROOT=tmp_path, _classify_capture_url=lambda url: {
         "ok": True, "source": "youtube_playlist", "canonical": "https://www.youtube.com/playlist?list=PLx"})
     with pytest.raises(cli.UsageError):

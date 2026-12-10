@@ -120,12 +120,15 @@ def test_saves_import_refuses_private_profile(tmp_path):
 def test_page_capture_supplies_redirect_allowlist(monkeypatch):
     import page_extractor as pages
     first = "https://example.com/story"
-    monkeypatch.setattr(pages, "host_is_allowed", lambda idx, url: url == first)
-    transport = Mock(side_effect=OSError("offline fixture"))
-    pages.extract_page(None, first, http_open=transport)
-    allowed = transport.call_args.kwargs["redirect_allowed"]
-    assert allowed(first)
-    assert not allowed("https://another.example/story")
+    next_page = "https://example.com/next"
+    other = "https://another.example/story"
+    monkeypatch.setattr(pages, "host_is_allowed", lambda idx, url: url in (first, next_page))
+    def transport(url, *, check_public_redirect, **kwargs):
+        check_public_redirect(next_page)
+        check_public_redirect(other)
+        pytest.fail("unapproved redirect was accepted")
+    result = pages.extract_page(None, first, http_open=transport)
+    assert not result["ok"] and result["redirect_url"] == other
 
 
 @pytest.mark.parametrize("address", [

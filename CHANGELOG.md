@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Added
+
+- Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
+- Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
+- Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
+
+### Fixed
+
+- A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
+- When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
+- Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.
+- `uoink capture` and the `uoink_url` tool save an X post's text instead of failing with "This X post has no video to save". A post with a video saves the text and the video, like the dashboard paste box.
+- Saving an X thread stops reading earlier posts after a minute and keeps what it has. The saved note says the earlier posts were cut short.
+- A save that starts while another save is still downloading or transcribing no longer waits with no answer. It goes into the retry queue right away (`uoink queue` lists it), and the reply names the save that is running and since when. Library and Activity show it as waiting, with that note.
+- When a transcription stops making progress, Uoink ends it, keeps the downloaded video and leaves a note in the folder saying what happened. Press **Finish** in Settings, Library health to complete the save from those files.
+
 ## [3.19.0] - 2026-12-05
 
 ### Added

@@ -111,7 +111,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 - **MCP server:** a local MCP server with 99 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 36 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
 - **One launch line for any MCP client:** `"command": "uoink", "args": ["mcp"]`. [Setup by client](docs/connect-your-agent.md#one-launch-command-for-any-mcp-client)
 - **HTTP and OpenAPI:** the same tools at `http://127.0.0.1:5179/mcp/v1` (send the `X-Uoink-Token` header) and an OpenAPI 3.1 surface. Local OpenAPI-capable agents and scripts can drive the same tools through `/openapi/v1/spec.json` and `POST /tools/<name>`.
-- **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running.
+- **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running. [CLI commands and exit codes](docs/cli.md).
 - **Skill:** a [portable skill](skills/uoink/SKILL.md) for finding saved evidence, citing timestamps and capturing links. Clients that support Agent Skills can load the same file next to the MCP tools or use its CLI commands (Claude Code, Codex, pi, Hermes Agent and OpenClaw).
 - **Research:** [video deep research](docs/research.md) finds sources, checks quotes and timestamps, and publishes a cited report. Six playbooks run over saved captures with no API key and no network calls: `outlier-posts`, `transcript-intel`, `comment-mining`, `creator-teardown`, `repurpose-pack` and `thesis-check`.
 - **Agents installing Uoink for someone:** follow [llms-install.md](llms-install.md).

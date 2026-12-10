@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import hashlib
 import http.client
 import io
@@ -668,9 +669,10 @@ class FetchResponse:
 class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate every redirect target: http(s) only, no private addresses."""
 
-    def __init__(self, follow_redirects=True, redirect_allowed=None):
+    def __init__(self, follow_redirects=True, redirect_allowed=None, check_public_redirect=None):
         self.follow_redirects = follow_redirects
         self.redirect_allowed = redirect_allowed
+        self.check_public_redirect = check_public_redirect
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.follow_redirects:
@@ -678,6 +680,13 @@ class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
         try:
             if self.redirect_allowed is not None and not self.redirect_allowed(newurl):
                 return None
+            newurl = newurl.partition("#")[0]
+            if self.check_public_redirect is not None:
+                # Refusals that need no DNS lookup come first, then the
+                # caller's own policy: a target either refuses is never resolved.
+                newurl = newurl.strip()
+                _check_host_name(_connection_host(newurl, _parse_http_url(newurl)))
+                self.check_public_redirect(newurl)
             newurl, host, addresses = _admit_public_http_url(newurl)
             new = super().redirect_request(req, fp, code, msg, headers, newurl)
             if new is not None:
@@ -751,11 +760,33 @@ def _check_resolved_host(host: str) -> list[str]:
     these. Keep host admission at this seam so localhost fixture servers can
     inject a narrowly scoped allowance alongside _reject_private_ip in tests.
     """
-    name = host
+    _check_host_name(host)
+    try:
+        # Resolve the name exactly as the connection will (trailing dots
+        # included). getaddrinfo IDNA-encodes it first: an empty or over-long
+        # label such as a..b raises UnicodeError, a ValueError, not gaierror.
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise ServiceError("feed_unreachable", f"DNS resolution failed: {exc.errno}")
+    except ValueError:
+        fail("unsupported_source", "Malformed URL host is refused")
+    if not infos:
+        fail("feed_unreachable", "DNS resolution returned no addresses")
+    addresses = []
+    for info in infos:
+        address = info[4][0]
+        _reject_private_ip(address)
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+def _check_host_name(host: str) -> None:
+    """Refuse host names that are not public on their face, with no DNS lookup."""
     try:
         # Name checks use the IDNA form getaddrinfo resolves, so fullwidth or
         # other compatibility spellings of localhost or an IP literal count.
-        host = name.encode("idna").decode("ascii")
+        host = host.encode("idna").decode("ascii")
     except ValueError:
         fail("unsupported_source", "Malformed URL host is refused")
     host = host.rstrip(".")
@@ -771,24 +802,8 @@ def _check_resolved_host(host: str) -> list[str]:
             fail("unsupported_source", "IP-literal targets are refused")
     else:
         fail("unsupported_source", "IP-literal targets are refused")
-    try:
-        # Resolve the name exactly as the connection will (trailing dots
-        # included). getaddrinfo IDNA-encodes it first: an empty or over-long
-        # label such as a..b raises UnicodeError, a ValueError, not gaierror.
-        infos = socket.getaddrinfo(name, None)
-    except socket.gaierror as exc:
-        raise ServiceError("feed_unreachable", f"DNS resolution failed: {exc.errno}")
-    except ValueError:
-        fail("unsupported_source", "Malformed URL host is refused")
-    if not infos:
-        fail("feed_unreachable", "DNS resolution returned no addresses")
-    addresses = []
-    for info in infos:
-        address = info[4][0]
-        _reject_private_ip(address)
-        if address not in addresses:
-            addresses.append(address)
-    return addresses
+    if "." not in host or host.lower().endswith((".internal", ".local", ".home.arpa")):
+        fail("unsupported_source", "Internal network names are refused")
 
 
 def check_public_http_url(url: str) -> str:
@@ -835,10 +850,32 @@ def _connection_host(url: str, parsed: urllib.parse.ParseResult) -> str:
     return host
 
 
+def capture_network_facts(exc, *, phase=None) -> dict:
+    """Carry facts available at the fetch boundary into the save result."""
+    if isinstance(exc, ServiceError):
+        status = exc.details.get("http_status")
+        return {"http_status": status} if isinstance(status, int) else {}
+    if isinstance(exc, urllib.error.HTTPError):
+        return {"http_status": exc.code}
+    if isinstance(exc, urllib.error.URLError):
+        exc = exc.reason
+        if isinstance(exc, OSError) and exc.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}:
+            return {"network_error": type(exc).__name__}
+    if isinstance(exc, (TimeoutError, ConnectionError, socket.gaierror)):
+        return {"network_error": type(exc).__name__}
+    if phase == "download":
+        import subprocess
+        if isinstance(exc, subprocess.TimeoutExpired) or isinstance(
+                getattr(exc, "__cause__", None), subprocess.TimeoutExpired):
+            return {"network_error": "TimeoutExpired"}
+    return {}
+
+
 def public_http_open(url: str, *, headers: dict | None = None,
                      timeout: float = FEED_FETCH_TIMEOUT_SEC,
                      method: str = "GET", follow_redirects: bool = True,
-                     redirect_allowed: Callable[[str], bool] | None = None):
+                     redirect_allowed: Callable[[str], bool] | None = None,
+                     check_public_redirect: Callable[[str], None] | None = None):
     """Open HTTP(S) with the shared public-network and redirect policy.
 
     Callers own/close the response and keep their existing body budgets.
@@ -846,14 +883,16 @@ def public_http_open(url: str, *, headers: dict | None = None,
     there is no environment or settings switch to relax production checks.
     Every hop connects directly to the addresses checked for it: system and
     environment proxies are not used, since a proxy would resolve again.
-    An optional redirect predicate can refuse a host before DNS lookup.
+    redirect_allowed can refuse a host before DNS lookup. check_public_redirect
+    may raise to refuse a redirect target: it runs after the checks that need no
+    DNS lookup and before the target is resolved, admitted and pinned.
     Callers with a request budget may disable automatic redirects and reopen
     each Location through this function, counting and pacing every hop.
     """
     url, host, addresses = _admit_public_http_url(url)
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler(),
-        _BoundedRedirectHandler(follow_redirects=follow_redirects, redirect_allowed=redirect_allowed))
+        _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect))
     request = urllib.request.Request(url, headers=headers or {}, method=method)
     _pin_request(request, host, addresses)
     return opener.open(request, timeout=timeout)

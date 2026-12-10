@@ -24,6 +24,7 @@ from tests.test_c01_mcp_stdio import CORE_STDIO_TOOLS, ROOT, _StdioClient, _isol
 from tests.mcp_wire import StdioClient
 from tests.test_discovery_queue import _run_stdio
 from tests.test_library_adapters import mcp_call, post, valid_pin_operation
+from tests.test_shelf_hand_set import helper, page_result
 
 
 def call(name, args):
@@ -159,25 +160,28 @@ def test_only_the_dashboard_can_add_a_site(local_backend):
     assert not pages.host_is_allowed(local_backend, "https://other.github.io/")
 
 
-def test_registry_handlers_run_on_the_event_loop_like_v391(monkeypatch):
+def test_registry_handlers_run_on_the_event_loop_like_v391(monkeypatch, helper):
     # Registry handlers share one Index connection with the Library read,
     # prompt and resource handlers, which run on the event loop. A worker
     # thread would let them interleave, so non-discovery handlers run on the
     # loop thread, one at a time, as the v3.9.1 FastMCP tools did.
     seen = {}
 
-    def page(args):
+    def page(index, url, **kwargs):
         seen["page"] = threading.get_ident()
-        return {"ok": True}
+        return page_result(url)
 
-    monkeypatch.setitem(tools.TOOL_REGISTRY, "uoink_page",
-                        replace(tools.TOOL_REGISTRY["uoink_page"], handler=page, rate_limiter=None))
+    monkeypatch.setattr(server.page_extractor, "extract_page", page)
+    monkeypatch.setattr(tools, "_backend", server)
+    spec = tools.TOOL_REGISTRY["uoink_page"]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, spec.name, replace(spec, rate_limiter=None))
     handler = handler_for(uoink_mcp.mcp, "tools/call")
 
     async def exercise():
         seen["loop"] = threading.get_ident()
         response = await handler(types.CallToolRequest(
-            method="tools/call", params=types.CallToolRequestParams(name="uoink_page", arguments={})))
+            method="tools/call", params=types.CallToolRequestParams(
+                name="uoink_page", arguments={"url": "https://example.test/article"})))
         assert not response.is_error
     _run_stdio(exercise())
     assert seen["page"] == seen["loop"]

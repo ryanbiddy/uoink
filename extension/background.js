@@ -1506,9 +1506,11 @@ async function runExtractJob(job) {
       message = `${saved}, but X cut the text short. Open the post on X and Uoink it from the page to save all of it.`;
     }
     let followUp = null;
-    if (data.metadata && data.metadata.has_video) {
+    // The post holding the video (a quoted video saves from the pasted post).
+    const videoUrl = globalThis.YoinkUI.xVideoPostUrl(data.metadata, job.url);
+    if (videoUrl) {
       try {
-        const video = await enqueuePopupCapture({ route: "video", url: job.url,
+        const video = await enqueuePopupCapture({ route: "video", url: videoUrl,
           interval: job.interval, title: `Video from ${data.title || job.title || "X post"}`, saveOnly: true });
         message = video.ok ? `${saved} + queued the video.`
           : `${saved}. Video not queued: ${video.error}`;
@@ -1537,6 +1539,21 @@ async function runExtractJob(job) {
     const message = STC.pinnedMessage(data, queuedMessage(data));
     if (STC.pinnedMessage(data)) await notify("Moment pinned", message);
     await publishPopupResult(job, { ok: true, queued: true, message });
+    return;
+  }
+  // 3.19.1: a right-clicked X post saved its text; say what happened to its
+  // video when that half was queued or did not save.
+  if (job.useExtractAny && data.video && typeof data.video === "object") {
+    const count = Number(data.tweets_captured) || 1;
+    const saved = `Saved ${count} post${count === 1 ? "" : "s"}`;
+    const video = data.video;
+    const message = video.queued
+      ? `${saved}. Video: ${queuedMessage(video)}`
+      : video.ok === false
+        ? `${saved}. Video: ${STC.describeFailure(video) || video.error || "it didn't save."}`
+        : `${saved} and the video.`;
+    notify("Posts saved", message);
+    await publishPopupResult(job, { ok: true, message });
     return;
   }
 

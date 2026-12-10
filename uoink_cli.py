@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from contextlib import redirect_stdout
+from collections import Counter
+from contextlib import closing, redirect_stdout
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -34,6 +36,8 @@ HELP_DESCRIPTION = (
     "Run 'uoink <command> --help' for one command."
 )
 
+EXIT_HELP = "Exit 0 OK, 1 failed, 2 usage, 3 missing, 4 pending. See docs/cli.md."
+
 TOOLSETS = ("full", "core", "search", "research")
 BACKFILL_ACTIONS = ("status", "start", "pause", "resume")
 BACKFILL_ROUTE = "/library/transcript-backfill"
@@ -55,10 +59,12 @@ def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--text", dest="text_output", action="store_true", default=argparse.SUPPRESS,
                         help="print results as readable text")
-    root = Parser(prog="uoink", parents=[common], description=HELP_DESCRIPTION,
+    root = Parser(prog="uoink", parents=[common], description=HELP_DESCRIPTION, epilog=EXIT_HELP,
                   formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = root.add_subparsers(dest="command", metavar="<command>")
     def command(name, **kw):
+        if name in ("call", "capture", "has"):
+            kw["epilog"] = EXIT_HELP
         return sub.add_parser(name, parents=[common], **kw)
     listing = command("tools", help="list available tools")
     listing.add_argument("--toolset", choices=TOOLSETS, default="full", help="which tools to list (default full)")
@@ -75,6 +81,10 @@ def parser():
     capture = command("capture", help="save a video, playlist, post or page")
     capture.add_argument("url", help="video, playlist, post or page link")
     capture.add_argument("--shelf", help="put the save on this shelf instead of picking one")
+    has = command("has", help="check which links are already saved")
+    has.add_argument("urls", nargs="*", metavar="URL")
+    has.add_argument("--file", type=Path, help="read one link per line")
+    has.add_argument("--shelf", help="only match items on this shelf")
     recent = command("recent", help="list the newest items in your library")
     recent.add_argument("--limit", type=int, default=20, help="most items to show (default 20)")
     queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
@@ -128,6 +138,7 @@ def parser():
                                   "Moves change the shelf in the library, the search index and the saved\n"
                                   "notes. Folders on disk stay where they are.")
     shelves_sub = shelves.add_subparsers(dest="shelves_command", required=True, metavar="<action>")
+    shelves_sub.add_parser("counts", parents=[common], help="count saved items on each shelf")
     tidy = shelves_sub.add_parser("tidy", parents=[common],
                                   help="propose a shelf and a reason for each save on Uncategorized")
     tidy.add_argument("--limit", type=int, default=2000, help="most saves to look at, 1-5000 (default 2000)")
@@ -297,16 +308,13 @@ def friendly_call(ns, server):
     if not route.get("ok") or route["source"] not in CAPTURE_TOOLS:
         raise UsageError(route.get("note") or "unsupported capture URL")
     name, key = CAPTURE_TOOLS[route["source"]]
+    single_save = name not in ("uoink_playlist", "add_podcast_feed")
+    args = {key: route["canonical"]}
     if getattr(ns, "shelf", None):
-        if route["source"] in ("youtube_playlist", "podcast_feed"):
+        if not single_save:
             raise UsageError("--shelf works for one save at a time, not a playlist or podcast feed")
-        # The capture tools route through server._route_topic, which reads
-        # this hint first, so the save lands on the named shelf. It is the
-        # user's own pick, so it also replaces a shelf they set before.
-        import shelf_router
-        shelf_router.remember_hints(server.DATA_ROOT, [(route["canonical"], ns.shelf),
-                                                       (ns.url, ns.shelf)], by_hand=True)
-    return name, {key: route["canonical"]}
+        args["shelf"] = ns.shelf
+    return name, args
 
 
 def backfill_command(ns, server, *, running=None):
@@ -471,6 +479,159 @@ def cues_text(payload):
     if next_offset is not None:
         rows.append(f"More cues after these: add --offset {next_offset}.")
     return "\n".join(head + rows)
+
+
+def _lookup_rows(path, query, params):
+    """Read a committed snapshot without creating WAL files on an idle library."""
+    wal = path.with_name(path.name + "-wal")
+    uri = path.resolve().as_uri() + "?mode=ro"
+    shm = path.with_name(path.name + "-shm")
+    journal = path.with_name(path.name + "-journal")
+
+    def select(options):
+        with closing(sqlite3.connect(uri + options, uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(query, params).fetchall()
+    def version():
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    for attempt in range(2):
+        if wal.exists() and shm.exists():
+            return select("")
+        if wal.exists() or journal.exists():
+            continue  # A detached journal may hold changes missing from the main file.
+        before = version()
+        try:
+            rows = select("&immutable=1")
+        except sqlite3.DatabaseError:
+            if attempt:
+                raise
+            continue
+        if before == version() and not wal.exists() and not journal.exists():
+            return rows
+    if wal.exists() and shm.exists():
+        return select("")
+    raise sqlite3.OperationalError("Cannot read a stable library snapshot. Retry the lookup.")
+
+
+def _json_object(path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _lookup_sidecar_roots(data_root):
+    import _platform
+    binding = isolation.current_binding()
+    if binding:
+        return (binding.output_dir, data_root / "Podcasts")
+    desktop = _platform.desktop_dir()
+    roots = [data_root / "output", data_root / "Podcasts", desktop / "Uoink", desktop / "Yoink"]
+    for configured in (os.getenv("UOINK_OUTPUT_DIR") or os.getenv("YOINK_OUTPUT_DIR"),
+                       _json_object(data_root / "settings.json").get("output_dir")):
+        if isinstance(configured, str) and configured:
+            roots.append(Path(configured).expanduser())
+    return roots
+
+
+def _stored_links(record):
+    return [record.get(k) for k in ("url", "source_url", "original_url", "webpage_url", "final_url", "fetched_url")
+            if isinstance(record.get(k), str) and record[k]]
+
+
+def _lookup_items(rows, wanted, shelf, data_root):
+    import shelf_router
+    from uoink_core.storage import read_checked_json
+    matches = {key: [] for key in wanted if key}
+    roots = None
+    want_web = any(key.startswith("url:") for key in matches)
+    for row in rows:
+        if shelf is not None and shelf_router.shelf_key(row["shelf"]) != shelf_router.shelf_key(shelf):
+            continue
+        try:
+            meta = json.loads(row["metadata_json"] or "{}")
+        except (ValueError, TypeError):
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        links = _stored_links(meta)
+        if (row["source_type"] in ("video", "short_video")
+                and (row["platform"] == "youtube" or (not links and not row["platform"]))
+                and re.fullmatch(r"[A-Za-z0-9_-]{11}", row["item_id"])):
+            links.append(row["item_id"])
+        keys = {shelf_router.lookup_key(link) for link in links}
+        needs_sidecar = (not links or (row["source_type"] == "page" and not meta.get("final_url")
+                                       and not meta.get("fetched_url")))
+        if (want_web and needs_sidecar and row["source_type"] != "note" and row["sidecar_path"]
+                and not any(key and not key.startswith("url:") for key in keys)):
+            path = Path(row["sidecar_path"])
+            if path.is_absolute() and path.suffix.lower() == ".json":
+                if roots is None:
+                    # A sidecar path is stored as the folder was configured, which
+                    # can be a link to the resolved folder. Accept either spelling.
+                    roots = list(dict.fromkeys(form for root in _lookup_sidecar_roots(data_root)
+                                               for form in (root.absolute(), root.resolve())))
+                for root in roots:
+                    if path.is_relative_to(root):
+                        try:
+                            sidecar = read_checked_json(root, path)
+                            if isinstance(sidecar, dict):
+                                keys.update(shelf_router.lookup_key(link) for link in _stored_links(sidecar))
+                        except (ValueError, OSError):
+                            pass
+                        break
+        for key in keys & matches.keys():
+            matches[key].append({field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")})
+    return matches
+
+
+def lookup_command(ns):
+    import _platform
+    import shelf_router
+    counts = ns.command == "shelves"
+    if not counts:
+        urls = list(ns.urls)
+        if ns.file:
+            try:
+                lines = ns.file.read_text(encoding="utf-8-sig").splitlines()
+            except (OSError, UnicodeError) as exc:
+                raise UsageError(f"cannot read link file: {exc}") from exc
+            urls.extend(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
+        if not urls:
+            raise UsageError("provide at least one URL or a file containing links")
+        if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
+            raise UsageError("--shelf must be a valid shelf name")
+    root = isolation.data_root(_platform.user_data_dir())
+    topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
+    fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
+    select = "coalesce(nullif(trim(topic), ''), ?) AS shelf"
+    if counts:
+        query = f"SELECT {select}, count(*) AS count FROM yoinks WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC, 1"
+    else:
+        query = (f"SELECT {select}, video_id AS item_id, title, COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
+                 "platform, yoinked_at AS saved_at, "
+                 "metadata_json, sidecar_path FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
+    try:
+        rows = _lookup_rows(root / "index.db", query, (fallback,))
+    except (sqlite3.Error, OSError) as exc:
+        return {"ok": False, "code": "library_unreadable", "error": f"Cannot read the library index: {exc}"}
+    if counts:
+        return {"ok": True, "total": sum(row["count"] for row in rows), "shelves": [dict(row) for row in rows]}
+    keys = [shelf_router.lookup_key(url) for url in urls]
+    matches = _lookup_items(rows, keys, ns.shelf, root)
+    results = []
+    distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
+    for url, key in zip(urls, keys):
+        items = matches.get(key, [])
+        results.append({"url": url, "key": key, "saved": bool(items), "items": items,
+                        **({} if key else {"note": "No lookup key for this link."})})
+    saved = sum(r["saved"] for r in results)
+    return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
+            "missing": len(urls) - saved, "items": len(distinct), "by_shelf": dict(Counter(distinct.values()))}}
+
+
 def shelves_check(ns):
     """Usage errors for shelf options, before the backend or storage loads."""
     import shelf_router
@@ -526,6 +687,9 @@ def queue_command(ns, server):
         # Rows from older versions can hold raw yt-dlp text; scrub it as the logs do.
         error = row.get("last_error")
         item["last_error"] = server._sanitize_error(str(error)) if error else None
+        if error and error == getattr(server, "PENDING_CAPTURE_BUSY", None):
+            # Queued behind another save: waiting, not a refusal.
+            item.update(last_error=None, reason=error)
         queue.append(item)
     return {"ok": True, "counts": overview.get("counts", {}),
             "next_retry_at": overview.get("next_retry_at"), "queue": queue}
@@ -972,6 +1136,18 @@ def text_item(payload, index):
 
 
 def human(payload, *, index=None):
+    if "results" in payload and "by_shelf" in (payload.get("summary") or {}):
+        lines = []
+        for result in payload["results"]:
+            if result["saved"]:
+                item = result["items"][0]
+                lines.append("saved | {} | {} [{}]".format(*(terminal_label(item[k] or "") for k in
+                                                             ("shelf", "title", "item_id"))))
+            else:
+                lines.append("not saved | " + terminal_label(result["url"]))
+        return "\n".join(lines)
+    if set(payload) == {"ok", "total", "shelves"}:
+        return "\n".join(f"{row['count']} | {terminal_label(row['shelf'])}" for row in payload["shelves"])
     if "removed_words" in payload and payload.get("ok"):
         action = "Found" if payload["dry_run"] else "Removed"
         message = f"{action} {payload['removed_words']} repeated caption words."
@@ -1077,8 +1253,23 @@ def human(payload, *, index=None):
         return text_item(payload, index) + capture_limits(payload["card"])
     if "corpus_md" in payload:
         return "\n".join(terminal_label(line) for line in payload["corpus_md"].splitlines())
+    def capture_video(value):
+        # An X post saved from a link: its text is saved; this is its video.
+        if not isinstance(value, dict):
+            return ""
+        if value.get("queued"):
+            return f"\nVideo: queued in the retry queue (uoink queue shows #{label(value.get('pending_id'))})"
+        if value.get("ok") is True:
+            return "\nVideo: saved" + (f" in {label(value['folder'])}" if value.get("folder") else "")
+        return "\nVideo: " + label(value.get("error") or "not saved")
+    if isinstance(payload.get("x_text"), dict) and payload.get("folder"):
+        # An X post with a video: the video save answers, x_text is its text.
+        text = payload["x_text"]
+        return (f"Saved the video: {label(payload.get('title') or '')} in {label(payload['folder'])}"
+                f"\nPost text: saved [{label(text.get('video_id') or '')}]")
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
+                + capture_video(payload.get("video"))
                 + capture_limits(payload.get("metadata") or payload))
     if "path" in payload:
         return label(payload["path"])
@@ -1089,7 +1280,16 @@ def human(payload, *, index=None):
                      for k, v in payload.items() if k != "ok") or "OK"
 
 
+EXIT_SUCCESS, EXIT_FAILURE, EXIT_USAGE, EXIT_MISSING, EXIT_PENDING = range(5)
+EXIT_CODES = {
+    EXIT_SUCCESS: "Success", EXIT_FAILURE: "Failure", EXIT_USAGE: "Usage error",
+    EXIT_MISSING: "Missing link", EXIT_PENDING: "Queued or retryable",
+}
+
+
 def emit(payload, text=False, *, index=None):
+    pending = ("item_id" in payload and not payload["item_id"] and
+               (payload.get("queued") is True or payload.get("retryable") is True))
     if text and hasattr(sys.stdout, "reconfigure"):
         # A cp1252 console cannot print a title's music note; show ? instead of crashing.
         sys.stdout.reconfigure(errors="replace")
@@ -1097,8 +1297,8 @@ def emit(payload, text=False, *, index=None):
     if payload.get("ok") is not True:
         if not text:
             print(error_text(payload), file=sys.stderr)
-        return 1
-    return 0
+        return EXIT_PENDING if pending else EXIT_FAILURE
+    return EXIT_PENDING if pending else EXIT_SUCCESS
 
 
 def refuse_linked_path(path: Path):
@@ -1292,6 +1492,10 @@ def main(argv=None):
                 print(APP_DIR / "skills" / "uoink")
                 return 0
             return emit(install_skill(ns.to, ns.force), text_mode)
+        if ns.command == "has" or (ns.command == "shelves" and ns.shelves_command == "counts"):
+            payload = lookup_command(ns)
+            status = emit(payload, text_mode)
+            return EXIT_MISSING if payload.get("summary", {}).get("missing") else status
         import uoink_mcp_tools as registry
         if ns.command == "tools":
             items = []
@@ -1340,12 +1544,14 @@ def main(argv=None):
                 name, args = (ns.tool, call_args) if ns.command == "call" else friendly_call(ns, server)
                 existing_threads = set(threading.enumerate())
                 payload = runtime.call_tool(name, args, server)
+                if ns.command == "capture" and isinstance(payload, dict) and "requested_url" in payload:
+                    payload["requested_url"] = ns.url  # the link as typed; the tool got its canonical form
                 finish_call_work(existing_threads)
         return emit(payload, text_mode, index=(server._get_index() if text_mode
                     and ("hits" in payload or "yoinks" in payload or "card" in payload) else None))
     except UsageError as exc:
         print(f"uoink: {exc}", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
     except (OSError, ValueError, RuntimeError) as exc:
         if mcp_session:
             # Stdout is the JSON-RPC transport. Fail on stderr, as uoink_mcp.py does.
