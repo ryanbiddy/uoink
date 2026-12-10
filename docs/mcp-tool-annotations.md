@@ -1,6 +1,6 @@
 # MCP tool annotations
 
-All 99 stdio tools have a title and explicit MCP hints. HTTP tools with the same
+All 100 stdio tools have a title and explicit MCP hints. HTTP tools with the same
 names carry identical titles and hints in `uoink_mcp_tools.TOOL_REGISTRY`.
 
 Hints describe successful calls and their possible effects, including queued
@@ -17,6 +17,7 @@ saved analysis, transcripts or published corpora also use `destructiveHint=true`
 | `get_job_status` | Get job status | true | false | true | false | Reads local job state. |
 | `cancel_job` | Cancel job | false | true | true | false | Cancels work; repeating cancellation does not restart it. |
 | `list_recent_uoinks` | List recent captures | true | false | true | false | Reads saved corpus metadata. |
+| `uoink_has` | Check saved links | true | false | true | false | Matches links against the local library without fetching them. |
 | `search_uoinks` | Search captures | true | false | true | false | Searches the local library. |
 | `search_clips` | Search transcript clips | true | false | true | false | Searches stored transcript windows. |
 | `get_evidence_card` | Get evidence card | true | false | true | false | Reads saved metadata and excerpts. |

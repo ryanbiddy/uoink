@@ -1,6 +1,6 @@
 # Glama build configuration
 
-The root Dockerfile runs the default 99-tool stdio server on Linux. It needs no Windows helper, credentials, media downloads, or startup network access. Media capture and paid generation still require their normal runtime dependencies and consent; introspection does not exercise those features.
+The root Dockerfile runs the default 100-tool stdio server on Linux. It needs no Windows helper, credentials, media downloads, or startup network access. Media capture and paid generation still require their normal runtime dependencies and consent; introspection does not exercise those features.
 
 For capture, use [docker/capture.Dockerfile](../docker/capture.Dockerfile) and the [Linux guide](linux.md).
 

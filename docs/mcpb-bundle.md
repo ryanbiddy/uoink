@@ -149,7 +149,7 @@ different adapter; do not copy the stdio capability object onto HTTP
 
 Starting with 3.19, the desktop bundle sets `UOINK_MCP_TOOLSET=core`. Its
 manifest lists the 36 tools Claude receives on startup. The full stdio registry
-still has 99 tools. See the [bundle inventory](../.mcpb/manifest.json) and the
+still has 100 tools. See the [bundle inventory](../.mcpb/manifest.json) and the
 [full tool reference](v2-mcp.md).
 
 ### Five resource templates (`uoink://library/v1/`)

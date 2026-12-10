@@ -1,5 +1,5 @@
 // Setup owns install, verify and the first capture. Settings live in the dashboard.
-// Agent connections now expose all 99 tools; capped clients can use UOINK_MCP_TOOLSET=core.
+// Agent connections now expose all 100 tools; capped clients can use UOINK_MCP_TOOLSET=core.
 "use strict";
 const SERVER = "http://127.0.0.1:5179";
 const POLL_MS = 2000;
@@ -64,7 +64,7 @@ function setPlatform(os, arch) {
     $("download-btn").textContent = "Download for Mac";
   }
   $("install-instructions").textContent = windows
-    ? "Download the Windows installer, open it, and follow the installation steps. Agent connections include all 99 Uoink tools."
+    ? "Download the Windows installer, open it, and follow the installation steps. Agent connections include all 100 Uoink tools."
     : macDownload
       ? "Download Uoink for Mac (Apple silicon), open it, and drag Uoink to Applications. Then open Uoink from Applications."
       : isIntelMac()

@@ -9,8 +9,8 @@ Transports: stdio, plus an experimental authenticated local HTTP JSON-RPC helper
 
 Uoink serves the same tool registry over both MCP transports:
 
-- Supported stdio registry: **99 tools**.
-- Local HTTP/OpenAPI registry: **99 tools**.
+- Supported stdio registry: **100 tools**.
+- Local HTTP/OpenAPI registry: **100 tools**.
 
 Stdio uses the SDK's native dual-era runner. Existing clients can initialize
 with `2024-11-05`, `2025-03-26`, `2025-06-18` or `2025-11-25`, then send
@@ -87,7 +87,7 @@ still answer.
 The existing bounded Library tools keep their two-second deadline, response
 budget and AZ-5h admission lifetime through final JSON-RPC serialization.
 Only the server-generated tool inventory has a larger 256 KiB frame cap so all
-99 schemas fit; inbound requests and tool results retain their existing caps.
+100 schemas fit; inbound requests and tool results retain their existing caps.
 Work-queue mutations use their service's lease, transaction and operation-key
 bounds; they do not inherit a read timeout that could abandon a committed write.
 
@@ -1941,3 +1941,23 @@ trigger verification and replace the report. Rate: 10 calls/minute.
 Both tools are non-destructive local writes with `openWorldHint=false`.
 `research_evidence` has `idempotentHint=false`; `research_publish` has
 `idempotentHint=true`.
+
+### uoink_has
+
+Check which links are already saved before capturing a batch. YouTube, X, Reddit
+and Hacker News links match by ID. Web links ignore tracking parameters. The
+lookup reads the local library and never fetches a link.
+
+Pass 1 to 200 strings in `urls`, each 1 to 2048 characters long. Add `shelf` to
+limit matches to one shelf. For example, call `uoink_has` with these arguments.
+
+```json
+{"urls": ["https://example.test/tides", "https://youtu.be/abcdefghijk"], "shelf": "Research"}
+```
+
+`results` follows input order. Each entry includes the input URL, its lookup
+key, whether it was saved, and the matching items. A missing link returns
+`saved: false`. The summary counts checked, saved and missing links, distinct
+items and matches by shelf. An unreadable index returns `library_unreadable`.
+If the complete answer exceeds the stdio reply limit, the tool returns
+`result_too_large`. Check fewer links at once, narrow the shelf, or use the CLI.

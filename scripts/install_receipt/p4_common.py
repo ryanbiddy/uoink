@@ -161,6 +161,7 @@ EXPECTED_STDIO_TOOLS = (
     "research_status",
     "research_evidence",
     "research_publish",
+    "uoink_has",
 )
 EXPECTED_PROMPTS = (
     "consult-library",

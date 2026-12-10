@@ -108,7 +108,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## For agents and developers
 
-- **MCP server:** a local MCP server with 99 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 36 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
+- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 36 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
 - **One launch line for any MCP client:** `"command": "uoink", "args": ["mcp"]`. [Setup by client](docs/connect-your-agent.md#one-launch-command-for-any-mcp-client)
 - **HTTP and OpenAPI:** the same tools at `http://127.0.0.1:5179/mcp/v1` (send the `X-Uoink-Token` header) and an OpenAPI 3.1 surface. Local OpenAPI-capable agents and scripts can drive the same tools through `/openapi/v1/spec.json` and `POST /tools/<name>`.
 - **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running. [CLI commands and exit codes](docs/cli.md).
@@ -183,7 +183,7 @@ Read the [Uoink privacy policy](https://uoink.app/privacy).
 | Guide | What's in it |
 |---|---|
 | [Connect your agent](docs/connect-your-agent.md) | Setup for every client, toolsets and limits |
-| [MCP tool reference](docs/v2-mcp.md) | All 99 tools, both transports, playbooks and discovery |
+| [MCP tool reference](docs/v2-mcp.md) | All 100 tools, both transports, playbooks and discovery |
 | [Video deep research](docs/research.md) | Find, capture, verify and publish |
 | [Linux and Docker](docs/linux.md) | Headless installs for agents and sandboxes |
 | [Mac install](docs/mac/INSTALL.md) | The signed app, the extension and the `uoink` command |

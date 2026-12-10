@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.

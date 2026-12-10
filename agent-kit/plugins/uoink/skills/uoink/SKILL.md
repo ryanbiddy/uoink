@@ -30,7 +30,7 @@ uoink get "ITEM_ID_FROM_SEARCH"
 uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
-Check links before a batch with `uoink has`, and use `uoink shelves counts` for shelf totals.
+Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
 CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
 3 means a lookup found a missing link, and 4 means a save is queued or retryable.
 The [CLI reference](https://github.com/ryanbiddy/uoink/blob/main/docs/cli.md) covers save results and shell quoting.

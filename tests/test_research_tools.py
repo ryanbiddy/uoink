@@ -181,7 +181,7 @@ def test_toolsets_schemas_annotations_and_connect(capsys):
     assert len(expected) <= 10
     assert tools.stdio_tool_names()[:len(tools.CORE_STDIO_TOOLS)] == tools.CORE_STDIO_TOOLS
     assert len(tools.stdio_tool_names()) == len(tools.TOOL_REGISTRY)
-    assert tools.stdio_tool_names()[-6:] == expected[:6]
+    assert tools.stdio_tool_names()[-7:] == (*expected[:6], "uoink_has")
     for name, rate, world in (("research_start", 20, False), ("research_discover", 10, True)):
         spec = tools.TOOL_REGISTRY[name]
         assert spec.input_schema["additionalProperties"] is False

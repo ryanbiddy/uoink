@@ -62,7 +62,7 @@ uoink has --file links.txt --text
 not saved | https://example.test/tides
 ```
 
-A batch with one match and one miss exits 3.
+A batch with one match and one miss exits 3. Agents can run the same lookup with `uoink_has` in the full MCP toolset. A missing link is a successful tool result, so `uoink call uoink_has` exits 0.
 
 ```text
 uoink has "https://example.test/story?id=4999" "https://example.test/missing" --shelf Research --text

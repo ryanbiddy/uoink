@@ -183,6 +183,7 @@ CANONICAL_STDIO_TOOLS = {
     "research_status",
     "research_evidence",
     "research_publish",
+    "uoink_has",
 }
 
 REMOVED_STDIO_ALIASES = {

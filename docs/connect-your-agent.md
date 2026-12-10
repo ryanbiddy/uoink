@@ -77,7 +77,7 @@ needs your attention.
 
 | Toolset | Tools | Use it when |
 |---|---|---|
-| `full` (default) | 99 | Claude Code and other clients without a tool cap. |
+| `full` (default) | 100 | Claude Code and other clients without a tool cap. |
 | `core` | 36 | Claude Desktop, ChatGPT / Codex and Cursor use this by default. |
 | `search` | 9 | You want the library only: capture a link, get a transcript, search, read and cite. |
 | `research` | 7 | Discover and capture sources, retrieve evidence, then publish verified reports. |

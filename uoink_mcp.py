@@ -8,7 +8,7 @@ MCP clients launch this process and speak JSON-RPC over stdin/stdout. Keep
 stdout reserved for the protocol; server.py logging is redirected to stderr
 while importing the backend.
 
-The default full toolset serves all 99 tools in TOOL_REGISTRY, with the same
+The default full toolset serves all 100 tools in TOOL_REGISTRY, with the same
 names, descriptions, schemas, titles and annotations; three schemas with a
 top-level oneOf are flattened for client compatibility (client_input_schema). UOINK_MCP_TOOLSET=core
 serves 36 tools: the v3.9.1 35 plus get_transcript. Those remain first, in their
@@ -209,6 +209,11 @@ class RegistryMCP(Server):
             envelope = _call_stdio_registry(name, arguments)
         # Every registry reply leaves through here, so the cap lives here.
         envelope = uoink_mcp_tools.cap_tool_result(envelope, MCP_RESULT_TEXT_CAP)
+        if name == "uoink_has" and "reply_trimmed" in envelope:
+            # Every input needs its own answer, including misses.
+            envelope = {"ok": False, "code": "result_too_large",
+                        "error": "The complete lookup exceeds the stdio reply limit. "
+                                 "Check fewer links, filter by shelf, or use the local CLI."}
         return mcp_types.CallToolResult(
             content=[mcp_types.TextContent(type="text", text=json.dumps(
                 envelope, ensure_ascii=False, allow_nan=False))],
