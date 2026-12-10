@@ -636,7 +636,9 @@ def test_detail_logger_writes_redacted_text_only_to_server_log(source_tree, tmp_
 def phase_error_messages(source_tree):
     """Every ExtractionPhaseError message in server.py, rendered with sample
     values (the timeout copy uses mins=20, as the extension E3 test does)."""
-    values = {"mins": 20, "i": 0, "video_files": [None, None], "interval": 30}
+    values = {"mins": 20, "i": 0, "video_files": [None, None], "interval": 30,
+              # 3.19.1: the stalled-transcription messages (_transcription_stalled_error).
+              "stopped": "Transcription stopped making progress.", "reusable": True}
     return [eval(compile(ast.Expression(node.args[1]), "server.py", "eval"), {}, dict(values))
             for node in ast.walk(source_tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
