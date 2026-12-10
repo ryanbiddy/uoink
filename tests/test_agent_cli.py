@@ -133,7 +133,11 @@ def test_real_cli_and_stdio_envelopes(tmp_path):
             stdio = json.loads(text)
             result = run("call", name, "--args", json.dumps(args))
             assert result.returncode == exit_code, result.stderr
-            assert json.loads(result.stdout) == stdio
+            expected = dict(stdio)
+            if exit_code and "code" not in expected:
+                error = stdio["error"]
+                expected["code"] = error.get("code", "failed") if isinstance(error, dict) else "failed"
+            assert json.loads(result.stdout) == expected
             if exit_code:
                 assert result.stderr
         status = run("status")
@@ -172,7 +176,7 @@ def test_discovery_credit_refusal_matches_stdio(tmp_path, monkeypatch, capsys):
         expected = stdio_call("discover_candidates", args)
         assert expected["ok"] is False and expected["error"]["details"]["reason"] == "confirm_credits_mismatch"
         assert cli.main(["call", "discover_candidates", "--args", json.dumps(args)]) == 1
-        assert json.loads(capsys.readouterr().out) == expected
+        assert json.loads(capsys.readouterr().out) == {**expected, "code": expected["error"]["code"]}
     finally:
         conn.close()
 

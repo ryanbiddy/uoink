@@ -1,0 +1,174 @@
+"""Single saves through the registry and the friendly capture route, offline."""
+from contextlib import nullcontext
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+import socket
+
+import pytest
+
+import server
+import shelf_router
+import uoink_cli as cli
+import uoink_mcp_tools as tools
+from tests.test_shelf_hand_set import helper, page_result
+
+
+X = "https://x.com/synthetic/status/1900000000000020001"
+REDDIT = "https://www.reddit.com/r/synthetic/comments/a123/fixture/"
+HN = "https://news.ycombinator.com/item?id=901"
+PAGE = "https://example.test/story"
+YT = "https://www.youtube.com/watch?v=abcdefghijk"
+SHELF_TOOLS = ("uoink_x", "uoink_url", "uoink_video", "uoink_page", "uoink_reddit_thread")
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a: pytest.fail("DNS access"))
+    monkeypatch.setattr(socket.socket, "connect", lambda *a: pytest.fail("network access"))
+    monkeypatch.setattr(tools, "_backend", server)
+    for name in SHELF_TOOLS:
+        spec = tools.TOOL_REGISTRY[name]
+        monkeypatch.setitem(tools.TOOL_REGISTRY, name, replace(spec, rate_limiter=None))
+
+
+@pytest.mark.parametrize("name", SHELF_TOOLS)
+def test_optional_shelf_schema(name):
+    schema = tools.client_input_schema(tools.TOOL_REGISTRY[name].input_schema, name)
+    assert schema["properties"]["shelf"]["type"] == "string"
+    assert "shelf" not in schema["required"]
+
+
+@pytest.mark.parametrize("name,url", [
+    ("uoink_x", X), ("uoink_url", HN), ("uoink_reddit_thread", REDDIT), ("uoink_page", PAGE),
+    ("capture", X), ("capture", REDDIT), ("capture", HN), ("capture", PAGE),
+])
+def test_named_shelf_on_save_and_recapture(helper, monkeypatch, name, url):
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread", lambda u, **kw: page_result(u))
+    monkeypatch.setattr(server.reddit_extractor, "extract_reddit_thread", lambda u, **kw: page_result(u))
+    monkeypatch.setattr(server.hn_extractor, "extract_hn_thread", lambda u: page_result(u))
+    monkeypatch.setattr(server.page_extractor, "extract_page", lambda idx, u, **kw: page_result(u))
+    for shelf in ("Research", "Clocks"):
+        tool, args = (cli.friendly_call(cli.parser().parse_args(["capture", url, "--shelf", shelf]), server)
+                      if name == "capture" else (name, {"url": url, "shelf": shelf}))
+        if name == "capture":
+            assert tool == {X: "uoink_url", REDDIT: "uoink_reddit_thread", HN: "uoink_page", PAGE: "uoink_page"}[url]
+        result = tools.call_tool(tool, args)
+        assert result["ok"], result
+        assert helper.get_yoink(result["video_id"])["topic"] == shelf
+        assert helper.shelf_hand_seq(result["video_id"]) > 0
+
+
+@pytest.mark.parametrize("name", SHELF_TOOLS)
+def test_bad_shelf_precedes_extraction(name, helper, monkeypatch):
+    spec = tools.TOOL_REGISTRY[name]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, name, replace(spec, handler=lambda _: pytest.fail("extractor ran")))
+    assert tools.call_tool(name, {"url": PAGE, "shelf": "CON"})["code"] == "invalid_shelf"
+
+
+def test_generic_url_can_replace_a_hand_shelf(helper, monkeypatch):
+    monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Fixture clip"})
+    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+    first = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "First"})
+    assert first["ok"] and first["shelf"] == "First"
+    assert helper.shelf_hand_seq(first["item_id"]) > 0
+    server._reshelve([(first["item_id"], "Moved")])
+    again = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "Last"})
+    assert again["item_id"] == first["item_id"] and again["shelf"] == "Last"
+
+
+def test_bad_capture_shelf_returns_save_failure_before_backend(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "backend", lambda: pytest.fail("loaded backend"))
+    for invalid in ("", "CON"):
+        assert cli.main(["capture", PAGE, "--shelf", invalid]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["code"] == "invalid_shelf" and result["url"] == PAGE
+
+
+@pytest.fixture
+def media(helper, monkeypatch):
+    owner = SimpleNamespace(ok=True, raise_if_unavailable=lambda: None, conflict=None, busy=None,
+                            completed_while_waiting=False, reused=None)
+    monkeypatch.setattr(server, "_manual_extraction_ownership", lambda url: nullcontext(owner))
+    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+    monkeypatch.setattr(server, "_fetch_metadata", lambda url, **kw: {"id": "abcdefghijk", "title": "Clip"})
+    monkeypatch.setattr(server, "_record_single_extract_job", lambda *a, **kw: None)
+
+    def save(url, interval, folder, *, topic, metadata, **kw):
+        helper.upsert_yoink({"video_id": metadata["id"], "slug": folder.name, "topic": topic, "title": "Clip",
+                             "source_type": "video", "metadata_json": json.dumps({"url": url}),
+                             "yoinked_at": "2026-01-01", "corpus_path": str(folder/"clip.md"),
+                             "sidecar_path": str(folder/"clip.json")}, content="Offline video fixture")
+        return {"ok": True, "title": "Clip", "folder": str(folder), "video_slug": folder.name, "screenshot_count": 0}
+    monkeypatch.setattr(server, "_run_extraction", save)
+    return owner
+
+
+@pytest.mark.parametrize("url", [YT, "https://www.youtube.com/shorts/abcdefghijk", X])
+def test_media_capture_named_shelf(media, helper, monkeypatch, url, capsys):
+    def extract(u, **kw):
+        return {**page_result(u), "metadata": {"has_video": True}}
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread", extract)
+    monkeypatch.setattr(cli, "backend", lambda: server)
+    assert cli.main(["capture", url, "--shelf", "Harbor"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["item_id"] == "abcdefghijk" and result["url"] == url
+    assert helper.get_yoink(result["item_id"])["topic"] == result["shelf"] == "Harbor"
+    if url == X:
+        assert helper.get_yoink(result["x_text"]["video_id"])["topic"] == "Harbor"
+
+
+def test_completed_while_waiting_moves_saved_video(helper, media):
+    first = tools.call_tool("uoink_video", {"url": YT, "shelf": "First"})
+    assert first["shelf"] == "First"
+    media.completed_while_waiting = True
+    media.reused = {"ok": True, "folder": first["folder"]}
+    again = tools.call_tool("uoink_video", {"url": YT, "shelf": "Second"})
+    assert again["item_id"] == first["item_id"]
+    assert again["shelf"] == helper.get_yoink(first["item_id"])["topic"] == "Second"
+
+
+def test_generic_call_x_and_capture_with_video_waiting(helper, media, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "backend", lambda: server)
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread",
+                        lambda url, **kw: {**page_result(url), "metadata": {"has_video": True}})
+    assert cli.main(["call", "uoink_x", "url="+X, "shelf=Research"]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert helper.get_yoink(first["item_id"])["topic"] == first["shelf"] == "Research"
+    media.busy = "A fixture capture owns the slot."
+    assert cli.main(["capture", X, "--shelf", "Harbor"]) == 0
+    text = json.loads(capsys.readouterr().out)
+    assert text["item_id"] == first["item_id"] and text["shelf"] == "Harbor"
+    assert text["queued"] is False and text["video"]["queued"] is True
+    assert helper.get_pending(text["video"]["pending_id"])["status"] == "pending"
+
+
+def test_new_hand_choice_survives_a_full_queue(helper, monkeypatch):
+    root = helper._path.parent
+    monkeypatch.setattr(shelf_router, "HINT_CAP", 1)
+    shelf_router.remember_hints(root, [(YT, "First")], by_hand=True)
+    helper.enqueue_pending_once(YT, 30, "2027-01-01", "full")
+    shelf_router.remember_hints(root, [(PAGE, "Second")], by_hand=True)
+    assert shelf_router.hint_for(root, PAGE) == "Second"
+    assert shelf_router.hint_for(root, YT) == "First"
+
+
+def test_shelf_survives_busy_queue(helper, monkeypatch, media):
+    monkeypatch.setattr(server, "DATA_ROOT", helper._path.parent)
+    spec = tools.TOOL_REGISTRY["uoink_video"]
+    def enqueue(args):
+        return server._queue_busy_capture(args["url"], 30, "full", "Another save is running")[1]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, spec.name, replace(spec, handler=enqueue))
+    result = tools.call_tool(spec.name, {"url": YT, "shelf": "Research"})
+    assert result["queued"]
+    pending = helper.get_pending(result["pending_id"])
+    assert server._route_topic({}, url=pending["url"]) == "Research"
+    assert shelf_router.hint_entry(server.DATA_ROOT, pending["url"])["by_hand"]
+    # A helper may remain closed longer than the ordinary hint lifetime.
+    now = shelf_router.time.time()
+    monkeypatch.setattr(shelf_router.time, "time", lambda: now + shelf_router.HINT_TTL_SECONDS + 1)
+    monkeypatch.setattr(shelf_router, "HINT_CAP", 1)
+    shelf_router.remember_hints(server.DATA_ROOT, [(PAGE, "Other")])
+    assert server._retry_pending_one()
+    assert helper.get_pending(result["pending_id"])["status"] == "succeeded"
+    assert helper.get_yoink("abcdefghijk")["topic"] == "Research"

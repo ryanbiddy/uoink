@@ -28233,6 +28233,7 @@ class Handler(BaseHTTPRequestHandler):
                 "corpus_path": str(corpus_path),
                 "sidecar_path": str(sidecar_path),
                 "metadata_json": json.dumps({
+                    "url": canonical,
                     "platform": platform,
                     "author": _auth,
                     "duration_seconds": sidecar["duration_seconds"],

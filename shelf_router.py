@@ -28,7 +28,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlsplit
 
 FALLBACK = "Uncategorized"
 CLIPS_SHELF = "Clips"
@@ -1258,6 +1258,44 @@ def url_key(url: Any) -> str | None:
     return "url:" + host + path.rstrip("/").lower()
 
 
+_TRACKING_PARAMS = frozenset(
+    "fbclid gclid dclid msclkid mc_cid mc_eid igshid ref_src ref_url _hsenc _hsmi yclid twclid ttclid si".split()
+)
+
+
+def lookup_key(url: Any) -> str | None:
+    """Compare saved links without changing the identities persisted in shelf-hints.json."""
+    if not isinstance(url, str) or not (raw := url.strip()):
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", raw):
+        return url_key(raw)
+    try:
+        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+        host = (parsed.hostname or "").removeprefix("www.")
+        port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme not in ("http", "https") or parsed.username is not None
+            or "." not in host or not re.fullmatch(r"[\w.-]+", host)):
+        return None
+    default_port = port is None or port == (443 if parsed.scheme == "https" else 80)
+    path = parsed.path.rstrip("/")
+    if default_port:
+        if host == "redd.it" and (match := re.fullmatch(r"/([A-Za-z0-9]+)(?:\.json)?", path)):
+            return "reddit:" + match[1].lower()
+        if host != "news.ycombinator.com":
+            identity = url_key(raw)
+            if identity and not identity.startswith("url:"):
+                return identity
+    query = sorted((k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+                   if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS)
+    if default_port and host == "news.ycombinator.com" and path == "/item" and len(query) == 1:
+        if query[0][0] == "id" and query[0][1].isascii() and query[0][1].isdigit():
+            return "hn:" + query[0][1]
+    authority = host if default_port else f"{host}:{port}"
+    return "url:" + authority + path + ("?" + urlencode(query) if query else "")
+
+
 def hints_path(data_root: Path) -> Path:
     return Path(data_root) / "shelf-hints.json"
 
@@ -1267,6 +1305,17 @@ def _hint_fresh(value: Any, now: float) -> bool:
         return isinstance(value, dict) and now - float(value.get("at") or 0) < HINT_TTL_SECONDS
     except (TypeError, ValueError):
         return False
+
+
+def _pending_shelf_keys(data_root):
+    """Keep explicit choices for outstanding captures even across a long shutdown."""
+    import sqlite3
+    path = Path(data_root) / "index.db"
+    if not path.is_file():
+        return set()
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        return {url_key(row[0]) for row in db.execute(
+            "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing')")}
 
 
 def remember_hints(data_root: Path, pairs: Iterable[tuple[str, str]], *, by_hand: bool = False) -> int:
@@ -1286,11 +1335,24 @@ def remember_hints(data_root: Path, pairs: Iterable[tuple[str, str]], *, by_hand
     with locked(data_root):
         path = hints_path(data_root)
         data = _read_json(path, {})
-        hints = {k: v for k, v in (data.get("hints") or {}).items() if _hint_fresh(v, now)}
+        previous = data.get("hints") or {}
+        # Most writes only touch the hint file. Consult the queue when a
+        # hand choice would otherwise be expired, displaced or overwritten.
+        hand_keys = {k for k, v in previous.items() if isinstance(v, dict) and v.get("hand")}
+        protect = (len(previous) + len(clean) > HINT_CAP or
+                   any(not _hint_fresh(previous[k], now) for k in hand_keys) or
+                   (not by_hand and any(k in hand_keys for k, _ in clean)))
+        pending = hand_keys & _pending_shelf_keys(data_root) if hand_keys and protect else set()
+        hints = {k: v for k, v in previous.items() if k in pending or _hint_fresh(v, now)}
         for key, name in clean:
+            if key in pending and not by_hand:
+                continue
             hints[key] = {"shelf": name, "at": now, **({"hand": True} if by_hand else {})}
         if len(hints) > HINT_CAP:
-            hints = dict(sorted(hints.items(), key=lambda kv: kv[1].get("at") or 0)[-HINT_CAP:])
+            newest = sorted((k for k in hints if k not in pending),
+                            key=lambda k: hints[k].get("at") or 0, reverse=True)
+            keep = pending.union(newest[:HINT_CAP])
+            hints = {k: v for k, v in hints.items() if k in keep}
         _write_json(path, {"version": 1, "hints": hints})
     return len(clean)
 
@@ -1324,7 +1386,8 @@ def hint_entry(data_root: Path, *urls: Any) -> dict | None:
     now = time.time()
     for key in keys:
         value = hints.get(key) if isinstance(hints, dict) else None
-        if _hint_fresh(value, now):
+        if _hint_fresh(value, now) or (isinstance(value, dict) and value.get("hand")
+                                       and key in _pending_shelf_keys(data_root)):
             name = clean_shelf_name(value.get("shelf"))
             if name:
                 return {"shelf": name, "by_hand": value.get("hand") is True}

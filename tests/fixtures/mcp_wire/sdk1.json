@@ -20,6 +20,10 @@
             "minimum": 5,
             "maximum": 300,
             "default": 30
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Shelf to place this save on, including when saving it again."
           }
         },
         "required": [
@@ -4604,6 +4608,10 @@
               "lite"
             ],
             "description": "full runs normal extraction; lite requests the helper's reduced long-video capture path."
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Shelf to place this save on, including when saving it again."
           }
         },
         "required": [
@@ -4704,6 +4712,10 @@
           "url": {
             "type": "string",
             "description": "Public x.com or twitter.com status URL for the terminal post in the desired author chain."
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Shelf to place this save on, including when saving it again."
           }
         },
         "required": [
@@ -4749,6 +4761,10 @@
             "maximum": 1,
             "default": 0,
             "description": "Requested linked-page depth passed to the extractor; current capture does not recursively persist linked pages."
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Shelf to place this save on, including when saving it again."
           }
         },
         "required": [
@@ -4785,6 +4801,10 @@
             "type": "integer",
             "default": 2,
             "description": "Minimum Reddit comment score to retain; lower values include less-upvoted comments."
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Shelf to place this save on, including when saving it again."
           }
         },
         "required": [

@@ -405,6 +405,6 @@ def test_capture_shelf_moves_a_save_already_on_a_hand_shelf(helper):
 def test_capture_shelf_from_the_cli_is_the_users_pick(tmp_path):
     fake = SimpleNamespace(DATA_ROOT=tmp_path, _classify_capture_url=lambda url: {
         "ok": True, "source": "youtube_video", "canonical": "https://www.youtube.com/watch?v=abcdefghijk"})
-    cli.friendly_call(cli.parser().parse_args(["capture", "https://youtu.be/abcdefghijk", "--shelf", "Baking"]), fake)
-    entry = shelf_router.hint_entry(tmp_path, "https://www.youtube.com/watch?v=abcdefghijk")
-    assert entry == {"shelf": "Baking", "by_hand": True}
+    name, args = cli.friendly_call(cli.parser().parse_args(["capture", "https://youtu.be/abcdefghijk",
+                                                         "--shelf", "Baking"]), fake)
+    assert (name, args) == ("uoink_video", {"url": "https://www.youtube.com/watch?v=abcdefghijk", "shelf": "Baking"})

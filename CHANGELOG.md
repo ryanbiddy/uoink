@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
+- Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
+- Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
+
 ### Fixed
 
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.

@@ -47,7 +47,9 @@ def transports(tmp_path):
                                 encoding="utf-8", timeout=60)
         assert result.returncode == 1, (result.stdout, result.stderr)
         assert result.stderr
-        assert json.loads(result.stdout) == expected
+        error = expected["error"]
+        code = expected.get("code") or (error["code"] if isinstance(error, dict) else "failed")
+        assert json.loads(result.stdout) == {**expected, "code": code}
         assert expected["ok"] is False
         return expected
     try:

@@ -546,6 +546,8 @@ twice through a plugin and a manual MCP entry.
 
 ## CLI commands and tool mappings
 
+For batch lookup, shelf counts, save results and shell-specific quoting, see the [CLI reference](cli.md).
+
 ```powershell
 uoink search "working memory" --limit 5
 uoink recent --limit 10
@@ -586,8 +588,8 @@ saved off setting still blocks that tool. A plain X post passed to `capture`
 uses `uoink_url`'s media route, not `uoink_x`. The page allowlist and public-network
 checks still apply to page captures, including pasted X article URLs.
 
-Calls print one JSON envelope. Exit codes are 0 for `ok: true`, 1 for a tool
-refusal/failure, and 2 for CLI usage errors. Errors also go to stderr.
+Calls print one JSON envelope. Exit codes are 0 for success, 1 for failure, 2 for usage errors,
+3 when `has` finds a missing link and 4 when a save is queued or retryable. Errors also go to stderr.
 `--text` gives a short human display. `tools` includes names and one-line
 descriptions; `--json` also includes the same client schemas as stdio.
 By default, `connect` prints the client's config or setup instructions. With
