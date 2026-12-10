@@ -251,6 +251,16 @@ def test_route_saves_a_large_tab_capture_under_the_output_root():
         assert json.loads(row["metadata_json"])["extraction_engine"] == "defuddle"
 
 
+def test_route_saves_readable_reddit_tab_as_web_page():
+    url = "https://www.reddit.com/r/fixturegrove/comments/abc123/"
+    with _route(settings_allow=("www.reddit.com",)) as (post, idx, _root):
+        status, res = post("/extract/page/dom", {"url": url, "title": "Rebuilding the ramp", "markdown": BODY})
+        assert status == 200 and res["ok"], res
+        row = idx.get_yoink(res["video_id"])
+        assert row["source_type"] == "page"
+        assert BODY.strip() in Path(row["corpus_path"]).read_text(encoding="utf-8")
+
+
 def test_route_keeps_the_site_allowlist_and_body_cap():
     with _route(settings_allow=()) as (post, _idx, _root):
         status, res = post("/extract/page/dom", payload())

@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Fixed
+
+- When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
+- Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.
+
 ## [3.19.0] - 2026-12-05
 
 ### Added

@@ -11,6 +11,11 @@ assert.ok(start > 0 && end > start, "runUniversalCapture is in the dashboard");
 const source = page.slice(start, end);
 const URL_X = "https://x.com/example/status/1790000000000000000";
 
+const copyStart = page.indexOf("    function libraryFailureCopy(");
+const copyEnd = page.indexOf("    // A failed capture is not a library hit", copyStart);
+const copySource = page.slice(copyStart, copyEnd);
+assert.ok(copyStart > 0 && copyEnd > copyStart);
+
 function refusal(code) {
   return Object.assign(new Error("refused"), { data: { ok: false, code, error: "refused" } });
 }
@@ -36,10 +41,10 @@ async function run({ source: kind = "x_video", endpoint = "/extract/x", replies,
     resetUniversalCapture() {}, loadResume() {}, refreshActivity() {},
     urlHostname: () => "x.com", setUniversalAllowHost() {}, allowlistWallCopy: () => "",
   });
-  vm.runInContext(source, context);
+  vm.runInContext(copySource + source, context);
   await context.runUniversalCapture();
   assert.equal(context.universalState.busy, false);
-  return { calls, toasts };
+  return { calls, toasts, note: context.els.universalCaptureNote.textContent };
 }
 
 const video = { path: "/extract", body: { url: URL_X, interval: 30 } };
@@ -100,6 +105,50 @@ got = await run({ source: "web_page", endpoint: "/extract/page",
   replies: { "/extract/page": { ok: true, metadata: { has_video: true } } } });
 assert.deepEqual(got.calls, [{ path: "/extract/page", body: { url: URL_X } }]);
 assert.deepEqual(got.toasts, ["Uoinking that x post. Track it in Activity."]);
+
+const libraryStart = page.indexOf("    function failLibraryRun(");
+const libraryEnd = page.indexOf("    // A Set whose keys", libraryStart);
+const destination = "https://other.example.net/" + "a".repeat(156);
+const refusals = [
+  { code: "reddit_blocked", error: "Reddit refused this request (429). Reddit blocks automatic reads on many networks and restricts private or quarantined threads. Open it in your browser. If you can read it, right-click the page and choose 'Uoink this page' to save it." },
+  { code: "page_redirect", error: `This page moved to ${destination}. Save that link instead, or allow other.example.net first.`, redirect_url: destination },
+  { code: "page_redirect", error: "This page has a redirect loop." },
+];
+for (const data of refusals) {
+  const refusal = Object.assign(new Error(data.error), { data });
+  const ctx = vm.createContext({
+    translateMachineMessage: () => "Uoink couldn't finish this one. Details are tucked below.",
+    els: { libraryCaptureNote: {} }, renderLibraryCaptures() {}, refreshActivity() {},
+  });
+  const setter = page.match(/    function setLibraryCaptureNote\(text\) \{[\s\S]*?\n    \}/)[0];
+  vm.runInContext(copySource + setter + page.slice(libraryStart, libraryEnd), ctx);
+  const row = { label: "Capture", url: URL_X };
+  ctx.failLibraryRun(row, refusal);
+  assert.equal(ctx.libraryFailureCopy(data, URL_X).reason, data.error);
+  assert.equal(row.reason, data.error);
+  const note = data.redirect_url ? data.error + "\n" + data.redirect_url : data.error;
+  assert.equal(ctx.els.libraryCaptureNote.textContent, note);
+  const endpoint = data.code === "reddit_blocked" ? "/extract/reddit" : "/extract/page";
+  got = await run({ source: data.code === "reddit_blocked" ? "reddit_thread" : "web_page",
+    endpoint, replies: { [endpoint]: refusal } });
+  assert.equal(got.note, note);
+  assert.equal(got.calls.length, 1);
+}
+for (const selector of [".library-capture-note", ".universal-capture-note"]) {
+  const css = page.slice(page.indexOf(selector + " {")).split("}")[0];
+  assert.match(css, /overflow-wrap:\s*anywhere/);
+}
+// The failed row repeats the reason, long destination included: it must wrap
+// inside a narrow row, not push past it.
+const ruleFor = (selector) => {
+  const at = page.indexOf("\n    " + selector + " {");
+  assert.ok(at > 0, `${selector} has its own rule`);
+  return page.slice(at).split("}")[0];
+};
+assert.match(ruleFor(".row-state"), /min-width:\s*0/);
+assert.match(ruleFor(".state-detail"), /min-width:\s*0/);
+assert.match(ruleFor(".state-detail"), /overflow-wrap:\s*anywhere/);
+console.log("ok  both paste boxes keep the full helper message and copyable destination");
 
 console.log("ok  universal capture queues the video of an X post");
 

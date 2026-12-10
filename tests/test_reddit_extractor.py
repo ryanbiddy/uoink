@@ -10,13 +10,75 @@ Run: python tests/test_reddit_extractor.py
 from __future__ import annotations
 
 import json
+import io
 import tempfile
+import urllib.error
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import reddit_extractor as re_x  # noqa: E402
 import page_extractor  # noqa: E402
+import pytest
+import source_subscriptions
+
+THREAD = "https://www.reddit.com/r/fixturegrove/comments/abc123/"
+
+def refuse_json(monkeypatch, status):
+    calls = []
+
+    def pinned(url, *, headers, timeout, follow_redirects):
+        calls.append(url)
+        assert follow_redirects is False and "Cookie" not in headers
+        raise urllib.error.HTTPError(url, status, "fixture", {}, io.BytesIO())
+
+    monkeypatch.setattr(source_subscriptions, "public_http_open", pinned)
+    return calls
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_reddit_refusal_makes_one_request(monkeypatch, status):
+    calls = refuse_json(monkeypatch, status)
+    re_x.extract_reddit_thread(THREAD)
+    assert calls == [THREAD + ".json"]
+
+
+@pytest.mark.parametrize("entry", ["extractor", "mcp", "capture", "call", "text"])
+@pytest.mark.parametrize("status", [403, 429])
+def test_reddit_blocked_message(monkeypatch, capsys, entry, status):
+    import uoink_cli
+    import uoink_mcp_tools
+    import server
+
+    refuse_json(monkeypatch, status)
+    expected = (f"Reddit refused this request ({status}). Reddit blocks automatic reads on many networks "
+                "and restricts private or quarantined threads. Open it in your browser. If you can read it, "
+                "right-click the page and choose 'Uoink this page' to save it.")
+    if entry == "extractor":
+        result = re_x.extract_reddit_thread(THREAD)
+    elif entry == "mcp":
+        monkeypatch.setattr(uoink_mcp_tools, "_b", lambda: server)
+        result = uoink_mcp_tools.call_tool("uoink_reddit_thread", {"url": THREAD})
+    else:
+        args = ["call", "uoink_reddit_thread", "--args", json.dumps({"url": THREAD})] if entry == "call" else ["capture", THREAD]
+        if entry == "text":
+            args.insert(0, "--text")
+        assert uoink_cli.main(args) == 1
+        output = capsys.readouterr().out
+        if entry == "text":
+            assert expected in output
+            return
+        result = json.loads(output)
+    assert result["ok"] is False and result["code"] == "reddit_blocked"
+    assert result["error"] == expected
+
+
+def test_removed_reddit_thread_does_not_retry(monkeypatch):
+    calls = refuse_json(monkeypatch, 404)
+    result = re_x.extract_reddit_thread(THREAD)
+    assert result["error"] == "Reddit returned 404. This thread was removed or the URL is wrong."
+    assert calls == [THREAD + ".json"]
+
 
 RAW = [
     {"data": {"children": [

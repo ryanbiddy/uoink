@@ -1,10 +1,13 @@
 """Offline article fixtures, publication compatibility and resource limits."""
 import hashlib
+from email.message import Message
 import io
 import json
 from pathlib import Path
 import socket
 import time
+import urllib.request
+import urllib.response
 from unittest.mock import Mock
 
 import pytest
@@ -115,6 +118,256 @@ def test_redirect_base_keeps_source_identity():
     assert result["ok"] and result["url"] == URL
     assert result["fetched_url"] == "https://final.example.net/news/story"
     assert "[water report](https://final.example.net/water/report?day=2&site=west)" in result["markdown"]
+
+
+@pytest.fixture
+def dns_lookups():
+    """Every host name the redirect fixture's DNS was asked for, in order."""
+    return []
+
+
+@pytest.fixture
+def redirects(monkeypatch, tmp_path, dns_lookups):
+    """Run urllib's real redirect and admission handlers, with fixture DNS and responses."""
+    import index
+
+    locations, opened = {}, []
+    def dns(host, port):
+        dns_lookups.append(host)
+        ip = "192.168.1.2" if host in {"internal.example.org", "archive.example.org"} else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", dns)
+    def send(handler, connection, req, **kwargs):
+        url = req.full_url
+        opened.append(url)
+        assert req._uoink_pinned == (req.host, ("93.184.216.34",))
+        headers = Message()
+        code = 200
+        if url in locations:
+            headers["Location"] = locations[url]
+            code = 301
+        body = urllib.response.addinfourl(io.BytesIO(html("meta")), headers, url, code)
+        body.msg = "Moved Permanently" if code == 301 else "OK"
+        return body
+    monkeypatch.setattr(urllib.request.AbstractHTTPHandler, "do_open", send)
+    with index.Index.open(tmp_path / "permissions.db") as idx:
+        pages.add_allowed(idx, "example.org")
+        pages.add_allowed(idx, "allowed.example.net")
+        yield locations, opened, idx
+
+
+def test_page_redirect_requires_target_approval(redirects):
+    locations, opened, idx = redirects
+    target = "https://other.example.net/"
+    locations[URL] = target
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL]
+    assert result.get("redirect_url") == target, result
+    assert result["error"] == f"This page moved to {target}. Save that link instead, or allow other.example.net first."
+    pages.add_allowed(idx, "other.example.net")
+    saved = pages.extract_page(idx, URL)
+    assert saved["ok"] and saved["url"] == URL and saved["final_url"] == target and opened == [URL, URL, target]
+
+
+def test_detect_capture_and_text_cli_report_the_move(redirects, monkeypatch, capsys):
+    import server
+    import uoink_cli
+
+    locations, opened, idx = redirects
+    target = "https://other.example.net/" + "a" * 160
+    locations[URL] = target + "?access_token=fixture#section"
+    monkeypatch.setattr(server, "_get_index", lambda: idx)
+    handler = object.__new__(server.Handler)
+    handler.path = "/detect?url=" + urllib.parse.quote(URL, safe="")
+    handler._send_json = Mock()
+    handler._handle_detect()
+    status, route = handler._send_json.call_args.args
+    assert status == 200 and route["endpoint"] == "/extract/page" and not route["needs_allow"]
+    assert not opened
+    handler._handle_extract_page({route["payload_key"]: route["canonical"]})
+    status, refusal = handler._send_json.call_args.args
+    assert status >= 400 and refusal["redirect_url"] == target
+    assert uoink_cli.main(["--text", "capture", URL]) == 1
+    assert len(refusal["error"]) > 240 and refusal["error"] == capsys.readouterr().out.strip()
+    assert uoink_cli.main(["capture", URL]) == 1
+    cli = json.loads(capsys.readouterr().out)
+    assert (cli["code"], cli["error"], cli["redirect_url"]) == ("page_redirect", refusal["error"], target)
+    assert "fixture" not in str(cli) and "section" not in str(cli)
+    assert opened == [URL, URL, URL]
+
+
+def test_redirect_persists_once_under_pasted_link(redirects, tmp_path):
+    import server
+
+    locations, _, idx = redirects
+    for path in ("/first", "/second"):
+        locations[URL] = path
+        result = pages.extract_page(idx, URL)
+        item = pages.persist_page_yoink(idx, result, data_root=tmp_path)
+        saved = server._research_saved_page(idx, URL)
+        assert saved and saved["video_id"] == item == "page_" + hashlib.sha1(URL.encode()).hexdigest()[:11]
+        final = "https://news.example.org" + path
+        sidecar = json.loads(Path(saved["sidecar_path"]).read_text(encoding="utf-8"))
+        for metadata in (sidecar, json.loads(saved["metadata_json"])):
+            assert metadata["url"] == URL and metadata["final_url"] == final
+        note = Path(saved["corpus_path"]).read_text(encoding="utf-8").splitlines()
+        assert f"**Source:** {URL}" in note and f"Redirected to: {final}" in note
+    assert len(idx.list_capture_sources()) == 1
+    assert len(list(tmp_path.rglob("page.md"))) == 1
+    locations.clear()
+    direct = pages.extract_page(idx, URL)
+    pages.persist_page_yoink(idx, direct, data_root=tmp_path)
+    assert "final_url" not in json.loads(idx.get_yoink(item)["metadata_json"])
+    assert "Redirected to:" not in Path(saved["corpus_path"]).read_text(encoding="utf-8")
+
+
+def test_redirected_page_fallback_uses_only_fetched_html(redirects, monkeypatch):
+    locations, opened, idx = redirects
+    locations[URL] = "/new"
+    monkeypatch.setattr(pages, "_CRAWL4AI_AVAILABLE", True)
+    browser = Mock()
+    monkeypatch.setattr(pages, "_extract_crawl4ai", browser)
+    monkeypatch.setattr(article, "extract", Mock(side_effect=ValueError("fixture")))
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL, "https://news.example.org/new"]
+    browser.assert_not_called()
+    assert result["extraction_engine"] == "stdlib" and result["url"] == URL and result["final_url"] == opened[-1]
+
+
+@pytest.mark.parametrize("hops", [5, 6])
+def test_page_redirect_hop_limit(redirects, dns_lookups, hops):
+    locations, opened, idx = redirects
+    chain = [URL] + [f"https://allowed.example.net/hop/{i}" for i in range(hops)]
+    for start, target in zip(chain, chain[1:]):
+        locations[start] = target if start == URL else target.rsplit("/", 1)[1]
+    result = pages.extract_page(idx, URL)
+    assert opened == chain[:6]
+    # A sixth hop is refused before its host is looked up.
+    assert dns_lookups == ["news.example.org"] + ["allowed.example.net"] * 5
+    if hops == 5:
+        assert result["url"] == URL and result["final_url"] == chain[-1]
+    else:
+        assert not result["ok"] and "5 redirects" in result["error"]
+
+
+@pytest.mark.parametrize("target,reason", [
+    (URL, "loop"), (URL.replace("https:", "http:"), "HTTPS"),
+    ("https://internal.example.org/", "private"),
+    ("https://127.0.0.1/", "Private"), ("https://169.254.1.1/", "Private"),
+])
+def test_page_redirect_stops_before_unsafe_or_repeated_target(redirects, target, reason):
+    locations, opened, idx = redirects
+    locations[URL] = target
+    result = pages.extract_page(idx, URL)
+    assert not result["ok"] and opened == [URL], result
+    assert reason.lower() in result["error"].lower(), result
+
+
+@pytest.mark.parametrize("host", ["archive.example.org", "archive.internal", "intranet", "2130706433", "localhost.", "127.0.0.1", "169.254.1.1"])
+def test_redirect_to_nonpublic_address_has_no_save_advice(redirects, dns_lookups, host):
+    # archive.example.org is on an approved site but resolves to a private
+    # address: only an approved host is looked up. The rest are refused by
+    # name alone, before any lookup.
+    locations, opened, idx = redirects
+    locations[URL] = f"https://{host}/private"
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL] and not result["ok"] and "redirect_url" not in result
+    assert "refused" in result["error"].lower() and "allow " not in result["error"].lower()
+    expected = ["news.example.org", host] if host == "archive.example.org" else ["news.example.org"]
+    assert dns_lookups == expected
+
+
+@pytest.mark.parametrize("target", [
+    "https://tracker.example.com/x",           # not approved
+    "https://id123.tracker.example/x",         # not approved
+    URL.replace("https:", "http:"),             # downgrade, same host
+    "http://plain.example.org/x",              # downgrade to an approved host
+    URL,                                        # loop
+])
+def test_refused_redirect_target_is_never_looked_up(redirects, dns_lookups, target):
+    locations, opened, idx = redirects
+    locations[URL] = target
+    result = pages.extract_page(idx, URL)
+    assert not result["ok"] and opened == [URL], result
+    assert dns_lookups == ["news.example.org"]
+    if "tracker" in target:
+        assert result["redirect_url"] == target
+        assert result["error"].endswith(f"Save that link instead, or allow {target.split('/')[2]} first.")
+
+
+def test_redirect_to_host_the_allowlist_cannot_name_is_refused_plainly(redirects, dns_lookups):
+    # A trailing-dot host would pass the address checks, but the allowlist
+    # cannot match or store it, so "allow it" advice could never work.
+    locations, opened, idx = redirects
+    locations[URL] = "https://news.example.org./new"
+    result = pages.extract_page(idx, URL)
+    assert not result["ok"] and opened == [URL]
+    assert result["error"] == "This page redirects to an address Uoink cannot open."
+    assert "redirect_url" not in result and dns_lookups == ["news.example.org"]
+
+
+@pytest.mark.parametrize("target", ["https://news.example.org./new", "https://bücher.example/new"])
+def test_redirect_policy_refuses_unnormalisable_hosts_without_advice(target):
+    def transport(url, *, check_public_redirect, **kwargs):
+        check_public_redirect(target)
+        pytest.fail("a target the allowlist cannot name was accepted")
+    idx = Mock()
+    idx._conn.execute.return_value = [{"url_pattern": "example.org"}]
+    result = pages._fetch_page_html(URL, transport, lambda target: pages.host_is_allowed(idx, target))[2]
+    assert result == {"code": "page_redirect", "error": "This page redirects to an address Uoink cannot open."}
+
+
+def test_redirect_note_escapes_the_final_address(redirects, tmp_path):
+    locations, opened, idx = redirects
+    locations[URL] = "/new?a=<img src=https://tracker.example/p>&b=![x](https://tracker.example/b)"
+    result = pages.extract_page(idx, URL)
+    assert result["ok"] and len(opened) == 2, result
+    item = pages.persist_page_yoink(idx, result, data_root=tmp_path)
+    note = Path(idx.get_yoink(item)["corpus_path"]).read_text(encoding="utf-8")
+    line, = [line for line in note.splitlines() if line.startswith("Redirected to: ")]
+    assert line.startswith("Redirected to: https://news.example.org/new?a=")
+    for raw in ("<", ">", "[", "](", "![", " src"):
+        assert raw not in line, line
+    assert "<img" not in note and "](https://tracker.example" not in note
+
+
+@pytest.mark.parametrize("path", ["/new", "/" + "a" * 300])
+def test_redirect_shows_only_bounded_public_address(redirects, path):
+    locations, opened, idx = redirects
+    public = "https://other.example.net" + path
+    locations[URL] = public + "?access_token=fixture"
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL] and result["code"] == "page_redirect"
+    shown = result["redirect_url"]
+    assert shown == public[:200] and shown in result["error"]
+    assert "access_token" not in str(result)
+    if len(public) > 200:
+        assert public not in result["error"] and "copy the full address" in result["error"]
+
+
+def test_redirect_with_unsupported_scheme_never_echoes_location(redirects):
+    locations, opened, idx = redirects
+    locations[URL] = "custom://other.example.net/path?access_token=fixture"
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL] and not result["ok"] and "redirect_url" not in result
+    assert "fixture" not in str(result)
+
+
+def test_redirect_with_credentials_is_refused_without_echo(redirects):
+    locations, opened, idx = redirects
+    locations[URL] = "https://user:fixture@other.example.net/new"
+    result = pages.extract_page(idx, URL)
+    assert opened == [URL] and not result["ok"] and "redirect_url" not in result
+    assert "fixture" not in str(result)
+
+
+def test_approved_redirect_drops_fragment(redirects):
+    locations, opened, idx = redirects
+    locations[URL] = "/notes/new?view=full#reading"
+    final = "https://news.example.org/notes/new?view=full"
+    result = pages.extract_page(idx, URL)
+    assert result["ok"] and opened == [URL, final]
+    assert result["fetched_url"] == final
 
 
 def test_nav_login_link_does_not_make_an_article_a_wall():

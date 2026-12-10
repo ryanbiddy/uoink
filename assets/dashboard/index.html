@@ -1116,6 +1116,7 @@
       flex-wrap: wrap;
       align-items: center;
       gap: 4px 6px;
+      min-width: 0;
       margin-top: 2px;
       color: var(--text-2);
       font-size: 13px;
@@ -1128,6 +1129,11 @@
 
     .state-sep.own-line + .state-detail {
       flex-basis: 100%;
+    }
+
+    .state-detail {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .state-word {
@@ -2292,6 +2298,8 @@
     }
 
     .universal-capture-note {
+      overflow-wrap: anywhere;
+      white-space: pre-line;
       margin: 0;
       color: var(--muted);
       font-size: 13px;
@@ -4264,6 +4272,8 @@
     }
 
     .library-capture-note {
+      overflow-wrap: anywhere;
+      white-space: pre-line;
       color: var(--text-2);
       font-size: 13px;
       line-height: 1.45;
@@ -13398,6 +13408,9 @@
           const host = urlHostname(url);
           setUniversalAllowHost(host);
           if (els.universalCaptureNote) els.universalCaptureNote.textContent = allowlistWallCopy(host);
+        } else if (err && err.data && ["reddit_blocked", "page_redirect"].includes(err.data.code)) {
+          const failure = libraryFailureCopy(err.data, url);
+          if (els.universalCaptureNote) els.universalCaptureNote.textContent = failure.note;
         } else if (err && err.data && err.data.code === "x_login_wall") {
           // Honest copy straight from the helper: X login-walls Articles and
           // pages. Don't run it through the sign-in mapping.
@@ -16142,7 +16155,7 @@
       }
       run.finishedAt = new Date().toISOString();
       const label = run.label.toLowerCase().replace(/\byoutube\b/g, "YouTube").replace(/\bx\b/g, "X").replace(/\breddit\b/g, "Reddit");
-      setLibraryCaptureNote(`That ${label} didn't save. The reason is in its row.`);
+      setLibraryCaptureNote(failure.note || `That ${label} didn't save. The reason is in its row.`);
       renderLibraryCaptures();
       refreshActivity();
     }
@@ -16487,6 +16500,10 @@
     // legacy diagnostics too: older helpers could echo paths or secrets.
     function libraryFailureCopy(data = {}, sourceContext = "") {
       const error = typeof data.error === "string" ? data.error : (data.error && data.error.message);
+      if (["reddit_blocked", "page_redirect"].includes(data.code) && typeof error === "string") {
+        const note = data.code === "page_redirect" && data.redirect_url ? error + "\n" + data.redirect_url : error;
+        return { reason: error, detail: "", note };
+      }
       const raw = [data.error_detail, error, data.last_error].find((value) => typeof value === "string" && value.trim()) || "";
       const clean = (value) => String(value || "")
         .replace(/https?:\/\/[^\s"'<>]+/gi, "<url>")

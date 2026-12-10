@@ -1,6 +1,6 @@
 """Reddit thread extractor (V3.3-SOURCE-EXPANSION-SPEC.md section 4).
 
-Fetches a thread via Reddit's public `.json` endpoint (no API key, no OAuth),
+Fetches a thread via Reddit's public JSON (no API key, no OAuth),
 flattens the comment tree (depth + score limited), renders it to markdown, and
 returns an `extract_result` in page_extractor's shape so
 page_extractor.persist_page_yoink can land it as a yoink with
@@ -14,11 +14,14 @@ server.py.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import urllib.error
-import urllib.request
 from datetime import datetime, timezone
+
+import article_extractor
+import source_subscriptions
 
 SOURCE_TYPE = "reddit_thread"
 USER_AGENT = "uoink/1.0 (local corpus tool; +https://uoink.app)"
@@ -58,33 +61,35 @@ def canonical_json_url(url: str) -> str | None:
     return base + "/.json"
 
 
+class _RedditBlocked(ValueError):
+    pass
+
+
 def fetch_thread_json(url: str, *, timeout: int = 20) -> list:
-    """GET the thread's .json. Raises ValueError with an actionable message on
-    the failure modes Reddit returns (403 private/quarantined, 404 removed,
-    rate-limit, non-JSON)."""
+    """Read the anonymous JSON listing, without following redirects."""
     json_url = canonical_json_url(url)
     if not json_url:
         raise ValueError("not a Reddit thread URL")
-    req = urllib.request.Request(json_url, headers={
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json",
-    })
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        if e.code == 403:
-            raise ValueError("Reddit returned 403. This thread is private, "
-                             "quarantined, or rate-limited. Try again later.")
-        if e.code == 404:
-            raise ValueError("Reddit returned 404. This thread was removed or "
-                             "the URL is wrong.")
-        if e.code == 429:
-            raise ValueError("Reddit is rate-limiting (429). Wait a minute "
-                             "and try again.")
-        raise ValueError(f"Reddit returned HTTP {e.code}.")
-    except urllib.error.URLError as e:
-        raise ValueError(f"Couldn't reach Reddit: {e.reason}")
+        with source_subscriptions.public_http_open(
+                json_url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                timeout=timeout, follow_redirects=False) as resp:
+            raw = resp.read(article_extractor.MAX_INPUT + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code in (403, 429):
+            raise _RedditBlocked(
+                f"Reddit refused this request ({exc.code}). Reddit blocks automatic reads on many networks "
+                "and restricts private or quarantined threads. Open it in your browser. If you can read it, "
+                "right-click the page and choose 'Uoink this page' to save it.") from exc
+        if exc.code == 404:
+            raise ValueError("Reddit returned 404. This thread was removed or the URL is wrong.") from exc
+        raise ValueError(f"Reddit returned HTTP {exc.code}.") from exc
+    except (OSError, http.client.HTTPException, source_subscriptions.ServiceError) as exc:
+        raise ValueError(f"Couldn't reach Reddit: {exc}") from exc
+    if len(raw) > article_extractor.MAX_INPUT:
+        raise ValueError("Reddit's response was too large to save.")
+    raw = raw.decode("utf-8", errors="replace")
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
@@ -196,6 +201,8 @@ def extract_reddit_thread(url: str, *,
         raw = fetcher(url, timeout=timeout)
         parsed = parse_thread(raw, depth_limit=depth_limit,
                               score_threshold=score_threshold)
+    except _RedditBlocked as exc:
+        return {"ok": False, "code": "reddit_blocked", "error": str(exc)}
     except ValueError as e:
         return {"ok": False, "code": "fetch_failed", "error": str(e)}
     except Exception as e:  # defensive: malformed tree, etc.
