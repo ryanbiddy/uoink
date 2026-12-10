@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from dataclasses import replace
 import json
+import sqlite3
 from types import SimpleNamespace
 import socket
 
@@ -77,12 +78,12 @@ def test_generic_url_can_replace_a_hand_shelf(helper, monkeypatch):
     assert again["item_id"] == first["item_id"] and again["shelf"] == "Last"
 
 
-def test_bad_capture_shelf_returns_save_failure_before_backend(monkeypatch, capsys):
+def test_bad_capture_shelf_is_a_usage_error_before_backend(monkeypatch, capsys):
     monkeypatch.setattr(cli, "backend", lambda: pytest.fail("loaded backend"))
     for invalid in ("", "CON"):
-        assert cli.main(["capture", PAGE, "--shelf", invalid]) == 1
-        result = json.loads(capsys.readouterr().out)
-        assert result["code"] == "invalid_shelf" and result["url"] == PAGE
+        assert cli.main(["capture", PAGE, "--shelf", invalid]) == 2
+        output = capsys.readouterr()
+        assert output.out == "" and "shelf" in output.err
 
 
 @pytest.fixture
@@ -112,7 +113,9 @@ def test_media_capture_named_shelf(media, helper, monkeypatch, url, capsys):
     monkeypatch.setattr(cli, "backend", lambda: server)
     assert cli.main(["capture", url, "--shelf", "Harbor"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["item_id"] == "abcdefghijk" and result["url"] == url
+    assert result["item_id"] == "abcdefghijk" and result["requested_url"] == url
+    assert result["url"] == (X if url == X else YT)
+    assert "saved_url" not in result
     assert helper.get_yoink(result["item_id"])["topic"] == result["shelf"] == "Harbor"
     if url == X:
         assert helper.get_yoink(result["x_text"]["video_id"])["topic"] == "Harbor"
@@ -126,9 +129,79 @@ def test_completed_while_waiting_moves_saved_video(helper, media):
     again = tools.call_tool("uoink_video", {"url": YT, "shelf": "Second"})
     assert again["item_id"] == first["item_id"]
     assert again["shelf"] == helper.get_yoink(first["item_id"])["topic"] == "Second"
+    assert shelf_router.hint_entry(server.DATA_ROOT, YT) is None
+
+
+def test_completed_while_waiting_uses_the_existing_shelf_spelling(helper, media, monkeypatch):
+    first = tools.call_tool("uoink_video", {"url": YT, "shelf": "First"})
+    monkeypatch.setattr(server, "_known_shelves", lambda: ["Research", "First"])
+    media.completed_while_waiting = True
+    media.already_captured = first["item_id"]
+    media.reused = {"ok": True, "video_id": first["item_id"], "folder": first["folder"]}
+    again = tools.call_tool("uoink_url", {"url": YT, "shelf": "research"})
+    assert again["shelf"] == helper.get_yoink(first["item_id"])["topic"] == "Research"
+
+
+def test_failed_x_save_does_not_place_a_later_save(helper, monkeypatch):
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread", lambda u: {"ok": False, "error": "Fixture"})
+    assert not tools.call_tool("uoink_x", {"url": X, "shelf": "Research"})["ok"]
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread", page_result)
+    saved = tools.call_tool("uoink_x", {"url": X})
+    assert saved["ok"] and saved["shelf"] != "Research"
+    assert helper.shelf_hand_seq(saved["item_id"]) == 0
+
+
+@pytest.mark.parametrize("state", ["old", "import", "pending", "superseded"])
+def test_unshelved_save_retires_only_its_existing_hand_hint(helper, monkeypatch, state):
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = helper._path.parent
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    shelf_router.remember_hints(root, [(X, "First")], by_hand=state != "import")
+    if state == "pending":
+        helper.enqueue_pending_once(X, 30, "2027-01-01", "full")
+
+    def fail(url):
+        if state == "superseded":
+            with ThreadPoolExecutor(1) as pool:
+                pool.submit(shelf_router.remember_hints, root, [(url, "Newer")], by_hand=True).result()
+        return {"ok": False, "error": "Fixture"}
+
+    monkeypatch.setattr(server.x_extractor, "extract_x_thread", fail)
+    assert not tools.call_tool("uoink_x", {"url": X})["ok"]
+    assert shelf_router.hint_for(root, X) == {"old": None, "import": "First", "pending": "First",
+                                              "superseded": "Newer"}[state]
+
+
+@pytest.mark.parametrize("placed", [False, True])
+def test_page_query_does_not_inherit_another_shelf(helper, monkeypatch, placed):
+    one, two = ("https://example.test/article?id=" + n for n in ("1", "2"))
+    monkeypatch.setattr(server.page_extractor, "extract_page", lambda idx, url, **kw: page_result(url))
+    original = tools.call_tool("uoink_page", {"url": two})
+    expected = original["shelf"]
+    if placed:
+        expected = "Cooking"
+        assert server._reshelve([(original["item_id"], expected)])["moved"] == 1
+    assert tools.call_tool("uoink_page", {"url": one, "shelf": "Research"})["shelf"] == "Research"
+    saved = tools.call_tool("uoink_page", {"url": two})
+    assert saved["shelf"] == expected
+    assert helper.shelf_hand_seq(saved["item_id"]) == int(placed)
+
+
+@pytest.mark.parametrize("write_ok", [True, False])
+def test_hn_comment_does_not_leave_a_hint_on_the_story(helper, monkeypatch, write_ok):
+    story = HN + "1"
+    monkeypatch.setattr(server.hn_extractor, "extract_hn_thread", lambda _: page_result(story))
+    if not write_ok:
+        monkeypatch.setattr(server.page_extractor, "persist_page_yoink", lambda *a, **kw: None)
+    result = tools.call_tool("uoink_page", {"url": HN, "shelf": "Research"})
+    assert result["ok"] is write_ok
+    assert shelf_router.hint_entry(server.DATA_ROOT, story) is None
+    assert shelf_router.hint_entry(server.DATA_ROOT, HN) is None
 
 
 def test_generic_call_x_and_capture_with_video_waiting(helper, media, monkeypatch, capsys):
+    monkeypatch.setattr(server, "DATA_ROOT", helper._path.parent)
     monkeypatch.setattr(cli, "backend", lambda: server)
     monkeypatch.setattr(server.x_extractor, "extract_x_thread",
                         lambda url, **kw: {**page_result(url), "metadata": {"has_video": True}})
@@ -141,25 +214,57 @@ def test_generic_call_x_and_capture_with_video_waiting(helper, media, monkeypatc
     assert text["item_id"] == first["item_id"] and text["shelf"] == "Harbor"
     assert text["queued"] is False and text["video"]["queued"] is True
     assert helper.get_pending(text["video"]["pending_id"])["status"] == "pending"
+    assert shelf_router.hint_entry(server.DATA_ROOT, X) == {"shelf": "Harbor", "by_hand": True}
 
 
-def test_new_hand_choice_survives_a_full_queue(helper, monkeypatch):
+def test_cancelling_a_queued_save_retires_the_shelf(helper, media, monkeypatch):
+    monkeypatch.setattr(server, "DATA_ROOT", helper._path.parent)
+    media.busy = "Another save is running"
+    queued = tools.call_tool("uoink_video", {"url": YT, "shelf": "Research"})
+    handler = object.__new__(server.Handler)
+    handler._send_json = lambda status, payload: (status, payload)
+    server.Handler._handle_queue_cancel(handler, {"pending_id": queued["pending_id"]})
+    assert helper.get_pending(queued["pending_id"])["status"] == "cancelled"
+    assert shelf_router.hint_entry(server.DATA_ROOT, YT) is None
+
+
+def test_pending_hints_count_toward_the_cap(helper, monkeypatch):
     root = helper._path.parent
     monkeypatch.setattr(shelf_router, "HINT_CAP", 1)
     shelf_router.remember_hints(root, [(YT, "First")], by_hand=True)
     helper.enqueue_pending_once(YT, 30, "2027-01-01", "full")
     shelf_router.remember_hints(root, [(PAGE, "Second")], by_hand=True)
-    assert shelf_router.hint_for(root, PAGE) == "Second"
     assert shelf_router.hint_for(root, YT) == "First"
+    assert len(json.loads(shelf_router.hints_path(root).read_text())["hints"]) == 1
+
+
+@pytest.mark.parametrize("tool", SHELF_TOOLS)
+def test_full_hint_file_refuses_a_new_shelf_before_capture(helper, monkeypatch, tool):
+    root = helper._path.parent
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    monkeypatch.setattr(shelf_router, "HINT_CAP", 1)
+    shelf_router.remember_hints(root, [(YT, "First")], by_hand=True)
+    helper.enqueue_pending_once(YT, 30, "2027-01-01", "full")
+    spec = tools.TOOL_REGISTRY[tool]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, tool, replace(spec, handler=lambda _: pytest.fail("capture started")))
+    saved = tools.call_tool(tool, {"url": X, "shelf": "Second"})
+    assert saved["code"] == "busy" and saved["retryable"] and not saved["queued"]
+    assert [row["url"] for row in helper.list_pending()] == [YT]
+    assert shelf_router.hint_for(root, YT) == "First"
+
+
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, OSError])
+def test_pending_shelf_keys_tolerates_read_errors(helper, monkeypatch, error):
+    def unavailable(*args, **kwargs):
+        raise error("fixture unavailable")
+    monkeypatch.setattr(sqlite3, "connect", unavailable)
+    assert shelf_router._pending_shelf_keys(helper._path.parent) == set()
 
 
 def test_shelf_survives_busy_queue(helper, monkeypatch, media):
     monkeypatch.setattr(server, "DATA_ROOT", helper._path.parent)
-    spec = tools.TOOL_REGISTRY["uoink_video"]
-    def enqueue(args):
-        return server._queue_busy_capture(args["url"], 30, "full", "Another save is running")[1]
-    monkeypatch.setitem(tools.TOOL_REGISTRY, spec.name, replace(spec, handler=enqueue))
-    result = tools.call_tool(spec.name, {"url": YT, "shelf": "Research"})
+    media.busy = "Another save is running"
+    result = tools.call_tool("uoink_video", {"url": YT, "shelf": "Research"})
     assert result["queued"]
     pending = helper.get_pending(result["pending_id"])
     assert server._route_topic({}, url=pending["url"]) == "Research"
@@ -169,6 +274,9 @@ def test_shelf_survives_busy_queue(helper, monkeypatch, media):
     monkeypatch.setattr(shelf_router.time, "time", lambda: now + shelf_router.HINT_TTL_SECONDS + 1)
     monkeypatch.setattr(shelf_router, "HINT_CAP", 1)
     shelf_router.remember_hints(server.DATA_ROOT, [(PAGE, "Other")])
+    media.busy = None
     assert server._retry_pending_one()
     assert helper.get_pending(result["pending_id"])["status"] == "succeeded"
     assert helper.get_yoink("abcdefghijk")["topic"] == "Research"
+    assert helper.shelf_hand_seq("abcdefghijk") > 0
+    assert shelf_router.url_key(YT) not in json.loads(shelf_router.hints_path(server.DATA_ROOT).read_text())["hints"]

@@ -308,11 +308,13 @@ def friendly_call(ns, server):
     if not route.get("ok") or route["source"] not in CAPTURE_TOOLS:
         raise UsageError(route.get("note") or "unsupported capture URL")
     name, key = CAPTURE_TOOLS[route["source"]]
+    single_save = name not in ("uoink_playlist", "add_podcast_feed")
+    args = {key: route["canonical"]}
     if getattr(ns, "shelf", None):
-        if name in ("uoink_playlist", "add_podcast_feed"):
+        if not single_save:
             raise UsageError("--shelf works for one save at a time, not a playlist or podcast feed")
-        return name, {key: route["canonical"], "shelf": ns.shelf}
-    return name, {key: route["canonical"]}
+        args["shelf"] = ns.shelf
+    return name, args
 
 
 def backfill_command(ns, server, *, running=None):
@@ -480,30 +482,37 @@ def cues_text(payload):
 
 
 def _lookup_rows(path, query, params):
-    """Read committed WAL data. On a closed WAL library, avoid creating -wal/-shm.
-
-    A writer opening or checkpointing the file during the immutable read
-    invalidates that snapshot. Retry using SQLite's normal WAL reader.
-    """
+    """Read a committed snapshot without creating WAL files on an idle library."""
     wal = path.with_name(path.name + "-wal")
     uri = path.resolve().as_uri() + "?mode=ro"
-    before = path.stat()
+    shm = path.with_name(path.name + "-shm")
     journal = path.with_name(path.name + "-journal")
-    idle = not wal.exists() and not journal.exists()
 
     def select(options):
         with closing(sqlite3.connect(uri + options, uri=True)) as db:
             db.row_factory = sqlite3.Row
             return db.execute(query, params).fetchall()
-    if idle:
-        rows = select("&immutable=1")
-        after = path.stat()
-        if not wal.exists() and not journal.exists() and (before.st_mtime_ns, before.st_size, before.st_ino) == (
-                after.st_mtime_ns, after.st_size, after.st_ino):
+    def version():
+        stat = path.stat()
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    for attempt in range(2):
+        if wal.exists() and shm.exists():
+            return select("")
+        if wal.exists() or journal.exists():
+            continue  # A detached journal may hold changes missing from the main file.
+        before = version()
+        try:
+            rows = select("&immutable=1")
+        except sqlite3.DatabaseError:
+            if attempt:
+                raise
+            continue
+        if before == version() and not wal.exists() and not journal.exists():
             return rows
-    if wal.exists() and not path.with_name(path.name + "-shm").exists():
-        raise sqlite3.OperationalError("WAL index is unavailable. Let the library writer open it, then retry.")
-    return select("")
+    if wal.exists() and shm.exists():
+        return select("")
+    raise sqlite3.OperationalError("Cannot read a stable library snapshot. Retry the lookup.")
 
 
 def _json_object(path):
@@ -538,6 +547,7 @@ def _lookup_items(rows, wanted, shelf, data_root):
     from uoink_core.storage import read_checked_json
     matches = {key: [] for key in wanted if key}
     roots = None
+    want_web = any(key.startswith("url:") for key in matches)
     for row in rows:
         if shelf is not None and shelf_router.shelf_key(row["shelf"]) != shelf_router.shelf_key(shelf):
             continue
@@ -547,26 +557,29 @@ def _lookup_items(rows, wanted, shelf, data_root):
             meta = {}
         meta = meta if isinstance(meta, dict) else {}
         links = _stored_links(meta)
-        if (not links or (row["source_type"] == "page" and not meta.get("final_url")
-                          and not meta.get("fetched_url"))) and row["sidecar_path"]:
+        if (row["source_type"] in ("video", "short_video")
+                and (row["platform"] == "youtube" or (not links and not row["platform"]))
+                and re.fullmatch(r"[A-Za-z0-9_-]{11}", row["item_id"])):
+            links.append(row["item_id"])
+        keys = {shelf_router.lookup_key(link) for link in links}
+        needs_sidecar = (not links or (row["source_type"] == "page" and not meta.get("final_url")
+                                       and not meta.get("fetched_url")))
+        if (want_web and needs_sidecar and row["source_type"] != "note" and row["sidecar_path"]
+                and not any(key and not key.startswith("url:") for key in keys)):
             path = Path(row["sidecar_path"])
             if path.is_absolute() and path.suffix.lower() == ".json":
                 if roots is None:
-                    roots = _lookup_sidecar_roots(data_root)
+                    roots = [root.resolve() for root in _lookup_sidecar_roots(data_root)]
                 for root in roots:
                     if path.is_relative_to(root):
                         try:
                             sidecar = read_checked_json(root, path)
                             if isinstance(sidecar, dict):
-                                links.extend(_stored_links(sidecar))
+                                keys.update(shelf_router.lookup_key(link) for link in _stored_links(sidecar))
                         except (ValueError, OSError):
                             pass
                         break
-        if (row["source_type"] in ("video", "short_video")
-                and (row["platform"] == "youtube" or (not links and not row["platform"]))
-                and re.fullmatch(r"[A-Za-z0-9_-]{11}", row["item_id"])):
-            links.append(row["item_id"])
-        for key in {shelf_router.lookup_key(link) for link in links} & matches.keys():
+        for key in keys & matches.keys():
             matches[key].append({field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")})
     return matches
 
@@ -594,7 +607,8 @@ def lookup_command(ns):
     if counts:
         query = f"SELECT {select}, count(*) AS count FROM yoinks WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC, 1"
     else:
-        query = (f"SELECT {select}, video_id AS item_id, title, source_type, platform, yoinked_at AS saved_at, "
+        query = (f"SELECT {select}, video_id AS item_id, title, COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
+                 "platform, yoinked_at AS saved_at, "
                  "metadata_json, sidecar_path FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
     try:
         rows = _lookup_rows(root / "index.db", query, (fallback,))
@@ -605,20 +619,21 @@ def lookup_command(ns):
     keys = [shelf_router.lookup_key(url) for url in urls]
     matches = _lookup_items(rows, keys, ns.shelf, root)
     results = []
-    by_shelf = Counter()
+    distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
         items = matches.get(key, [])
-        by_shelf.update({item["shelf"] for item in items})
         results.append({"url": url, "key": key, "saved": bool(items), "items": items,
                         **({} if key else {"note": "No lookup key for this link."})})
     saved = sum(r["saved"] for r in results)
     return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
-            "missing": len(urls) - saved, "by_shelf": dict(by_shelf)}}
+            "missing": len(urls) - saved, "items": len(distinct), "by_shelf": dict(Counter(distinct.values()))}}
 
 
 def shelves_check(ns):
     """Usage errors for shelf options, before the backend or storage loads."""
     import shelf_router
+    if ns.command == "capture" and ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
+        raise UsageError("--shelf must be 1-64 characters that also work as a folder name")
     if ns.command != "shelves":
         return
     if ns.shelves_command == "tidy" and not 1 <= ns.limit <= 5000:
@@ -1272,9 +1287,6 @@ EXIT_CODES = {
 def emit(payload, text=False, *, index=None):
     pending = ("item_id" in payload and not payload["item_id"] and
                (payload.get("queued") is True or payload.get("retryable") is True))
-    if payload.get("ok") is False and not payload.get("code"):
-        error = payload.get("error")
-        payload = {**payload, "code": (error.get("code") if isinstance(error, dict) else None) or "failed"}
     if text and hasattr(sys.stdout, "reconfigure"):
         # A cp1252 console cannot print a title's music note; show ? instead of crashing.
         sys.stdout.reconfigure(errors="replace")
@@ -1495,10 +1507,6 @@ def main(argv=None):
         call_args = arguments(ns) if ns.command == "call" else None
         if ns.command == "research":
             research_action(ns)
-        if ns.command == "capture" and ns.shelf is not None:
-            import shelf_router
-            if not shelf_router.clean_shelf_name(ns.shelf):
-                return emit(registry.call_tool("uoink_url", {"url": ns.url, "shelf": ns.shelf}), text_mode)
         shelves_check(ns)
         with redirect_stdout(sys.stderr):
             server = backend()
@@ -1533,10 +1541,8 @@ def main(argv=None):
                 name, args = (ns.tool, call_args) if ns.command == "call" else friendly_call(ns, server)
                 existing_threads = set(threading.enumerate())
                 payload = runtime.call_tool(name, args, server)
-                if ns.command == "capture" and name in registry.SINGLE_SAVE_TOOLS and payload.get("url") != ns.url:
-                    if payload.get("url"):
-                        payload.setdefault("saved_url", payload["url"])
-                    payload["url"] = ns.url
+                if ns.command == "capture" and isinstance(payload, dict) and "requested_url" in payload:
+                    payload["requested_url"] = ns.url  # the link as typed; the tool got its canonical form
                 finish_call_work(existing_threads)
         return emit(payload, text_mode, index=(server._get_index() if text_mode
                     and ("hits" in payload or "yoinks" in payload or "card" in payload) else None))

@@ -9842,7 +9842,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                                 and path.is_file()):
                             st = path.stat()
                             downloaded_media[path] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             # Log the real cause (duration + the budget we actually used) so
             # helper.log has a trace -- the old path discarded this and left the
             # 2-hour failure looking like "nothing happened".
@@ -9859,7 +9859,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "may be very long, or the connection to YouTube is slow or being "
                 "throttled. Try again on a faster connection, or pick a shorter "
                 "video."
-            )
+            ) from exc
 
         if phase_callback:
             phase_callback("transcript")
@@ -18462,6 +18462,8 @@ def _retry_pending_one() -> bool:
         return True
     finally:
         idx.release_pending_cancel_event(pending_id, cancel_event)
+        import shelf_router
+        shelf_router.forget_hints(DATA_ROOT, [url], finished_only=True)
 
 
 def _retry_pending_delay(outcome: tuple[int | None, str], consecutive: int,
@@ -19438,7 +19440,7 @@ def _capture_hn_thread(body):
         log.exception("Hacker News thread save failed")
         saved = None
     if not saved:
-        return 500, {"ok": False, "error": "Could not save the Hacker News thread locally."}
+        return 500, {"ok": False, "code": "save_failed", "error": "Could not save the Hacker News thread locally."}
     return 200, {**result, "video_id": saved}
 
 
@@ -25601,10 +25603,10 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/extract/x persist failed")
             return self._send_json(500, {
                 "ok": False,
-                "error": "Captured the posts but couldn't save them locally."})
+                "code": "save_failed", "error": "Captured the posts but couldn't save them locally."})
         if not video_id:
             return self._send_json(500, {
-                "ok": False, "error": "Couldn't save the X posts."})
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
         _save_x_video_poster(video_id, result)
         log.info("POST /extract/x -> ok (%s, %d posts)",
                  video_id, result.get("tweets_captured", 0))
@@ -25654,10 +25656,10 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("/extract/x-article persist failed")
             return self._send_json(500, {
                 "ok": False,
-                "error": "Read the article but couldn't save it locally."})
+                "code": "save_failed", "error": "Read the article but couldn't save it locally."})
         if not video_id:
             return self._send_json(500, {
-                "ok": False, "error": "Couldn't save the X article."})
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X article."})
         log.info("POST /extract/x-article -> ok (%s, %d images)",
                  video_id, result.get("image_count", 0))
         return self._send_json(200, {
@@ -27990,8 +27992,10 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             return self._send_json(400, {"ok": False, "error": err})
         try:
-            changed = _get_index().cancel_pending(pending_id)
-            if not changed and _get_index().pending_status(pending_id) == "publishing":
+            idx = _get_index()
+            row = idx.get_pending(pending_id)
+            changed = idx.cancel_pending(pending_id)
+            if not changed and idx.pending_status(pending_id) == "publishing":
                 return self._send_json(409, {
                     "ok": False,
                     "error": "Publication has started; it is too late to cancel this capture.",
@@ -28005,6 +28009,9 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False,
                 "error": "pending row not found or already terminal",
             })
+        import shelf_router
+        if row:
+            shelf_router.forget_hints(DATA_ROOT, [row["url"]], finished_only=True)
         _pending_long_video_mode(pending_id, remove=True)
         log.info("queue cancel: pending_id=%d", pending_id)
         self._send_json(200, {"ok": True})
@@ -28061,7 +28068,7 @@ class Handler(BaseHTTPRequestHandler):
         if not canonical:
             return self._send_json(400, {
                 "ok": False,
-                "error": ("URL must be http(s) with a valid hostname "
+                "code": "invalid_url", "error": ("URL must be http(s) with a valid hostname "
                           "(yt-dlp accepts 1,800+ sites; the helper "
                           "filters attacker-shaped inputs)")})
         if _shelf_from_body(body, remember_url=canonical)[1]:
@@ -28085,6 +28092,7 @@ class Handler(BaseHTTPRequestHandler):
                 canonical = source_subscriptions.check_public_http_url(canonical)
             except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
                 return self._send_json(400, {"ok": False, "error": f"URL refused or unreachable: {e}",
+                                            **source_subscriptions.capture_network_facts(e),
                                             "url": canonical, "platform": platform})
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
@@ -28107,7 +28115,7 @@ class Handler(BaseHTTPRequestHandler):
         except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
             return self._send_json(400, {
                 "ok": False, "error": f"URL refused or unreachable: {e}",
-                "url": canonical, "platform": platform})
+                **source_subscriptions.capture_network_facts(e), "url": canonical, "platform": platform})
         except subprocess.CalledProcessError as e:
             detail = friendly_error(e) if callable(globals().get(
                 "friendly_error")) else str(e)
@@ -28117,7 +28125,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log.exception("/extract/any (generic) metadata failed")
             return self._send_json(500, {
-                "ok": False, "error": str(e),
+                "ok": False, "error": str(e), **source_subscriptions.capture_network_facts(e),
                 "url": canonical, "platform": platform})
         if busy:
             log.info("POST /extract/any (generic) -> 503 (capture slot busy)")
@@ -28243,12 +28251,10 @@ class Handler(BaseHTTPRequestHandler):
                     "upload_date": sidecar["upload_date"],
                 }),
             }, content=("\n".join(corpus_lines)[:65000]))
-        except index.sqlite3.IntegrityError as e:
-            log.exception("/extract/any generic identity conflict")
-            return self._send_json(500, {"ok": False, "error": str(e),
-                                         "folder": str(folder)})
         except Exception as e:
             log.warning("/extract/any generic upsert_yoink failed: %s", e)
+            return self._send_json(500, {"ok": False, "code": "save_failed",
+                                         "error": str(e), "folder": str(folder)})
 
         return self._send_json(200, {
             "ok": True,
@@ -28569,6 +28575,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": msg,
                     "error_detail": detail,
                     "failure_phase": failure_phase,
+                    **source_subscriptions.capture_network_facts(e, phase=failure_phase),
                     "job_id": (job or {}).get("id"),
                 })
 

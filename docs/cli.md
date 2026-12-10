@@ -36,7 +36,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | Exit | Meaning | When to use it |
 |---|---|---|
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
-| 1 | Failure | Read `code` and `error`. An unreadable lookup index returns `library_unreadable`. |
+| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
 | 3 | Missing link | At least one input to `has` is missing. The lookup itself succeeded. |
 | 4 | Queued or retryable | Nothing has landed yet. If `queued` is true, Uoink kept the request. If only `retryable` is true, submit it later. |
@@ -52,7 +52,7 @@ uoink has https://example.test/tides --shelf Research
 ```
 
 ```json
-{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "items": []}], "summary": {"checked": 1, "saved": 0, "missing": 1, "by_shelf": {}}}
+{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "items": []}], "summary": {"checked": 1, "saved": 0, "missing": 1, "items": 0, "by_shelf": {}}}
 ```
 
 With `https://example.test/tides` in `links.txt`:
@@ -70,20 +70,20 @@ saved | Research | Story 4999 [4999]
 not saved | https://example.test/missing
 ```
 
-JSON lists all matching items, including separate X text and video saves. Each item has `item_id`, `title`, `shelf`, `source_type` and `saved_at`. Text prints the first match per input. The summary counts input links. A link with two matches on one shelf counts once on that shelf. An unrecognizable link has a null key and a note.
+JSON lists all matching items, including separate X text and video saves. Each item has `item_id`, `title`, `shelf`, `source_type` and `saved_at`. Text prints the first match per input. The format of `saved_at` follows the save type. The summary counts input links under `checked`, `saved` and `missing`. `items` counts distinct saved items. `by_shelf` counts each matched item once on its shelf, even when several input links match it. An unrecognizable link has a null key and a note.
 
-YouTube, X and Reddit links match by source ID. Web links match across HTTP and HTTPS, default ports, a leading www, trailing slashes, fragments and tracking parameters. Other query parameters and path capitalization matter. A redirected page can match either the pasted or final URL.
+YouTube, X, Reddit and Hacker News links match by source ID. Web links match across HTTP and HTTPS, default ports, a leading www, trailing slashes, fragments and tracking parameters. Other query parameters and path capitalization matter. A redirected page can match either the pasted or final URL.
 
 ```text
 uoink shelves counts
-{"ok": true, "total": 5, "shelves": [{"shelf": "Uncategorized", "count": 5}]}
+{"ok": true, "total": 6, "shelves": [{"shelf": "Uncategorized", "count": 6}]}
 ```
 
 Counts include unshelved items under the library's fallback name, usually Uncategorized.
 
 ## Single-save results
 
-`uoink_video`, `uoink_url`, `uoink_x`, `uoink_page` and `uoink_reddit_thread` accept an optional string `shelf`. The name follows the same rules as a manual shelf move. Naming a shelf on a re-save moves the item. `uoink_note` and `uoink_image` also return the common result fields. Playlists, podcast feeds, list imports and research keep their job or batch replies.
+`uoink_video`, `uoink_url`, `uoink_x`, `uoink_page` and `uoink_reddit_thread` accept an optional string `shelf`. The name follows the same rules as a manual shelf move. If every shelf hint slot belongs to a waiting save, a new named save returns `busy` and can be retried later. Naming a shelf on a re-save moves the item. An invalid `capture --shelf` is a CLI usage error (exit 2). The same name passed to `call` or MCP returns `invalid_shelf`. `uoink_note` and `uoink_image` also return the common result fields. Playlists, podcast feeds, list imports and research keep their job or batch replies.
 
 | Field | Meaning |
 |---|---|
@@ -92,7 +92,8 @@ Counts include unshelved items under the library's fallback name, usually Uncate
 | `title` | Item title when known. |
 | `shelf` | Shelf read from the saved row. Null when no shelf was recorded or nothing was saved. |
 | `source_type` | Saved item's source kind when known. |
-| `url` | Requested link. Null for notes and images. |
+| `url` | The tool’s canonical link or the link stored with the item. Falls back to the requested link. |
+| `requested_url` | Link exactly as supplied. Null for notes and images. |
 | `code` | Stable error code on failure. Null on success, including accepted queue entries. |
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
@@ -111,7 +112,7 @@ uoink call uoink_note --args '{"text":"Keep the tide tables","title":"Harbor not
 ```
 
 ```json
-{"ok": true, "video_id": "note_45897057dcb", "slug": "harbor-notes-45897057", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "item_id": "note_45897057dcb", "shelf": null, "url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_05db097b9cb", "slug": "harbor-notes-05db097b", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_05db097b9cb", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
 ```
 
 **Windows PowerShell 5.1** can strip inner double quotes when invoking native commands. Use pairs for simple values and a file for nested JSON.
@@ -121,7 +122,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_d298bde53dd", "slug": "harbor-notes-d298bde5", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "item_id": "note_d298bde53dd", "shelf": null, "url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_1a84d4cccac", "slug": "harbor-notes-1a84d4cc", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_1a84d4cccac", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
 ```
 
 **cmd.exe** also accepts an arguments file. This invocation ran from the folder containing `uoink.cmd`. This example used a UTF-8 file named `arguments.json` containing `{"text":"Read the tide tables","title":"Harbor notes"}`.
@@ -131,7 +132,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_18545e29ab7", "slug": "harbor-notes-18545e29", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "item_id": "note_18545e29ab7", "shelf": null, "url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
 ```
 
 Inline JSON and files must contain an object. Files may include a UTF-8 BOM. Duplicate keys at any nesting level, repeated argument names, NaN, Infinity, -Infinity and numbers that overflow to infinity are usage errors. Malformed JSON supplied to `--args` is also a usage error.
@@ -143,20 +144,31 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 ```
 
 ```json
-{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "item_id": null, "title": null, "source_type": null, "shelf": null, "url": "https://x.com/harborfixture/status/123", "queued": false, "retryable": false}
+{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "retryable": false}
 ```
+
+## Codes by save tool
+
+HTTP 429 maps to `rate_limited`, 502–504 to `busy`, and 404 or 410 to `not_found`. Connection failures and download timeouts can return `network` when the extractor supplies the exception. An unclassified failure returns `failed`.
+
+| Tool | Possible codes |
+|---|---|
+| `uoink_video` | `blocked`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
+| `uoink_url` | `bad_url`, `blocked`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item` |
+| `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `parse_failed`, `rate_limited`, `save_failed` |
+| `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
+| `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
+| `uoink_note` | `empty`, `failed`, `invalid_arguments`, `rate_limited`, `save_failed` |
+| `uoink_image` | `empty`, `failed`, `invalid_arguments`, `rate_limited`, `save_failed`, `too_large`, `unsupported` |
 
 ## Save error codes
 
 | Code | Meaning and next action |
 |---|---|
 | `article_body_not_found` | No readable article body was found. Check the page and try the extension. |
-| `article_extraction_limit` | The article exceeded the extraction limit. Choose a shorter source. |
-| `article_extractor_failed` | The article reader failed. Try saving the open page with the extension. |
 | `bad_url` | The extractor expected a different link format. Use the post, thread or item URL. |
 | `blocked` | The source requires access it did not grant. Check the page in your own browser. |
 | `busy` | Another capture or a storage lock prevented this save. Try again later. |
-| `consent_required` | Capture needs approval. Review the setting in the dashboard. |
 | `disabled` | The owner switched off this capture type. Check the capture setting. |
 | `empty` | The note, image or post contains nothing to save. Supply content. |
 | `failed` | Read the message for the specific failure before submitting the call again. |
@@ -173,7 +185,6 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 | `page_fetch_too_large` | The page exceeded the fetch limit. Choose a smaller source. |
 | `page_redirect` | The redirect could not be followed. Check the reported destination or copy the link from your browser. |
 | `parse_failed` | The extractor could not read the response. Check that the page still contains the item. |
-| `persist_failed` | The extracted content could not be written. Check the library folder. |
 | `rate_limited` | The source or tool reached its request limit. Space out calls and retry later. |
 | `reddit_blocked` | Reddit refused the automatic read. If the thread is visible in your browser, use the extension. |
 | `save_failed` | Uoink could not store the item. Check available space and the library folder. |

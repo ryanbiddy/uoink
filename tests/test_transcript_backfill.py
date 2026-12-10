@@ -1219,8 +1219,7 @@ def test_cli_backfill_without_the_helper_says_what_to_do(monkeypatch, capsys):
                         Mock(side_effect=AssertionError("no HTTP when the helper is off")))
     assert cli.main(["backfill", "status"]) == 1
     out = json.loads(capsys.readouterr().out)
-    assert out == {"ok": False, "code": "failed",
-                   "error": "The Uoink helper is not running. Open Uoink, then try again."}
+    assert out == {"ok": False, "error": "The Uoink helper is not running. Open Uoink, then try again."}
     assert cli.main(["backfill", "pause", "--order", "newest"]) == 2
     assert "--order goes with start" in capsys.readouterr().err
     assert cli.main(["backfill", "sideways"]) == 2

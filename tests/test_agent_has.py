@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 
 import pytest
@@ -27,7 +28,16 @@ PAIRS = ([(YT, "https://" + path) for path in (
     + [(WEB, WEB + "&" + key + "=test") for key in TRACKING]
     + [(WEB, "HTTP://WWW.EXAMPLE.TEST:80/Story/?id=5#part"), (WEB, "https://example.test:443/Story?id=5"),
        (HN, "HTTP://WWW.NEWS.YCOMBINATOR.COM:80/item/?id=52&si=a"),
-       (WEB + "&b=2", "https://example.test/Story?b=2&id=5")])
+       (WEB + "&b=2", "https://example.test/Story?b=2&id=5"),
+       ("BBBBBBBBBBB", "https://www.youtube.com/shorts/BBBBBBBBBBB?v=AAAAAAAAAAA"),
+       ("BBBBBBBBBBB", "https://www.youtube.com/live/BBBBBBBBBBB/extra"),
+       (X, "https://mobile.x.com/someone/status/123"), (X, "https://x.com/someone/STATUS/123"),
+       (X, "https://x.com/someone/STATUSES/123"), (RD, "https://reddit.com/comments/AB123.json"),
+       (HN, "https://news.ycombinator.com/item?id=052"), (HN, "https://news.ycombinator.com/ITEM?id=52"),
+       ("https://example.test/a%2fb", "https://example.test/a%2Fb"),
+       ("https://example.test./story", "https://example.test/story"),
+       (X, "https://fxtwitter.com/example/status/123"), (X, "https://www.fxtwitter.com/example/status/123/video/1"),
+       (RD, "https://www.reddit.com/gallery/ab123"), (RD, "https://old.reddit.com/gallery/AB123/")])
 
 
 @pytest.mark.parametrize("a,b", PAIRS)
@@ -38,7 +48,13 @@ def test_equivalent_urls(a, b):
 @pytest.mark.parametrize("a,b", [(YT, "bbcdefghijk"), (X, X+"4"), (RD, RD.replace("ab123", "ab124")),
     (WEB, WEB[:-1]+"6"), (WEB, WEB.replace("Story", "story")), (WEB, WEB+"&tag="),
     (WEB, WEB.replace(".test", ".org")), (WEB, WEB.replace(".test", ".test:8443")),
-    (WEB, WEB.replace("/Story", "/Story/more")), (HN, HN+"1"), (HN, HN+"&p=2")])
+    (WEB, WEB.replace("/Story", "/Story/more")), (HN, HN+"1"), (HN, HN+"&p=2"),
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/live/dQw4w9WgXcQextra"),
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/shorts/dQw4w9WgXcQ_2"),
+    ("https://www.youtube.com/watch?v=AAAAAAAAAAA", "https://www.youtube.com/shorts/BBBBBBBBBBB?v=AAAAAAAAAAA"),
+    ("https://www.youtube.com/watch?v=AAAAAAAAAAA", "https://www.youtube.com/results?v=AAAAAAAAAAA"),
+    ("https://www.reddit.com/r/python/comments/top/my_thread", "https://www.reddit.com/r/comments/top"),
+    (RD, "https://reddit.com/comments/ab123-x"), (RD, "https://reddit.com/archive/comments/ab123")])
 def test_different_urls(a, b):
     assert shelf_router.lookup_key(a) != shelf_router.lookup_key(b)
 
@@ -73,8 +89,8 @@ def test_has_file_filter_counts_and_read_only(library, capsys, tmp_path):
     assert cli.main(["has", "--file", str(links)]) == 0
     result = json.loads(capsys.readouterr().out)
     assert [r["url"] for r in result["results"]] == urls
-    assert result["summary"] == {"checked": 7, "saved": 7, "missing": 0,
-                                 "by_shelf": {"Research": 4, "Media": 3, "Uncategorized": 1}}
+    assert result["summary"] == {"checked": 7, "saved": 7, "missing": 0, "items": 7,
+                                 "by_shelf": {"Research": 4, "Media": 2, "Uncategorized": 1}}
     assert {i["item_id"] for i in result["results"][1]["items"]} == {"123", "x_text"}
     assert cli.main(["has", X, WEB, "not a url", "--shelf", "Media"]) == 3
     result = json.loads(capsys.readouterr().out)
@@ -143,3 +159,96 @@ def test_has_missing_index_and_empty_input(tmp_path, monkeypatch, capsys):
     assert cli.main(["has", YT]) == 1
     assert not json.loads(capsys.readouterr().out)["ok"]
     assert not (tmp_path / "index.db").exists()
+
+
+@pytest.mark.parametrize("change", ["stat", "read_error"])
+def test_has_retries_idle_wal_without_creating_files(library, monkeypatch, capsys, change):
+    before = set(library.parent.iterdir())
+    assert library.with_name("index.db-shm") not in before
+    connect = sqlite3.connect
+    attempts = []
+
+    def changing_library(database, **kwargs):
+        attempts.append(database)
+        if len(attempts) == 1:
+            if change == "read_error":
+                raise sqlite3.DatabaseError("fixture checkpoint during scan")
+            stat = library.stat()
+            os.utime(library, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        return connect(database, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", changing_library)
+    assert cli.main(["has", X]) == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["saved"]
+    assert len(attempts) == 2 and all("immutable=1" in uri for uri in attempts)
+    assert set(library.parent.iterdir()) == before
+
+
+@pytest.mark.parametrize("kind", [None, ""])
+def test_legacy_youtube_row_with_empty_source_type(library, capsys, kind):
+    with sqlite3.connect(library) as db:
+        db.execute("UPDATE yoinks SET source_type=?, platform=NULL WHERE video_id=?", (kind, YT))
+    assert cli.main(["has", YT]) == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["items"][0]["source_type"] == "video"
+
+
+def test_has_skips_2000_note_sidecars(library, tmp_path, monkeypatch, capsys):
+    from uoink_core import storage
+
+    folder = tmp_path / "output"
+    folder.mkdir()
+    with sqlite3.connect(library) as db:
+        db.executemany("INSERT INTO yoinks(video_id, slug, title, yoinked_at, source_type, "
+                       "corpus_path, sidecar_path) VALUES(?, ?, 'note', '2026-01-01', 'note', '', ?)",
+                       [(f"note-{i}", f"note-{i}", str(folder / f"{i}.json")) for i in range(2000)])
+    opened = []
+
+    def count_open(root, path, **kwargs):
+        opened.append(path)
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(cli, "_lookup_sidecar_roots", lambda _: (folder,))
+    monkeypatch.setattr(storage, "open_regular", count_open)
+    assert cli.main(["has", WEB]) == 0
+    assert len(opened) == 0
+
+
+@pytest.mark.parametrize("url", [YT, WEB])
+def test_has_skips_sidecars_for_indexed_identities(library, tmp_path, monkeypatch, capsys, url):
+    from uoink_core import storage
+
+    with sqlite3.connect(library) as db:
+        db.execute("UPDATE yoinks SET sidecar_path=? WHERE video_id IN (?, 'x_text','hn_id','reddit_id')",
+                   (str(tmp_path / "missing.json"), YT))
+        db.execute("UPDATE yoinks SET source_type='page' WHERE video_id IN ('x_text','hn_id','reddit_id')")
+        if url == YT:
+            db.execute("UPDATE yoinks SET sidecar_path=? WHERE video_id='web_id'",
+                       (str(tmp_path / "missing.json"),))
+    monkeypatch.setattr(cli, "_lookup_sidecar_roots", lambda _: (tmp_path,))
+    monkeypatch.setattr(storage, "read_checked_json", lambda *args: pytest.fail("unnecessary sidecar read"))
+    assert cli.main(["has", url]) == 0
+
+
+def test_has_counts_distinct_items_across_url_spellings(library, capsys):
+    with sqlite3.connect(library) as db:
+        db.execute("UPDATE yoinks SET topic='Media' WHERE video_id='x_text'")
+    assert cli.main(["has", X, "https://twitter.com/i/status/123", YT, YT]) == 0
+    assert json.loads(capsys.readouterr().out)["summary"] == {
+        "checked": 4, "saved": 4, "missing": 0, "items": 3, "by_shelf": {"Media": 2, "Research": 1}}
+
+
+def test_has_resolves_configured_sidecar_root(library, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "relative-output"
+    folder.mkdir()
+    sidecar = folder / "old.json"
+    sidecar.write_text(json.dumps({"final_url": "https://example.test/old-final"}), encoding="utf-8")
+    with sqlite3.connect(library) as db:
+        db.execute("UPDATE yoinks SET sidecar_path=? WHERE video_id='web_id'", (str(sidecar),))
+    import _platform
+    monkeypatch.setattr(_platform, "desktop_dir", lambda: tmp_path)
+    monkeypatch.setattr(_platform, "user_data_dir", lambda: tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.isolation, "current_binding", lambda: None)
+    monkeypatch.setenv("UOINK_OUTPUT_DIR", folder.name)
+    assert cli.main(["has", "https://example.test/old-final"]) == 0
+    assert json.loads(capsys.readouterr().out)["results"][0]["items"][0]["item_id"] == "web_id"

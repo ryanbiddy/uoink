@@ -25,16 +25,16 @@ import math
 import os
 import re
 import sqlite3
-import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
 from uoink_core.storage import checked_path, open_regular, read_checked_json
 from pathlib import Path
 from typing import Any, Callable
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from research import CANDIDATE_KEY_PATTERN, RUN_ID_PATTERN
 
@@ -93,8 +93,8 @@ def _ok(**fields) -> dict[str, Any]:
     return {"ok": True, **fields}
 
 
-def _err(message: str) -> dict[str, Any]:
-    return {"ok": False, "error": message}
+def _err(message: str, *, code: str | None = None) -> dict[str, Any]:
+    return {"ok": False, "error": message, **({"code": code} if code else {})}
 
 
 def _limit_int(value: Any, *, default: int, low: int, high: int) -> int:
@@ -364,7 +364,7 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
         return _err("url is required: pass the page or video link to capture.")
     url = b._normalize_youtube_url(raw_url.strip())
     if not url:
-        return _err("URL must be a youtube.com or youtu.be video link")
+        return _err("URL must be a youtube.com or youtu.be video link", code="unsupported_url")
     interval = _limit_int(args.get("interval"), default=30, low=5, high=300)
 
     refusal = _platform.capability_refusal(_platform.media_capability())
@@ -421,7 +421,7 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
                 title=title,
                 folder=folder,
             )
-            return {**_err(msg), "code": _save_exception_code(e, b)}
+            return _save_exception(msg, e, phase=b._failure_phase(e, current_phase))
 
     folder_value = result.get("folder") or (
         str(Path(result["corpus_path"]).parent) if result.get("corpus_path") else None)
@@ -1884,13 +1884,13 @@ def uoink_url(args: dict[str, Any]) -> dict[str, Any]:
         fields = TOOL_REGISTRY["uoink_url"].input_schema["properties"]
         server.Handler._handle_extract_any(probe, {k: args[k] for k in fields if k in args})
     except Exception as exc:
-        return {**_err(f"uoink_url failed: {exc}"), "code": _save_exception_code(exc, server)}
+        return _save_exception(f"uoink_url failed: {exc}", exc)
     if isinstance(probe.payload, dict):
         # The clipboard copy repeats yoink_md with screenshots inlined as
         # base64; an agent reply never needs it.
         reply = {k: v for k, v in probe.payload.items() if k != "corpus_md_paste"}
-        if reply.get("ok") is False and probe.status in (401, 403, 404, 410, 429, 503):
-            reply["http_status"] = probe.status
+        if reply.get("ok") is False and probe.status in _HTTP_SAVE_CODES:
+            reply.setdefault("http_status", probe.status)
         metadata = reply.get("metadata")
         if isinstance(metadata, dict) and isinstance(metadata.get("x_capture"), dict):
             # An X post saved as text: the slim view, as uoink_x replies.
@@ -1921,7 +1921,7 @@ def uoink_note(args: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         return _err(f"uoink_note failed: {exc}")
     if not video_id:
-        return _err("couldn't save the note")
+        return _err("couldn't save the note", code="save_failed")
     return _ok(
         video_id=video_id,
         slug=note["slug"],
@@ -1940,14 +1940,14 @@ def uoink_image(args: dict[str, Any]) -> dict[str, Any]:
 
     encoded = args.get("image_base64")
     if not isinstance(encoded, str) or not encoded.strip():
-        return _err("image_base64 (string) is required")
+        return _err("image_base64 (string) is required", code="invalid_arguments")
     encoded = encoded.strip()
     if encoded.lower().startswith("data:") and "," in encoded:
         encoded = encoded.split(",", 1)[1]
     try:
         image_bytes = base64.b64decode(encoded, validate=True)
     except (ValueError, TypeError) as exc:
-        return _err(f"image_base64 is invalid: {exc}")
+        return _err(f"image_base64 is invalid: {exc}", code="invalid_arguments")
     built = _images.build_image(
         image_bytes,
         mime=args.get("mime"),
@@ -1969,7 +1969,7 @@ def uoink_image(args: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         return _err(f"uoink_image failed: {exc}")
     if not video_id:
-        return _err("couldn't save the image")
+        return _err("couldn't save the image", code="save_failed")
     return _ok(
         video_id=video_id,
         slug=built["slug"],
@@ -2016,7 +2016,7 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     except Exception as exc:
         return _err(f"uoink_x failed: {exc}")
     if not video_id:
-        return _err("couldn't save the X post")
+        return _err("couldn't save the X post", code="save_failed")
     server._save_x_video_poster(video_id, result)
     # The sidecar keeps the full evidence; the reply carries the slim view.
     metadata = dict(result.get("metadata", {}))
@@ -2066,7 +2066,7 @@ def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
             follow_links_depth=follow_depth,
             enforce_allowlist=True)
     except Exception as e:
-        return _err(f"uoink_page failed: {e}")
+        return _save_exception(f"uoink_page failed: {e}", e)
     if not result.get("ok"):
         return result   # already has the error shape
     try:
@@ -2114,7 +2114,7 @@ def uoink_reddit_thread(args: dict[str, Any]) -> dict[str, Any]:
             source_type=_re.SOURCE_TYPE, subfolder="Reddit",
             slug_prefix="reddit", topic_classifier=server._route_topic)
     except Exception as e:
-        return _err(f"captured the thread but couldn't save it: {e}")
+        return _err(f"captured the thread but couldn't save it: {e}", code="save_failed")
     return result
 
 
@@ -4644,14 +4644,26 @@ def _output(fields, *, optional=()):
     }
 
 
-def _video_save_output(fields):
-    schema = _output(fields)
+def _save_output(completed_fields=None):
+    nullable = ["string", "null"]
+    schema = _output({
+        "item_id": _field(nullable, "ID of the saved library row."),
+        "title": _field(nullable, "Title of the saved item."),
+        "shelf": _field(nullable, "Shelf recorded in the library."),
+        "source_type": _field(nullable, "Source kind of the saved item."),
+        "url": _field(nullable, "Saved item link, or the requested link when no item was saved."),
+        "requested_url": _field(nullable, "Link supplied by the caller. Null for notes and images."),
+        "code": _field(nullable, "Machine-readable failure code. Null on success."),
+        "queued": _field("boolean", "Whether this save is waiting in the queue."),
+        "retryable": _field("boolean", "Whether a failed capture can be retried later."),
+    })
     schema["properties"]["error"]["type"].append("null")
     outcome = schema["allOf"][0]
-    outcome["then"] = {
-        "if": {"required": ["queued"], "properties": {"queued": {"const": True}}},
-        "else": outcome["then"],
-    }
+    outcome["then"]["required"].append("error")
+    if completed_fields:
+        schema["properties"].update(completed_fields)
+        outcome["then"].update({"if": {"properties": {"queued": {"const": False}}},
+                                "then": {"required": list(completed_fields)}})
     outcome["else"]["properties"] = {"error": {"type": ["string", "object"]}}
     return schema
 
@@ -4720,7 +4732,7 @@ OUTPUT_SCHEMAS = {
         "segment_count": _field("integer", "Total segments across all pages."),
         "next_cursor": _field(["integer", "null"], "Pass back as next_cursor for the next page, or null on the last page."),
     }),
-    "uoink_video": _video_save_output({
+    "uoink_video": _save_output({
         "slug": _field("string", "Saved capture's folder slug for later corpus reads."),
         "folder": _field("string", "Absolute local capture folder."),
         "corpus_md": _field("string", "Captured Markdown corpus."),
@@ -6896,65 +6908,54 @@ def cap_tool_result(envelope: Any, cap: int) -> Any:
 
 
 SINGLE_SAVE_TOOLS = SHELF_SAVE_TOOLS | {"uoink_note", "uoink_image"}
+for _name in SINGLE_SAVE_TOOLS - {"uoink_video"}:
+    OUTPUT_SCHEMAS[_name] = _save_output()
 RETRYABLE_SAVE_CODES = {"busy", "network", "rate_limited"}
-SAVE_ERROR_CODES = RETRYABLE_SAVE_CODES | {
-    "invalid_url", "unsupported_url", "invalid_shelf", "disabled", "not_found", "blocked",
-    "save_failed", "failed", "invalid_arguments",
-    # Existing extractor and capability refusals are public API.
-    "bad_url", "empty", "reddit_blocked", "fetch_failed", "parse_failed", "unsupported_item",
-    "too_large", "unsupported", "media_requires_ffmpeg", "consent_required", "host_not_allowed",
-    "persist_failed", "x_login_wall", "page_redirect", "page_fetch_failed", "page_fetch_too_large",
-    "upstream_http_error", "article_extractor_failed", "article_body_not_found", "article_extraction_limit",
-    "feed_unreachable", "unsupported_source", "validation_error",
+_COMMON_SAVE_CODES = {"invalid_arguments", "failed", "save_failed", "rate_limited"}
+_LINK_SAVE_CODES = _COMMON_SAVE_CODES | {"busy", "invalid_shelf", "invalid_url"}
+_FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
+_HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
+SAVE_ERROR_CODES_BY_TOOL = {
+    "uoink_video": _FETCH_SAVE_CODES | {"media_requires_ffmpeg", "unsupported_url"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "disabled", "media_requires_ffmpeg"},
+    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed"},
+    "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
+        "article_body_not_found", "feed_unreachable", "host_not_allowed", "page_fetch_failed",
+        "page_fetch_too_large", "page_redirect", "unsupported_source", "upstream_http_error",
+        "validation_error", "x_login_wall"},
+    "uoink_reddit_thread": _FETCH_SAVE_CODES | {"bad_url", "fetch_failed", "parse_failed", "reddit_blocked"},
+    "uoink_note": _COMMON_SAVE_CODES | {"empty"},
+    "uoink_image": _COMMON_SAVE_CODES | {"empty", "too_large", "unsupported"},
 }
+SAVE_ERROR_CODES = set().union(*SAVE_ERROR_CODES_BY_TOOL.values())
 
 
-def _save_exception_code(exc, backend):
-    from source_subscriptions import CaptureOwnershipUnavailable
-    if isinstance(exc, CaptureOwnershipUnavailable):
-        return "busy"
-    if isinstance(exc, HTTPError):
-        return {401: "blocked", 403: "blocked", 404: "not_found", 410: "not_found",
-                429: "rate_limited"}.get(exc.code, "failed")
-    if isinstance(exc, (TimeoutError, ConnectionError, URLError, subprocess.TimeoutExpired)):
-        return "network"
-    if isinstance(exc, subprocess.CalledProcessError):
-        if backend._is_youtube_rate_limit(exc):
-            return "rate_limited"
-        if backend._is_youtube_bot_check(exc):
-            return "blocked"
-    return "failed"
+_HTTP_SAVE_CODES = {401: "blocked", 403: "blocked", 404: "not_found", 408: "network", 410: "not_found",
+                    429: "rate_limited", 502: "busy", 503: "busy", 504: "busy"}
 
 
-def _save_failure_code(name, args, result):
+def _save_exception(message, exc, *, phase=None):
+    from source_subscriptions import CaptureOwnershipUnavailable, capture_network_facts
+    facts = capture_network_facts(exc, phase=phase)
+    code = "busy" if isinstance(exc, CaptureOwnershipUnavailable) else _save_failure_code(facts)
+    return {**_err(message, code=code), **facts}
+
+
+def _save_failure_code(result):
     code = result.get("code")
+    status = code if isinstance(code, int) else result.get("http_status")
+    if code in ("page_redirect", "host_not_allowed", "disabled") or (code == "reddit_blocked" and status != 429):
+        return code
+    if status in _HTTP_SAVE_CODES:
+        return _HTTP_SAVE_CODES[status]
+    if result.get("network_error"):
+        return "network"
     if isinstance(code, str) and code:
         return code
-    status = code if isinstance(code, int) else result.get("http_status")
-    if status in (401, 403):
-        return "blocked"
-    if status in (404, 410):
-        return "not_found"
-    if status == 429:
-        return "rate_limited"
     if result.get("busy") or result.get("retryable") is True:
         return "busy"
     if result.get("failure_phase") == "save":
         return "save_failed"
-    if status == 503:
-        return "busy"
-    if name in SHELF_SAVE_TOOLS and not isinstance(args.get("url"), str):
-        return "invalid_url"
-    if name == "uoink_video" and not _b()._normalize_youtube_url(args["url"]):
-        return "unsupported_url"
-    # A few legacy handlers return only a human message.
-    message = str(result.get("error") or "").lower()
-    if message.startswith(("url ", "url (")):
-        return "invalid_url"
-    if "couldn't save" in message or "could not save" in message:
-        return "save_failed"
-    if name == "uoink_image" and message.startswith("image_base64"):
-        return "invalid_arguments"
     return "failed"
 
 
@@ -6962,7 +6963,9 @@ def _saved_row(name, args, result, item_id, slug):
     backend = _b()
     idx = backend._get_index()
     row = (idx.get_yoink(item_id) if item_id else idx.get_by_slug(slug)) or {}
-    if not (row and result.get("ok") and name in SHELF_SAVE_TOOLS and args.get("shelf")):
+    if row.get("deleted_at"):
+        return {}
+    if not (row and name in SHELF_SAVE_TOOLS and args.get("shelf")):
         return row
 
     # A capture completed by another caller can skip the normal routing upsert.
@@ -6972,38 +6975,41 @@ def _saved_row(name, args, result, item_id, slug):
         return row
     with shelf_router.locked(backend.DATA_ROOT):
         hint = shelf_router.hint_entry(backend.DATA_ROOT, args.get("url"))
-        if hint == {"shelf": shelf, "by_hand": True}:
+        if hint and hint["by_hand"] and shelf_router.shelf_key(hint["shelf"]) == shelf_router.shelf_key(shelf):
             backend._reshelve([(row["video_id"], shelf)], label="Capture",
                               expect={row["video_id"]: row.get("topic")})
-            # Other parts of this capture may still be queued.
-            shelf_router.remember_hints(backend.DATA_ROOT, [(args["url"], shelf)], by_hand=True)
+            if (result.get("video") or {}).get("queued"):
+                shelf_router.remember_hints(backend.DATA_ROOT, [(args["url"], hint["shelf"])], by_hand=True)
         return idx.get_yoink(row["video_id"]) or {}
 
 
 def _single_save_result(name, args, raw):
     result = dict(raw)
     queued = result.get("queued") is True
-    item_id = None
     row = {}
-    if not queued:
+    if result.get("ok") and not queued:
         item_id = result.get("video_id")
         slug = result.get("slug") or result.get("video_slug")
         if item_id or slug:
             try:
                 row = _saved_row(name, args, result, item_id, slug)
             except (sqlite3.Error, OSError):
-                # Persistence already answered. Metadata lookup cannot undo that save.
                 logging.getLogger(__name__).warning("Saved-item metadata unavailable")
-            item_id = row.get("video_id") or (item_id if result.get("ok") else None)
-        if result.get("ok") and "video_id" in result and not item_id:
+        if not row:
             result.update(ok=False, code="save_failed", error="Could not save the item to the library.")
-    code = None if result.get("ok") else _save_failure_code(name, args, result)
-    url = args.get("url") if name in SHELF_SAVE_TOOLS else None
-    if result.get("url") and result["url"] != url:
-        result.setdefault("saved_url", result["url"])
-    result.update(item_id=item_id, title=result.get("title") or row.get("title"),
-                  source_type=result.get("source_type") or row.get("source_type"), shelf=row.get("topic"),
-                  url=url if isinstance(url, str) else None, code=code,
+    code = None if result.get("ok") else _save_failure_code(result)
+    requested = args.get("url") if name in SHELF_SAVE_TOOLS and isinstance(args.get("url"), str) else None
+    if "url" not in result:
+        try:
+            metadata = json.loads(row.get("metadata_json") or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        link = metadata.get("url") or metadata.get("source_url") or metadata.get("webpage_url")
+        result["url"] = link if isinstance(link, str) and link else requested
+    result.update(item_id=row.get("video_id"), title=row.get("title"),
+                  source_type=row.get("source_type"), shelf=row.get("topic"), requested_url=requested, code=code,
                   queued=queued, retryable=code in RETRYABLE_SAVE_CODES)
     result.setdefault("error", None if result.get("ok") else "The capture failed.")
     return result
@@ -7011,10 +7017,15 @@ def _single_save_result(name, args, raw):
 
 def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
               origin: str = "", session_hash: str = "") -> dict[str, Any]:
-    result = _dispatch_tool(name, arguments, origin=origin, session_hash=session_hash)
-    if name in SINGLE_SAVE_TOOLS:
-        return _single_save_result(name, arguments if isinstance(arguments, dict) else {}, result)
-    return result
+    scope = nullcontext()
+    if name in SHELF_SAVE_TOOLS and isinstance(arguments, dict):
+        import shelf_router
+        scope = shelf_router.capture_hints(getattr(_backend, "DATA_ROOT", None), arguments.get("url"))
+    with scope:
+        result = _dispatch_tool(name, arguments, origin=origin, session_hash=session_hash)
+        if name in SINGLE_SAVE_TOOLS:
+            return _single_save_result(name, arguments if isinstance(arguments, dict) else {}, result)
+        return result
 
 
 def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
@@ -7027,12 +7038,21 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
     if name == "get_playbook_input":
         # Preserve malformed/falsy input for the strict domain validator.
         return spec.handler(arguments)
+    if name in SINGLE_SAVE_TOOLS and arguments is not None and not isinstance(arguments, dict):
+        return _err("arguments must be an object", code="invalid_arguments")
     args = arguments or {}
     if not isinstance(args, dict):
         if name.startswith("research_"):
             return {"ok": False, "error": "arguments must be an object", "code": "invalid_arguments"}
         return _err("arguments must be an object")
     try:
+        if name in SINGLE_SAVE_TOOLS:
+            for field, prop in spec.input_schema["properties"].items():
+                if field in args and (not _library_type_ok(args[field], prop["type"]) or
+                                      ("enum" in prop and args[field] not in prop["enum"])):
+                    return _err(f"Invalid value for {field}.", code="invalid_arguments")
+            if name in SHELF_SAVE_TOOLS and not args.get("url", "").strip():
+                return _err("url (string) is required", code="invalid_url")
         shelf = None
         if name in SHELF_SAVE_TOOLS and "shelf" in args:
             import shelf_router
@@ -7041,9 +7061,9 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
                 return {**_err("shelf must be a folder name of 1 to 64 characters"), "code": "invalid_shelf"}
         if spec.rate_limiter:
             spec.rate_limiter.check()
-        # /extract/any persists its own hint against the resolved source (including HN).
-        if shelf and name != "uoink_url":
-            shelf_router.remember_hints(_b().DATA_ROOT, [(args.get("url"), shelf)], by_hand=True)
+        if shelf and shelf_router.url_key(args["url"]):
+            if not shelf_router.remember_hints(_b().DATA_ROOT, [(args["url"], shelf)], by_hand=True):
+                return _err("Queued captures are using all shelf hint slots. Try again after one finishes.", code="busy")
         result = _label_untrusted(name, spec.handler(args))
         if name in {"get_library_activity", "publish_library_brief"}:
             import _platform
@@ -7058,7 +7078,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
         return _err(str(e))
     except Exception as e:
         if name in SINGLE_SAVE_TOOLS and isinstance(e, (URLError, TimeoutError, ConnectionError)):
-            return {**_err(_scrub_error_text(e)), "code": _save_exception_code(e, _backend)}
+            return _save_exception(_scrub_error_text(e), e)
         return _err(f"That tool hit a problem and stopped: {_scrub_error_text(e)}. "
                     "Check that Uoink is running, then try again.")
 

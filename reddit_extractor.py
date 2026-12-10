@@ -202,9 +202,11 @@ def extract_reddit_thread(url: str, *,
         parsed = parse_thread(raw, depth_limit=depth_limit,
                               score_threshold=score_threshold)
     except _RedditBlocked as exc:
-        return {"ok": False, "code": "reddit_blocked", "error": str(exc)}
+        return {"ok": False, "code": "reddit_blocked", "error": str(exc),
+                **source_subscriptions.capture_network_facts(exc.__cause__)}
     except ValueError as e:
-        return {"ok": False, "code": "fetch_failed", "error": str(e)}
+        return {"ok": False, "code": "fetch_failed", "error": str(e),
+                **source_subscriptions.capture_network_facts(e.__cause__)}
     except Exception as e:  # defensive: malformed tree, etc.
         return {"ok": False, "code": "parse_failed",
                 "error": f"Couldn't parse the Reddit thread: {e}"}

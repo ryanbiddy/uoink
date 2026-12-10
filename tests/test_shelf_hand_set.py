@@ -402,9 +402,12 @@ def test_capture_shelf_moves_a_save_already_on_a_hand_shelf(helper):
     assert server._explicit_shelf_hint({}, video) is None
 
 
-def test_capture_shelf_from_the_cli_is_the_users_pick(tmp_path):
-    fake = SimpleNamespace(DATA_ROOT=tmp_path, _classify_capture_url=lambda url: {
-        "ok": True, "source": "youtube_video", "canonical": "https://www.youtube.com/watch?v=abcdefghijk"})
-    name, args = cli.friendly_call(cli.parser().parse_args(["capture", "https://youtu.be/abcdefghijk",
-                                                         "--shelf", "Baking"]), fake)
-    assert (name, args) == ("uoink_video", {"url": "https://www.youtube.com/watch?v=abcdefghijk", "shelf": "Baking"})
+def test_capture_shelf_from_the_cli_is_the_users_pick(helper, monkeypatch, capsys):
+    monkeypatch.setattr(page_extractor, "extract_page", lambda idx, url, **kw: page_result(url))
+    typed = PAGE + "?utm_source=share"
+    assert cli.main(["capture", typed, "--shelf", "Baking"]) == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["requested_url"] == typed
+    assert topic(helper, saved["item_id"]) == "Baking"
+    assert helper.shelf_hand_seq(saved["item_id"]) == 1
+    assert shelf_router.hint_entry(server.DATA_ROOT, PAGE) is None

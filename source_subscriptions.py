@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import hashlib
 import http.client
 import io
@@ -847,6 +848,27 @@ def _connection_host(url: str, parsed: urllib.parse.ParseResult) -> str:
     if host.lower() != (parsed.hostname or "").lower():
         fail("unsupported_source", "Non-canonical URL hosts are refused")
     return host
+
+
+def capture_network_facts(exc, *, phase=None) -> dict:
+    """Carry facts available at the fetch boundary into the save result."""
+    if isinstance(exc, ServiceError):
+        status = exc.details.get("http_status")
+        return {"http_status": status} if isinstance(status, int) else {}
+    if isinstance(exc, urllib.error.HTTPError):
+        return {"http_status": exc.code}
+    if isinstance(exc, urllib.error.URLError):
+        exc = exc.reason
+        if isinstance(exc, OSError) and exc.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}:
+            return {"network_error": type(exc).__name__}
+    if isinstance(exc, (TimeoutError, ConnectionError, socket.gaierror)):
+        return {"network_error": type(exc).__name__}
+    if phase == "download":
+        import subprocess
+        if isinstance(exc, subprocess.TimeoutExpired) or isinstance(
+                getattr(exc, "__cause__", None), subprocess.TimeoutExpired):
+            return {"network_error": "TimeoutExpired"}
+    return {}
 
 
 def public_http_open(url: str, *, headers: dict | None = None,

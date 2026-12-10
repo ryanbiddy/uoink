@@ -512,7 +512,7 @@ def extract_page(idx, url: str, *,
     initial URL admission check for the optional browser fallback."""
     canonical = normalize_page_url(url)
     if not canonical:
-        return {"ok": False,
+        return {"ok": False, "code": "invalid_url",
                 "error": ("url must be http(s) with a valid hostname")}
     if render_mode not in _RENDER_MODES:
         return {"ok": False,
@@ -621,7 +621,7 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
                 check_public_redirect=admit_redirect) as resp:
             if resp.status != 200:
                 return None, {"fetched_at": _now_iso(), "fetched_url": url}, {"code": "upstream_http_error",
-                                        "error": f"upstream returned HTTP {resp.status}"}
+                                        "http_status": resp.status, "error": f"upstream returned HTTP {resp.status}"}
             raw = resp.read(_PAGE_MAX_BYTES + 1)
             final_url = resp.geturl() if hasattr(resp, "geturl") else url
         if len(raw) > _PAGE_MAX_BYTES:
@@ -639,6 +639,7 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
             return None, {}, {"code": "page_fetch_failed", "error": "The page returned an invalid address or response."}
         return None, {}, {
             "code": getattr(exc, "code", None) or "page_fetch_failed",
+            **source_subscriptions.capture_network_facts(exc),
             "error": (f"fetch failed: {exc}")[:240]}
 
 

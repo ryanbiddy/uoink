@@ -83,7 +83,7 @@ def test_move_names_a_new_shelf(lib, capsys):
 
 @pytest.mark.parametrize("argv", [["shelves", "move", "???", "a"], ["shelves", "move", "x" * 65, "a"],
                                   ["shelves", "tidy", "--limit", "0"], ["shelves", "tidy", "--limit", "5001"],
-                                  ["shelves"]])
+                                  ["shelves"], ["capture", "https://example.com/a", "--shelf", ""]])
 def test_usage_errors_stop_before_the_backend(monkeypatch, capsys, argv):
     monkeypatch.setattr(cli, "backend", lambda: pytest.fail("backend must not load"))
     assert cli.main(argv) == 2

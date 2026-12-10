@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
 - Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.
 - `uoink capture` and the `uoink_url` tool save an X post's text instead of failing with "This X post has no video to save". A post with a video saves the text and the video, like the dashboard paste box.

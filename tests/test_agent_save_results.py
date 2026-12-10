@@ -1,13 +1,15 @@
 from dataclasses import replace
+import sqlite3
 
 import pytest
 
 import uoink_cli as cli
 import uoink_mcp_tools as tools
-from tests.test_agent_saves import PAGE, helper, offline
+from tests.test_agent_saves import HN, PAGE, REDDIT, YT, helper, media, offline
+from tests.test_hn_extractor import api
 
 NAMES = ("uoink_video", "uoink_url", "uoink_x", "uoink_page", "uoink_reddit_thread", "uoink_note", "uoink_image")
-FIELDS = {"ok", "item_id", "title", "shelf", "source_type", "url", "code", "error", "queued", "retryable"}
+FIELDS = {"ok", "item_id", "title", "shelf", "source_type", "url", "requested_url", "code", "error", "queued", "retryable"}
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -19,7 +21,7 @@ def test_registry_save_result(name, state, helper, monkeypatch):
     legacy = {"saved": {"ok": True, **({"slug": "fixture-slug", "folder": "f", "corpus_md": "",
                                        "screenshots": [], "transcript_source": None, "captions_skipped_reason": None}
                                       if name == "uoink_video" else {"video_id": "fixture"})},
-              "failure": {"ok": False, "error": "fixture failure"},
+              "failure": {"ok": False, "error": "fixture failure", "video_id": "fixture"},
               "queued": {"ok": True, "queued": True, "pending_id": 7, "reason": "capture_busy"}}[state]
     spec = tools.TOOL_REGISTRY[name]
     monkeypatch.setitem(tools.TOOL_REGISTRY, name, replace(spec, handler=lambda _: legacy, rate_limiter=None))
@@ -32,6 +34,7 @@ def test_registry_save_result(name, state, helper, monkeypatch):
     assert result["title"] == ("Fixture" if state == "saved" else None)
     assert result["source_type"] == ("page" if state == "saved" else None)
     assert result["url"] == args.get("url")
+    assert result["requested_url"] == args.get("url") and "saved_url" not in result
     assert result["queued"] is (state == "queued")
     assert result["retryable"] is False
     if state == "failure":
@@ -86,5 +89,195 @@ def test_video_schema_requires_failure_detail_or_completed_capture(payload):
         jsonschema.validate(payload, tools.OUTPUT_SCHEMAS["uoink_video"])
 
 
+@pytest.mark.parametrize("resave", [False, True])
+def test_generic_index_write_failure_is_a_failed_save(helper, monkeypatch, resave):
+    import server
+    monkeypatch.setattr(server, "_fetch_metadata", lambda _: {"title": "Fixture clip"})
+    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+
+    if resave:
+        assert tools.call_tool("uoink_url", {"url": PAGE})["ok"]
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("fixture index is locked")
+
+    monkeypatch.setattr(helper, "upsert_yoink", locked)
+    result = tools.call_tool("uoink_url", {"url": PAGE})
+    assert result["ok"] is False and result["code"] == "save_failed"
+    assert all(result[field] is None for field in ("item_id", "title", "shelf", "source_type"))
+
+
+def test_video_slug_resolves_saved_row(media):
+    short = "https://youtu.be/abcdefghijk"
+    result = tools.call_tool("uoink_video", {"url": short})
+    assert result["ok"] and result["item_id"] == "abcdefghijk" and "video_id" not in result
+    assert result["url"] == YT and result["requested_url"] == short
+
+
+def test_reddit_reply_keeps_canonical_url(helper, monkeypatch):
+    import server
+    from tests.test_agent_saves import REDDIT, page_result
+    requested = REDDIT.replace("www.", "old.")
+    monkeypatch.setattr(server.reddit_extractor, "extract_reddit_thread", lambda *a, **kw: page_result(REDDIT))
+    result = tools.call_tool("uoink_reddit_thread", {"url": requested})
+    assert result["ok"] and result["url"] == REDDIT and result["requested_url"] == requested
+    assert "saved_url" not in result
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_schema_lists_common_fields(name):
+    assert FIELDS <= tools.OUTPUT_SCHEMAS[name]["properties"].keys()
+
+
+def test_failure_does_not_read_an_earlier_save(monkeypatch):
+    monkeypatch.setattr(tools, "_saved_row", lambda *a: pytest.fail("looked up failed save"))
+    raw = {"ok": False, "video_id": "old", "title": "Old title", "source_type": "page"}
+    result = tools._single_save_result("uoink_url", {"url": PAGE}, raw)
+    assert all(result[field] is None for field in ("item_id", "title", "shelf", "source_type"))
+
+
+@pytest.mark.parametrize("raw", [{}, {"video_id": "never-indexed"}, {"slug": "missing-slug"}])
+def test_success_without_a_row_is_a_failure(helper, raw):
+    result = tools._single_save_result("uoink_url", {"url": PAGE}, {"ok": True, **raw})
+    assert result["ok"] is False and result["code"] == "save_failed" and result["item_id"] is None
+
+
+def test_deleted_row_is_not_a_completed_save(helper):
+    note = tools.call_tool("uoink_note", {"text": "Fixture note"})
+    item_id = note["item_id"]
+    assert item_id and helper.soft_delete_yoink(item_id)
+    result = tools._single_save_result("uoink_note", {}, {"ok": True, "video_id": item_id})
+    assert not result["ok"] and result["code"] == "save_failed" and result["item_id"] is None
+
+
+def test_capture_preserves_handler_url_on_failure(helper, monkeypatch, capsys):
+    import json
+    import server
+    requested = "https://youtu.be/abcdefghijk"
+    spec = tools.TOOL_REGISTRY["uoink_video"]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, spec.name, replace(spec, handler=lambda _: {
+        "ok": False, "url": YT, "error": "Unavailable"}))
+    monkeypatch.setattr(cli, "backend", lambda: server)
+    assert cli.main(["capture", requested]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["url"] == YT and result["requested_url"] == requested
+
+
 def test_usage_exit_status():
     assert cli.main(["call", "uoink_note", "--args", "{"]) == 2
+
+
+def _raise_at_fetch(error):
+    def fetch(*args, **kwargs):
+        raise error
+    return fetch
+
+
+@pytest.mark.parametrize("name", sorted(tools.SHELF_SAVE_TOOLS))
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_blank_save_link(name, blank, helper):
+    assert tools.call_tool(name, {"url": blank})["code"] == "invalid_url"
+
+
+@pytest.mark.parametrize("name,args", [
+    ("uoink_video", {"url": 17}),
+    ("uoink_url", {"url": PAGE, "long_video_mode": "future"}),
+    ("uoink_x", {"url": []}),
+    ("uoink_page", {"url": PAGE, "follow_links_depth": "bad"}),
+    ("uoink_page", {"url": PAGE, "render_mode": "bogus"}),
+    ("uoink_reddit_thread", {"url": "bad", "depth_limit": False}),
+    ("uoink_note", []), ("uoink_note", {"text": 4}),
+    ("uoink_image", {"image_base64": 8}),
+])
+def test_save_argument_type_and_enum(name, args, helper, monkeypatch):
+    # Malformed arguments must stop before the handler.
+    spec = tools.TOOL_REGISTRY[name]
+    monkeypatch.setitem(tools.TOOL_REGISTRY, name, replace(spec, handler=lambda _: {"ok": False}))
+    assert tools.call_tool(name, args)["code"] == "invalid_arguments"
+
+
+@pytest.mark.parametrize("status,code", [(404, "not_found"), (410, "not_found"), (429, "rate_limited"),
+                                          (502, "busy"), (503, "busy"), (504, "busy")])
+@pytest.mark.parametrize("name,url", [("uoink_url", PAGE), ("uoink_video", YT),
+                                      ("uoink_page", PAGE), ("uoink_reddit_thread", REDDIT)])
+def test_extractor_http_failure(name, url, status, code, helper, media, monkeypatch):
+    from urllib.error import HTTPError
+    import server
+    fetch = _raise_at_fetch(HTTPError(url, status, "fixture", {}, None))
+    monkeypatch.setattr(server, "_fetch_metadata", fetch)
+    monkeypatch.setattr(server.source_subscriptions, "public_http_open", fetch)
+    monkeypatch.setattr(server.page_extractor, "host_is_allowed", lambda *_: True)
+    result = tools.call_tool(name, {"url": url})
+    assert result["code"] == code
+    assert result["retryable"] is (code in ("busy", "rate_limited"))
+
+
+@pytest.mark.parametrize("name", ["uoink_page", "uoink_url"])
+@pytest.mark.parametrize("status,code", [(429, "rate_limited"), (404, "not_found"), (503, "busy")])
+def test_hn_extractor_http_failure(name, status, code, helper, api):
+    api.status = status
+    assert tools.call_tool(name, {"url": HN})["code"] == code
+
+
+@pytest.mark.parametrize("name,url", [("uoink_url", PAGE), ("uoink_url", YT), ("uoink_video", YT),
+                                      ("uoink_page", PAGE), ("uoink_reddit_thread", REDDIT)])
+def test_extractor_network_failure(name, url, helper, media, monkeypatch):
+    from urllib.error import URLError
+    import server
+    error = URLError(ConnectionRefusedError("fixture"))
+    monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(error))
+    monkeypatch.setattr(server.source_subscriptions, "public_http_open", _raise_at_fetch(error))
+    monkeypatch.setattr(server.page_extractor, "host_is_allowed", lambda *_: True)
+    result = tools.call_tool(name, {"url": url})
+    assert result["code"] == "network" and result["retryable"]
+
+
+def test_hn_network_failure(helper, monkeypatch):
+    import hn_extractor
+    monkeypatch.setattr(hn_extractor.http.client.HTTPSConnection, "request", _raise_at_fetch(TimeoutError()))
+    assert tools.call_tool("uoink_url", {"url": HN})["code"] == "network"
+
+
+@pytest.mark.parametrize("phase,code", [("download", "network"), ("screenshots", "failed")])
+def test_video_timed_out_phase(phase, code, helper, media, monkeypatch):
+    import subprocess
+    import server
+    def extract(*args, **kwargs):
+        try:
+            raise subprocess.TimeoutExpired("fixture", 5)
+        except subprocess.TimeoutExpired as exc:
+            raise server.ExtractionPhaseError(phase, "fixture") from exc
+    monkeypatch.setattr(server, "_run_extraction", extract)
+    assert tools.call_tool("uoink_video", {"url": YT})["code"] == code
+
+
+def test_unclassified_url_error(helper, media, monkeypatch):
+    from urllib.error import URLError
+    import server
+    monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(URLError("HTTP 429 timeout")))
+    assert tools.call_tool("uoink_video", {"url": YT})["code"] == "failed"
+
+
+@pytest.mark.parametrize("code", ["page_redirect", "host_not_allowed", "disabled"])
+def test_specific_save_refusal_survives_status(helper, monkeypatch, code):
+    import server
+    def refuse(self, body):
+        return self._send_json(403, {"ok": False, "code": code, "error": "fixture"})
+    monkeypatch.setattr(server.Handler, "_handle_extract_any", refuse)
+    assert tools.call_tool("uoink_url", {"url": PAGE})["code"] == code
+
+
+def test_service_error_keeps_upstream_status(media, monkeypatch):
+    import server
+    error = server.source_subscriptions.ServiceError("fetch_failed", "fixture", http_status=502)
+    monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(error))
+    assert tools.call_tool("uoink_url", {"url": PAGE})["code"] == "busy"
+
+
+def test_unreachable_network_errno(media, monkeypatch):
+    import errno
+    import server
+    from urllib.error import URLError
+    error = URLError(OSError(errno.ENETUNREACH, "fixture"))
+    monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(error))
+    assert tools.call_tool("uoink_video", {"url": YT})["code"] == "network"
