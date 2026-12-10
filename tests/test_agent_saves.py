@@ -152,7 +152,8 @@ def test_failed_x_save_does_not_place_a_later_save(helper, monkeypatch):
 
 
 @pytest.mark.parametrize("state", ["old", "import", "pending", "superseded"])
-def test_unshelved_save_retires_only_its_existing_hand_hint(helper, monkeypatch, state):
+def test_unshelved_save_leaves_hints_it_did_not_write(helper, monkeypatch, state):
+    # A hint that was already there may belong to another capture still running.
     from concurrent.futures import ThreadPoolExecutor
 
     root = helper._path.parent
@@ -169,7 +170,7 @@ def test_unshelved_save_retires_only_its_existing_hand_hint(helper, monkeypatch,
 
     monkeypatch.setattr(server.x_extractor, "extract_x_thread", fail)
     assert not tools.call_tool("uoink_x", {"url": X})["ok"]
-    assert shelf_router.hint_for(root, X) == {"old": None, "import": "First", "pending": "First",
+    assert shelf_router.hint_for(root, X) == {"old": "First", "import": "First", "pending": "First",
                                               "superseded": "Newer"}[state]
 
 
@@ -257,8 +258,13 @@ def test_full_hint_file_refuses_a_new_shelf_before_capture(helper, monkeypatch, 
 def test_pending_shelf_keys_tolerates_read_errors(helper, monkeypatch, error):
     def unavailable(*args, **kwargs):
         raise error("fixture unavailable")
+    root = helper._path.parent
+    shelf_router.remember_hints(root, [(YT, "First")], by_hand=True)
     monkeypatch.setattr(sqlite3, "connect", unavailable)
-    assert shelf_router._pending_shelf_keys(helper._path.parent) == set()
+    assert shelf_router._pending_shelf_keys(root) is None
+    # The queue cannot be read, so a hand choice that may still be waiting is kept.
+    assert shelf_router.forget_hints(root, [YT], finished_only=True) == 0
+    assert shelf_router.hint_for(root, YT) == "First"
 
 
 def test_shelf_survives_busy_queue(helper, monkeypatch, media):

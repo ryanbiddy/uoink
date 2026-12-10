@@ -149,7 +149,7 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 
 ## Codes by save tool
 
-HTTP 429 maps to `rate_limited`, 502–504 to `busy`, and 404 or 410 to `not_found`. Connection failures and download timeouts can return `network` when the extractor supplies the exception. An unclassified failure returns `failed`.
+HTTP 429 maps to `rate_limited`, 408 to `network`, 502–504 to `busy`, and 404 or 410 to `not_found`. Reddit's own refusal (403 or 429) stays `reddit_blocked`. Connection failures and download timeouts can return `network` when the extractor supplies the exception. An unclassified failure returns `failed`.
 
 | Tool | Possible codes |
 |---|---|

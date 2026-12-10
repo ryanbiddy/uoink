@@ -208,6 +208,8 @@ def test_extractor_http_failure(name, url, status, code, helper, media, monkeypa
     monkeypatch.setattr(server.source_subscriptions, "public_http_open", fetch)
     monkeypatch.setattr(server.page_extractor, "host_is_allowed", lambda *_: True)
     result = tools.call_tool(name, {"url": url})
+    if name == "uoink_reddit_thread" and status == 429:
+        code = "reddit_blocked"  # Reddit's own refusal keeps its code and its advice
     assert result["code"] == code
     assert result["retryable"] is (code in ("busy", "rate_limited"))
 
@@ -281,3 +283,35 @@ def test_unreachable_network_errno(media, monkeypatch):
     error = URLError(OSError(errno.ENETUNREACH, "fixture"))
     monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(error))
     assert tools.call_tool("uoink_video", {"url": YT})["code"] == "network"
+
+
+def test_saved_item_stays_ok_when_reading_it_back_fails(helper, monkeypatch):
+    # The handler saved the item; a busy library on the read-back is not a failed save.
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(tools, "_saved_row", busy)
+    result = tools._single_save_result("uoink_note", {}, {"ok": True, "video_id": "note_fixture", "title": "Harbor"})
+    assert result["ok"] is True and result["code"] is None
+    assert result["item_id"] == "note_fixture" and result["title"] == "Harbor"
+
+
+def test_queued_save_keeps_its_title():
+    result = tools._single_save_result("uoink_url", {"url": YT}, {"ok": True, "queued": True, "title": "Live fixture"})
+    assert result["queued"] is True and result["item_id"] is None and result["title"] == "Live fixture"
+
+
+@pytest.mark.parametrize("check,code", [("_is_youtube_rate_limit", "rate_limited"), ("_is_youtube_bot_check", "blocked")])
+def test_ytdlp_refusals_keep_their_codes(monkeypatch, check, code):
+    import subprocess
+    import server
+    monkeypatch.setattr(tools, "_backend", server)
+    monkeypatch.setattr(server, "_is_youtube_rate_limit", lambda exc: check == "_is_youtube_rate_limit")
+    monkeypatch.setattr(server, "_is_youtube_bot_check", lambda exc: check == "_is_youtube_bot_check")
+    result = tools._save_exception("fixture", subprocess.CalledProcessError(1, ["yt-dlp"]))
+    assert result["code"] == code
+
+
+def test_save_phase_failure_is_save_failed(monkeypatch):
+    import server
+    monkeypatch.setattr(tools, "_backend", server)
+    assert tools._save_exception("fixture", RuntimeError("disk"), phase="save")["code"] == "save_failed"

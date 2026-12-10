@@ -1334,30 +1334,33 @@ def _hint_fresh(value: Any, now: float) -> bool:
 
 
 def _pending_shelf_keys(data_root):
-    """Keep explicit choices for outstanding captures even across a long shutdown."""
+    """Links still waiting in the capture queue, so their hand choices are kept
+    even across a long shutdown. None means the queue could not be read: the
+    callers then keep every hand choice instead of guessing."""
     import sqlite3
     try:
         path = Path(data_root) / "index.db"
-        if path.is_file():
-            with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-                return {url_key(row[0]) for row in db.execute(
-                    "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing')")}
+        if not path.is_file():
+            return set()
+        # An idle library has no -wal file. Read it as immutable so this
+        # lookup never creates a -shm file next to it.
+        idle = not path.with_name(path.name + "-wal").exists()
+        uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if idle else "")
+        with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+            return {url_key(row[0]) for row in db.execute(
+                "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing')")}
     except (sqlite3.Error, OSError):
-        pass
-    return set()
+        return None
 
 
 @contextlib.contextmanager
 def capture_hints(data_root, url):
-    """Retire this call's hand choices, including links resolved by a nested handler."""
+    """Retire the hand choices this call wrote, including links resolved by a
+    nested handler. A hint that was already there may belong to another
+    capture that is still running, so it is never touched here."""
     previous = getattr(_held, "capture", None)
     written = _held.capture = {}
     try:
-        key = url_key(url)
-        if data_root is not None and key:
-            entry = _read_hints(hints_path(data_root)).get(key)
-            if isinstance(entry, dict) and entry.get("hand"):
-                written[data_root] = {key: entry}
         yield
     finally:
         _held.capture = previous
@@ -1388,7 +1391,10 @@ def remember_hints(data_root: Path, pairs: Iterable[tuple[str, str]], *, by_hand
         protect = (len(previous) + len(clean) > HINT_CAP or
                    any(not _hint_fresh(previous[k], now) for k in hand_keys) or
                    (not by_hand and any(k in hand_keys for k, _ in clean)))
-        pending = hand_keys & _pending_shelf_keys(data_root) if hand_keys and protect else set()
+        pending = set()
+        if hand_keys and protect:
+            queued = _pending_shelf_keys(data_root)
+            pending = set(hand_keys) if queued is None else hand_keys & queued
         hints = {k: v for k, v in previous.items() if k in pending or _hint_fresh(v, now)}
         capture = getattr(_held, "capture", None) if by_hand else None
         for key, name in clean:
@@ -1422,7 +1428,8 @@ def _forget_hint_keys(data_root, keys, finished_only, expected=None):
                 gone = {k for k in gone if isinstance(hints[k], dict) and hints[k].get("hand")
                         and (expected is None or hints[k] == expected[k])}
                 if gone:
-                    gone -= _pending_shelf_keys(data_root)
+                    queued = _pending_shelf_keys(data_root)
+                    gone = set() if queued is None else gone - queued
             for key in gone:
                 hints.pop(key)
             if gone:
@@ -1447,7 +1454,7 @@ def hint_entry(data_root: Path, *urls: Any) -> dict | None:
     for key in keys:
         value = hints.get(key)
         if _hint_fresh(value, now) or (isinstance(value, dict) and value.get("hand")
-                                       and key in _pending_shelf_keys(data_root)):
+                                       and key in (_pending_shelf_keys(data_root) or ())):
             name = clean_shelf_name(value.get("shelf"))
             if name:
                 return {"shelf": name, "by_hand": value.get("hand") is True}

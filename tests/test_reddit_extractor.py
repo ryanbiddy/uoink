@@ -63,14 +63,13 @@ def test_reddit_blocked_message(monkeypatch, capsys, entry, status):
         args = ["call", "uoink_reddit_thread", "--args", json.dumps({"url": THREAD})] if entry == "call" else ["capture", THREAD]
         if entry == "text":
             args.insert(0, "--text")
-        assert uoink_cli.main(args) == (4 if status == 429 else 1)
+        assert uoink_cli.main(args) == 1
         output = capsys.readouterr().out
         if entry == "text":
             assert expected in output
             return
         result = json.loads(output)
-    expected_code = "rate_limited" if status == 429 and entry != "extractor" else "reddit_blocked"
-    assert result["ok"] is False and result["code"] == expected_code
+    assert result["ok"] is False and result["code"] == "reddit_blocked"
     assert result["error"] == expected
 
 

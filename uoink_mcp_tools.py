@@ -25,6 +25,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 from contextlib import nullcontext
@@ -6937,14 +6938,25 @@ _HTTP_SAVE_CODES = {401: "blocked", 403: "blocked", 404: "not_found", 408: "netw
 def _save_exception(message, exc, *, phase=None):
     from source_subscriptions import CaptureOwnershipUnavailable, capture_network_facts
     facts = capture_network_facts(exc, phase=phase)
-    code = "busy" if isinstance(exc, CaptureOwnershipUnavailable) else _save_failure_code(facts)
+    if phase == "save":
+        facts["failure_phase"] = "save"
+    backend = _b()
+    if isinstance(exc, CaptureOwnershipUnavailable):
+        code = "busy"
+    elif isinstance(exc, subprocess.CalledProcessError) and backend._is_youtube_rate_limit(exc):
+        # yt-dlp reports YouTube's 429 and bot check through its exit output.
+        code = "rate_limited"
+    elif isinstance(exc, subprocess.CalledProcessError) and backend._is_youtube_bot_check(exc):
+        code = "blocked"
+    else:
+        code = _save_failure_code(facts)
     return {**_err(message, code=code), **facts}
 
 
 def _save_failure_code(result):
     code = result.get("code")
     status = code if isinstance(code, int) else result.get("http_status")
-    if code in ("page_redirect", "host_not_allowed", "disabled") or (code == "reddit_blocked" and status != 429):
+    if code in ("page_redirect", "host_not_allowed", "disabled", "reddit_blocked"):
         return code
     if status in _HTTP_SAVE_CODES:
         return _HTTP_SAVE_CODES[status]
@@ -6990,12 +7002,18 @@ def _single_save_result(name, args, raw):
     if result.get("ok") and not queued:
         item_id = result.get("video_id")
         slug = result.get("slug") or result.get("video_slug")
+        unreadable = False
         if item_id or slug:
             try:
                 row = _saved_row(name, args, result, item_id, slug)
             except (sqlite3.Error, OSError):
+                # The handler saved it; only reading it back failed (a busy
+                # library). Answer from what the handler returned.
                 logging.getLogger(__name__).warning("Saved-item metadata unavailable")
-        if not row:
+                unreadable = True
+                row = {"video_id": item_id, "title": result.get("title"),
+                       "source_type": result.get("source_type")}
+        if not row and not unreadable:
             result.update(ok=False, code="save_failed", error="Could not save the item to the library.")
     code = None if result.get("ok") else _save_failure_code(result)
     requested = args.get("url") if name in SHELF_SAVE_TOOLS and isinstance(args.get("url"), str) else None
@@ -7008,7 +7026,8 @@ def _single_save_result(name, args, raw):
             metadata = {}
         link = metadata.get("url") or metadata.get("source_url") or metadata.get("webpage_url")
         result["url"] = link if isinstance(link, str) and link else requested
-    result.update(item_id=row.get("video_id"), title=row.get("title"),
+    result.update(item_id=row.get("video_id"),
+                  title=row.get("title") or (result.get("title") if queued and result.get("ok") else None),
                   source_type=row.get("source_type"), shelf=row.get("topic"), requested_url=requested, code=code,
                   queued=queued, retryable=code in RETRYABLE_SAVE_CODES)
     result.setdefault("error", None if result.get("ok") else "The capture failed.")

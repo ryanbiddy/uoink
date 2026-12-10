@@ -569,7 +569,10 @@ def _lookup_items(rows, wanted, shelf, data_root):
             path = Path(row["sidecar_path"])
             if path.is_absolute() and path.suffix.lower() == ".json":
                 if roots is None:
-                    roots = [root.resolve() for root in _lookup_sidecar_roots(data_root)]
+                    # A sidecar path is stored as the folder was configured, which
+                    # can be a link to the resolved folder. Accept either spelling.
+                    roots = list(dict.fromkeys(form for root in _lookup_sidecar_roots(data_root)
+                                               for form in (root.absolute(), root.resolve())))
                 for root in roots:
                     if path.is_relative_to(root):
                         try:
