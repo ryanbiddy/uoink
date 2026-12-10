@@ -1295,8 +1295,8 @@ def lookup_key(url: Any) -> str | None:
                 video_id = match[1] if match else ""
             if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
                 return "yt:" + video_id
-        if service_host in ("x.com", "twitter.com", "mobile.x.com", "mobile.twitter.com", "fixupx.com", "vxtwitter.com",
-                            "fxtwitter.com"):
+        # x.com and twitter.com with their mobile hosts, plus the fx/vx embed mirrors.
+        if re.fullmatch(r"(?:mobile\.)?x\.com|fixupx\.com|(?:mobile\.|fx|vx)?twitter\.com", service_host):
             match = re.search(r"/status(?:es)?/([0-9]+)(?:/|$)", path, re.I)
             if match:
                 return "x:" + match[1]
