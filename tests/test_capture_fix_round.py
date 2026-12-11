@@ -314,8 +314,19 @@ def test_the_supplement_for_a_post_only_gets_the_time_left(monkeypatch):
         return data
     monkeypatch.setattr(x_extractor, "fetch_syndication_json", syndication)
     monkeypatch.setattr(x_extractor, "complete_payload", complete)
+    # 3.20: the switch is set here, not read from this computer's settings,
+    # and the thread lookup it now makes gets only the time left too.
+    monkeypatch.setattr(x_extractor, "_fxtwitter_gate", lambda: True)
+    x_extractor.reset_fxtwitter_state()
+    lookups = []
+
+    def thread(post_id, *, timeout=20):
+        lookups.append(timeout)
+        return []
+    monkeypatch.setattr(x_extractor, "fetch_fxtwitter_thread", thread)
     x_extractor.extract_x_thread("https://x.com/example/status/2", fxtwitter=True)
     assert supplements and all(t <= 10 for t in supplements), supplements
+    assert lookups and all(t <= 10 for t in lookups), lookups
 
 
 def test_an_embedded_parent_supplement_only_gets_the_time_left(monkeypatch):

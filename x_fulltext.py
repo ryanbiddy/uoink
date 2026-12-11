@@ -96,13 +96,26 @@ CUT_OFF_MAX_WEIGHT = 300
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@\w{1,15}\s+)+")
 
 
-def looks_cut_off(text: str) -> bool:
+def post_weight(text: str, *, reply: bool = True) -> int:
+    """X's length of a post's own words: entities unescaped (X serves
+    ``&amp;`` for ``&``), the links X appends dropped, and a reply's leading
+    @handles left out, since X does not count those."""
+    body = strip_trailing_links(html.unescape(text or "")).lstrip()
+    if reply:
+        body = _LEADING_MENTIONS_RE.sub("", body)
+    return weighted_length(body) if body else 0
+
+
+def looks_cut_off(text: str, *, reply: bool = True) -> bool:
     """Cheap offline screen for a save that may hold X's cut-off copy. A
     hit is only a reason to ask X (the note_tweet marker decides), so this
     errs on the side of asking. A reply's leading @handles don't count
-    toward X's limit, so they are left out of the length. Text longer than
-    X's cut-off copy is whole, even when it ends in an ellipsis."""
-    body = _LEADING_MENTIONS_RE.sub("", strip_trailing_links(text).lstrip())
+    toward X's limit, so they are left out of the length (``reply=False``
+    counts them, for a post that is not a reply). Text longer than X's
+    cut-off copy is whole, even when it ends in an ellipsis."""
+    body = strip_trailing_links(html.unescape(text or "")).lstrip()
+    if reply:
+        body = _LEADING_MENTIONS_RE.sub("", body)
     if not body:
         return False
     weight = weighted_length(body)

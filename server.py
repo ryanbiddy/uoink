@@ -19295,21 +19295,54 @@ _SAVES_BACKOFF = (60, 300, 900)
 _saves_capture_lock = threading.Lock()
 
 
+# How long an X post save waits for another process saving the same post.
+_X_SAVE_LOCK_WAIT_SEC = 30
+
+
+def _x_save_lock_key(tweet_id) -> str:
+    """The capture-identity key every save of one X post locks on, whatever
+    handle spelling its link has (the same key a manual capture of the bare
+    status link would use)."""
+    return _manual_capture_key(f"https://x.com/i/status/{tweet_id}")
+
+
 def _persist_x_thread(result: dict, *, topic: str | None = None):
-    """Save an x_thread result. 3.20: a link saved before keeps every post
-    and the longer text of each (x_extractor.keep_fuller), so a re-save
-    upgrades a cut-off save in place and never shortens a fuller one.
-    ``result`` is updated in place with what was saved, so the caller's
-    answer describes the saved item."""
-    with _corpus_update_lock:
-        fuller = x_extractor.keep_fuller(result, _saved_x_thread_sidecar(result))
-        if fuller is not result:
-            result.clear()
-            result.update(fuller)
-        return page_extractor.persist_page_yoink(
-            _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
-            source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
-            topic_classifier=_route_topic)
+    """Save an x_thread result. 3.20: a post saved before keeps its item
+    (found by the post id, whatever handle spelling the link has) and
+    whatever text it rightly holds (x_extractor.keep_fuller). The read and
+    the write hold the cross-process capture-identity lock for the post, so
+    two saves from two CLI or MCP processes never lose text. ``result`` is
+    updated in place with what was saved, so the caller's answer describes
+    the saved item. Raises CaptureOwnershipUnavailable when another save of
+    the same post holds the lock past _X_SAVE_LOCK_WAIT_SEC."""
+    tweet_id = x_extractor.tweet_id_from_url(result.get("url") or "")
+    lock = None
+    if tweet_id:
+        lock = source_subscriptions.CaptureLock.acquire(
+            DATA_ROOT, _x_save_lock_key(tweet_id), timeout=_X_SAVE_LOCK_WAIT_SEC)
+        if lock is None:
+            raise source_subscriptions.CaptureOwnershipUnavailable(
+                "Another save of this X post is still running. Try again in a moment.")
+    try:
+        with _corpus_update_lock:
+            existing_url, saved = _saved_x_thread(tweet_id)
+            if existing_url and existing_url != result.get("url"):
+                result["url"] = existing_url  # same item, even if the handle's spelling changed
+            try:
+                fuller = x_extractor.keep_fuller(result, saved)
+            except Exception:  # an odd earlier save never blocks a new one
+                log.warning("x thread re-save: earlier save not merged", exc_info=True)
+                fuller = result
+            if fuller is not result:
+                result.clear()
+                result.update(fuller)
+            return page_extractor.persist_page_yoink(
+                _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
+                source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
+                topic_classifier=_route_topic)
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def _x_save_completeness(result: dict) -> dict:
@@ -19323,18 +19356,35 @@ def _x_save_completeness(result: dict) -> dict:
             "notice": result.get("notice")}
 
 
-def _saved_x_thread_sidecar(result: dict) -> dict | None:
-    """The sidecar of the item this x_thread result would overwrite, or None."""
+def _saved_x_thread(tweet_id) -> tuple[str | None, dict | None]:
+    """(link, sidecar) of the x_thread item already saved for this post id,
+    or (None, None). Found by the post id, so a handle spelled another way
+    still reaches the same item."""
+    if not x_extractor.is_post_id(tweet_id):
+        return None, None
     try:
-        url = result.get("url") or ""
-        video_id = "x_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:11]
-        row = _get_index().get_yoink(video_id) or {}
-        if row.get("source_type") not in (None, x_extractor.SOURCE_TYPE) or not row.get("sidecar_path"):
-            return None
-        saved = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"]))
-        return saved if isinstance(saved, dict) else None
-    except Exception:  # an unreadable earlier save never blocks a new one
-        return None
+        with _get_index().read_snapshot() as conn:
+            rows = conn.execute(
+                "SELECT video_id, metadata_json, sidecar_path FROM yoinks WHERE source_type=? "
+                "AND deleted_at IS NULL AND metadata_json LIKE ? ORDER BY yoinked_at",
+                (x_extractor.SOURCE_TYPE, f"%/status/{tweet_id}%")).fetchall()
+        for row in rows:
+            try:
+                url = json.loads(row["metadata_json"] or "{}").get("url")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not isinstance(url, str) or x_extractor.tweet_id_from_url(url) != str(tweet_id):
+                continue
+            if row["video_id"] != "x_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:11]:
+                continue
+            try:
+                saved = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"])) if row["sidecar_path"] else None
+            except Exception:  # an unreadable earlier save keeps its item, not its text
+                saved = None
+            return url, saved if isinstance(saved, dict) else None
+    except Exception:
+        log.warning("x thread re-save: earlier save not found", exc_info=True)
+    return None, None
 
 
 def _persist_x_article(result: dict, *, topic: str | None = None):
@@ -25739,6 +25789,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_extract_x_article_result(result, shelf)
         try:
             video_id = _persist_x_thread(result, topic=shelf)
+        except source_subscriptions.CaptureOwnershipUnavailable as exc:
+            return self._send_json(503, {"ok": False, "code": "busy", "error": str(exc)})
         except Exception:
             log.exception("/extract/x persist failed")
             return self._send_json(500, {
@@ -25807,6 +25859,10 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "image_count": result.get("image_count", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: the same completeness keys as an X post save. The whole
+            # Article body is in this save.
+            "text_cut_off": None, "cut_off_reason": None, "posts_saved": 1,
+            "later_posts_checked": False, "notice": None,
         })
 
     @uoink_usage.capture("note", response=True)

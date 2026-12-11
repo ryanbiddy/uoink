@@ -116,14 +116,14 @@ An X post saved with `uoink_x`, `uoink_url` or `uoink capture` says how complete
 | Field | Meaning |
 |---|---|
 | `posts_saved` | Number of posts in the saved item. |
-| `text_cut_off` | Null when the save holds every post's whole text. Otherwise `reason` and `open_url`, the post or Article to open on X. |
-| `cut_off_reason` | Null, `long_post` (X sent a shortened copy of a post), `article` (the post only links to an X Article) or `time_limit` (X took longer than 60 seconds, so some earlier posts were not saved). |
+| `text_cut_off` | Null unless X cut a post's text short (`long_post`) or the post only links to an X Article (`article`). Then `reason` and `open_url`, the post or Article to open on X. |
+| `cut_off_reason` | Null when nothing is missing. `long_post` or `article` as in `text_cut_off`. `time_limit`: X took longer than 60 seconds, so some earlier posts were not saved. Save the link again later. `later_posts`: some of the author's later posts were left out, because they answered one post more than once or the thread has more than 100 later posts. |
 | `later_posts_checked` | True when Uoink also read the author's later posts in the thread. |
 | `notice` | A plain sentence on what is missing and how to get it. Null when nothing is missing. |
 
 X's public copy cuts long posts short and lists only the posts before the saved one. The FxTwitter switch (Settings, Capture, off by default) fills in long posts and adds the author's later posts. Without it, open the post on X and click Uoink this post in the extension, or save the link to the thread's last post, which brings the earlier posts with it. An X Article link answers `x_login_wall` from `uoink_x`, `uoink_url` and `uoink_page`. Open it on X and click Uoink this article.
 
-Saving a link again updates the same item. Each post keeps the longer of its old and new text, and no saved post is dropped.
+Saving a link again updates the same item, found by the post ID. A post keeps its saved text when that continues the new copy. When the words differ, the new copy wins, so an edit is saved. Earlier posts stay when X was slow or failed this time. Later posts stay only when this save did not check for later posts, so a deleted post does not come back. When X is slow or rate-limiting, the save answers `network` or `rate_limited` and can be retried. A post X says is gone answers `fetch_failed`.
 
 ```json
 {"ok": true, "item_id": "x_0123456789a", "posts_saved": 1, "text_cut_off": {"reason": "long_post", "open_url": "https://x.com/harborfixture/status/123"}, "cut_off_reason": "long_post", "later_posts_checked": false, "notice": "X sent a shortened copy of a post, so only the start of its text was saved. ..."}
@@ -183,7 +183,7 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 |---|---|
 | `uoink_video` | `blocked`, `bot_check`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
 | `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed`, `x_login_wall` |
-| `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `parse_failed`, `rate_limited`, `save_failed`, `x_login_wall` |
+| `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `parse_failed`, `rate_limited`, `save_failed`, `x_login_wall` |
 | `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
 | `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
 | `uoink_note` | `empty`, `failed`, `invalid_arguments`, `rate_limited`, `save_failed` |

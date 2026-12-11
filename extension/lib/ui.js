@@ -144,7 +144,7 @@
     const saved = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
     const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
       && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
-    const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+    const pasted = (String(url).match(/\/status(?:es)?\/(\d+)/i) || [])[1] || "";
     // A saved thread can hold later posts too: only the pasted post and
     // the posts before it decide the video.
     const at = saved.findIndex((post) => post && String(post.id) === pasted);

@@ -56,7 +56,8 @@ def net(monkeypatch, helper):  # noqa: F811
     syndication = {LONG["tweet_id"]: LONG["syndication"], SHORT["tweet_id"]: SHORT["syndication"],
                    **THREAD["syndication"]}
     fx = {LONG["tweet_id"]: LONG["fxtwitter_status"], **THREAD["fxtwitter_posts"]}
-    state = {"calls": [], "syndication": syndication, "fx": fx, "on_syndication": None}
+    state = {"calls": [], "syndication": syndication, "fx": fx, "on_syndication": None,
+             "thread_ids": list(THREAD["ids"]), "thread_extra": [], "thread_body": None}
 
     def urlopen(request, timeout=None, **_kwargs):
         url = request.full_url
@@ -65,19 +66,25 @@ def net(monkeypatch, helper):  # noqa: F811
             post_id = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["id"][0]
             if state["on_syndication"]:
                 state["on_syndication"](post_id)
-            if post_id not in state["syndication"]:
+            answer = state["syndication"].get(post_id)
+            if answer is None:
                 raise urllib.error.HTTPError(url, 404, "fixture", {}, None)
-            return _Resp(state["syndication"][post_id])
+            if isinstance(answer, BaseException):
+                raise answer
+            return _Resp(answer)
         if url.startswith(FX):
             kind, post_id = urllib.parse.urlsplit(url).path.split("/")[2:4]
+            if kind == "thread" and state["thread_body"] is not None:
+                return _Resp(state["thread_body"])
             if post_id not in state["fx"]:
                 raise urllib.error.HTTPError(url, 404, "fixture", {}, None)
             body = {"code": 200, "status": state["fx"][post_id]}
             if kind == "thread":
-                same = THREAD["ids"] if post_id in THREAD["ids"] else [post_id]
+                same = state["thread_ids"] if post_id in THREAD["ids"] else [post_id]
                 body["thread"] = [state["fx"][i] for i in same]
                 if post_id in THREAD["ids"]:  # another person's reply never joins the save
                     body["thread"].append(state["fx"][THREAD["other_reply_id"]])
+                body["thread"] += state["thread_extra"]
                 body["author"] = state["fx"][post_id]["author"]
             return _Resp(body)
         pytest.fail(f"unexpected request {url}")
@@ -254,8 +261,16 @@ def test_budget_cut_off_is_named_in_the_answer(net, helper, monkeypatch):  # noq
     assert saved["ok"], saved
     assert 1 <= saved["posts_saved"] < 4
     assert saved["cut_off_reason"] == "time_limit"
-    assert saved["text_cut_off"]["reason"] == "time_limit"
-    assert "60 seconds" in saved["notice"] and "Uoink this post" in saved["notice"]
+    # Review fix: the reader and the extension read text_cut_off, and their
+    # fixes (FxTwitter, the open tab) are for cut text, not for missing posts.
+    assert saved["text_cut_off"] is None
+    assert "60 seconds" in saved["notice"] and "again" in saved["notice"]
+    assert "Uoink this post" not in saved["notice"]
+    sidecar, _posts, _corpus = saved_posts(helper, saved["item_id"])
+    assert server._x_cut_off_detail(sidecar) is None
+    assert sidecar["metadata"]["cut_off_reason"] == "time_limit"
+    import x_text_repair
+    assert x_text_repair.find_candidates([helper.get_yoink(saved["item_id"])]) == []
 
 
 def test_the_thread_answer_fills_what_the_budget_cut(net, helper, monkeypatch):  # noqa: F811

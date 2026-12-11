@@ -2046,7 +2046,8 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
         # A link saved before keeps its longer text (x_extractor.keep_fuller).
         video_id = server._persist_x_thread(result)
     except Exception as exc:
-        return _err(f"uoink_x failed: {exc}")
+        # Another process saving the same post answers busy (retryable).
+        return _save_exception(f"uoink_x failed: {exc}", exc)
     if not video_id:
         return _err("couldn't save the X post", code="save_failed")
     server._save_x_video_poster(video_id, result)
@@ -6985,7 +6986,8 @@ SAVE_ERROR_CODES_BY_TOOL = {
     "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
     "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
                                                   "x_login_wall"},
-    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed", "x_login_wall"},
+    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "parse_failed",
+                                   "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
         "article_body_not_found", "feed_unreachable", "host_not_allowed", "page_fetch_failed",
         "page_fetch_too_large", "page_redirect", "unsupported_source", "upstream_http_error",

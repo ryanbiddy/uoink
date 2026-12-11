@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
-- With the FxTwitter switch on, saving any post of an X thread saves the author's whole thread, earlier and later posts, each with its full text. This works the same from agents, the CLI, the dashboard and the extension.
+- With the FxTwitter switch on, saving any post of an X thread also saves the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
 - An X post save says how complete it is: `posts_saved`, `cut_off_reason`, `later_posts_checked` and a plain `notice` that says what is missing and how to get it.
 
 ### Fixed
@@ -31,7 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
 - `uoink_x` now uses your FxTwitter setting like the dashboard does, so an agent gets the same full text.
-- Saving an X post again updates the same item with any fuller text and never replaces saved text with a shorter copy.
+- Saving an X post again updates the same item, even if the handle is spelled another way. Text X cut short this time never replaces fuller saved text, and an edited post takes its new words.
+- A rate limit or timeout from X now answers `rate_limited` or `network`, so agents know they can try again.
 - An X Article link sent to `uoink_x` or `uoink_url` says right away to open it on X and click Uoink this article.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
 - Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.

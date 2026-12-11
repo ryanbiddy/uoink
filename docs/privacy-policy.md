@@ -1,6 +1,6 @@
 # Uoink Privacy Policy
 
-**Repository draft, not yet effective. Last reviewed 2026-11-14.**
+**Repository draft, not yet effective. Last reviewed 2026-12-10.**
 
 This policy explains exactly what Uoink does and does not do with your
 data. It is written to be read, not to be skimmed past. If anything here
@@ -23,8 +23,9 @@ with your key only after you enable it and authorize the call. The optional
 phone inbox contacts only the relay address you set, on your own Render
 account, after you turn it on. Optional podcast suggestions (off by default)
 send a few topic words to Apple's podcast search about once a day after you
-turn them on. The optional FxTwitter switch (off by default) sends only the ID
-of each X post you save, to get its full text and the rest of its thread. The rest of
+turn them on. The optional FxTwitter switch (off by default) sends only post
+IDs: the ID of each X post you save, and the IDs of posts in its thread that X
+cut short or that link to an Article. The rest of
 this document names those requests, browser visits from dashboard links,
 and the local data they create.
 
@@ -165,16 +166,24 @@ Uoink makes these outbound requests:
 - **FxTwitter for long X posts and Articles: only if you turn it on.** It is
   off by default (Settings, Capture, "Get full long posts and Articles
   through FxTwitter"). X's public endpoint cuts long posts short and does not
-  give Article bodies or the author's later posts in a thread. When the switch
-  is on, each X post you save (from the dashboard, the extension, the CLI or a
-  connected agent) asks FxTwitter, a free community service, at
-  `api.fxtwitter.com` once, by the post's ID, for the post and the author's
-  own thread around it. A post X cut short or that links to an Article may
-  get one more request for that post by its ID. The "Fix cut-off X posts"
-  job in Settings, Library and export does the same for older saves, one post
-  at a time, only after you press Start. FxTwitter sees only the post's ID,
-  your IP address and Uoink's user agent, never your library, notes or
-  sign-ins. With the switch off, Uoink never contacts it.
+  give Article bodies or the author's later posts in a thread. With the switch
+  on, Uoink asks FxTwitter, a free community service, only these requests,
+  and sends only post IDs:
+  - each X post you save (from the dashboard, the extension, the CLI or a
+    connected agent): one request to `api.fxtwitter.com/2/thread/<post ID>`
+    for the post and the author's own thread around it.
+  - a post in that save that X cut short or that only links to an Article,
+    when the thread answer did not cover it: one request to
+    `api.fxtwitter.com/2/status/<post ID>` for that post.
+  - an X video you save whose post text X cut short: one request to
+    `api.fxtwitter.com/2/status/<post ID>`.
+  - the "Fix cut-off X posts" job in Settings, Library and export: one
+    request per older save that X cut short, one at a time, only after you
+    press Start.
+  Answers are kept in memory for 30 minutes, so saving the same post again
+  soon asks nothing. FxTwitter sees only the post IDs, your IP address and
+  Uoink's user agent, never your library, notes or sign-ins. With the switch
+  off, Uoink never contacts it.
 - **GitHub release check — only when you click `Check now` or turn on the
   daily check.** The daily check is off by default. When on, the dashboard
   asks at most once a day. Either way it requests the latest Uoink release
