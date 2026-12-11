@@ -45,6 +45,7 @@
     "show_capture.py",
     "timed_cues.py",
     "moments.py",
+    "capture_queue.py",
     "shelf_router.py",
     "library_lookup.py",
     "library_pack.py",

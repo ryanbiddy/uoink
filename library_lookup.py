@@ -265,13 +265,13 @@ def link_completeness(url, get_index):
 
 
 def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
-                   resolve_sidecar_roots=sidecar_roots):
+                   data_root=None, db=None, resolve_sidecar_roots=sidecar_roots):
     """Look up links in input order, or count items per shelf when urls is None.
 
     A link's ``complete`` is true when a match is complete, null when every
     match is ``unknown`` (an older save the index can't judge), else false. ``complete_only`` counts false links as missing; ``strict``
     (which implies it) counts null links as missing too."""
-    root = isolation.data_root(_platform.user_data_dir())
+    root = data_root or isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
     fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
     if urls is None:
@@ -280,7 +280,8 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     else:
         query = _ITEMS_QUERY
     try:
-        rows = _lookup_rows(root / "index.db", query, (fallback,))
+        rows = (db.execute(query, (fallback,)).fetchall() if db is not None else
+                _lookup_rows(root / "index.db", query, (fallback,)))
     except (sqlite3.Error, OSError) as exc:
         return {"ok": False, "code": "library_unreadable", "error": f"Cannot read the library index: {exc}"}
     if urls is None:

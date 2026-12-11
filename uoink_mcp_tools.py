@@ -413,6 +413,12 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
                     url, interval, folder, metadata=metadata, topic=topic,
                     phase_callback=phase_cb, **({"long_video_mode": mode} if light else {}))
         except BaseException as e:
+            import capture_queue
+            if isinstance(e, capture_queue.PacerWait):
+                return {**_err(str(e), code="busy" if e.reason == "pace" else e.reason),
+                        "retryable": True, "retry_after_seconds": e.seconds}
+            if isinstance(e, getattr(b, "PlaylistJobCancelled", ())):
+                return _err("Capture cancelled.", code="cancelled")
             msg = b.friendly_error(e)
             detail = b.machine_error_detail(e)
             b._record_single_extract_job(
@@ -1909,7 +1915,10 @@ def uoink_url(args: dict[str, Any]) -> dict[str, Any]:
     probe = RegistryCaptureHandler()
     try:
         fields = TOOL_REGISTRY["uoink_url"].input_schema["properties"]
-        server.Handler._handle_extract_any(probe, {k: args[k] for k in fields if k in args and k != "detail"})
+        import capture_queue
+        scope = nullcontext() if getattr(capture_queue.local, "capture", None) else capture_queue.capture_scope()
+        with scope:
+            server.Handler._handle_extract_any(probe, {k: args[k] for k in fields if k in args and k != "detail"})
     except Exception as exc:
         return _save_exception(f"uoink_url failed: {exc}", exc)
     if isinstance(probe.payload, dict):
@@ -7191,7 +7200,8 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
             shelf = shelf_router.clean_shelf_name(args["shelf"])
             if not shelf:
                 return {**_err("shelf must be a folder name of 1 to 64 characters"), "code": "invalid_shelf"}
-        if spec.rate_limiter:
+        import capture_queue
+        if spec.rate_limiter and not (getattr(capture_queue.local, 'capture', None) or {}).get('pending_id'):
             spec.rate_limiter.check()
         if shelf and shelf_router.url_key(args["url"]):
             if not shelf_router.remember_hints(_b().DATA_ROOT, [(args["url"], shelf)], by_hand=True):

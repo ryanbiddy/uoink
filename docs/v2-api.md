@@ -192,6 +192,7 @@ Success response: HTTP 200
     "apply_enabled": false,
     "contract_version": "phase2-v1-2026-09-04"
   },
+  "youtube_pacer": {"gap_seconds": 60, "reason": "pace", "next_allowed_at": 0, "until": null, "hits": 0},
   "youtube_bot_check": {
     "active": false,
     "until": null,
@@ -2018,9 +2019,15 @@ Each check object in the `checks` array contains:
 | `message` | string | A human-readable description of the status or error. |
 | `action` | string | Action name to show in the UI for recovery (e.g., `"Add key"`, `"Install FFmpeg"`, `"Install yt-dlp"`, `"Check permissions"`), or `null`. |
 
+### POST /session/add during a YouTube pause
+
+The response is HTTP 200 with `ok: true`, `queued: true`, the original `session_id` and the current `video_count`. The count increases when the video joins the session. `pending_id` identifies the queued save. `reason` is `youtube_bot_check` or `youtube_rate_limit`. `retry_after` gives the next retry time and `retry_after_seconds` gives the wait in seconds. Adding the same video to that session during the pause returns the same ID with `already_queued: true`.
+
+Closing the session keeps the queued save. Uoink updates the session’s saved notes when the video finishes. Cancelling the session cancels its waiting saves.
+
 ### GET /queue/status
 
-Retrieve the list of all queued, running, and recently completed or failed pending yoinks.
+Read active captures in `pending`. `paused` reports the user pause. `recent_failed` lists up to 50 failed list entries, newest first. A pending row has `queue_state: waiting`, including a legacy retry that retains its previous error. For an explicit list entry, `reason` gives the previous refusal code.
 
 Auth: `X-Uoink-Token` required.
 
@@ -2033,7 +2040,9 @@ Success response: HTTP 200
 ```json
 {
   "ok": true,
-  "queue": [
+  "paused": false,
+  "recent_failed": [],
+  "pending": [
     {
       "pending_id": 5,
       "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -2054,8 +2063,8 @@ Fields:
 | Field | Type | Notes |
 |---|---:|---|
 | `ok` | boolean | `true` if the query succeeded. |
-| `queue` | array | List of pending yoink queue rows. |
-| `queue[].last_error` | string or null | For a YouTube rate limit, `youtube_rate_limit: ` followed by the last sanitized yt-dlp `ERROR:` line. Match on the reason code before the first colon, not on the whole string. |
+| `pending` | array | List of pending yoink queue rows. |
+| `pending[].last_error` | string or null | For a YouTube rate limit, `youtube_rate_limit: ` followed by the last sanitized yt-dlp `ERROR:` line. Match on the reason code before the first colon, not on the whole string. |
 
 ### POST /queue/cancel
 

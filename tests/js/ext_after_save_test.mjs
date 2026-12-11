@@ -264,6 +264,14 @@ test("queued popup capture keeps the retry message and reports the pin", async (
   assert.ok(!w.store.local.has_completed_first_yoink);
 });
 
+test("a queued background session add waits to announce completion", async () => {
+  const w = await worker({ helperFetch: url => jsonResponse(pathOf(url) === "/session/add"
+    ? { ok: true, queued: true, video_count: 0, pinned_seconds: 0 } : { ok: true }) });
+  await w.env.ctx.runSessionAddJob({ session_id: "loom", session_name: "Weaving", url: YT_URL, interval: 30 });
+  assert.match(w.env.notifications.at(-1).message, /Queued.*retry.*Pinned 0:00/);
+  assert.ok(!w.env.notifications.some(n => n.title === "Added to session"));
+});
+
 test("a pinned background session add names the session and video count", async () => {
   const w = await worker({ helperFetch: url => jsonResponse(pathOf(url) === "/session/add"
     ? { ok: true, video_count: 2, pinned_seconds: 872 } : { ok: true }) });
@@ -540,6 +548,13 @@ async function inPage(choice, { firstDone = false, capture = CAPTURE, session } 
   await settle(200);
   return { env, bg, btn };
 }
+
+test("a queued in-page session add shows the retry", async () => {
+  const { btn, bg } = await inPage("stay", { capture: { ok: true, queued: true, pinned_seconds: 0 },
+    session: { id: "loom", name: "Weaving" } });
+  assert.match(btn.textContent, /Queued/);
+  assert.match(bg.env.notifications.at(-1).message, /Queued.*retry.*Pinned 0:00/);
+});
 
 test("a pinned in-page session add keeps the session instructions", async () => {
   const { bg } = await inPage("stay", { capture: { ...CAPTURE, pinned_seconds: 872 },

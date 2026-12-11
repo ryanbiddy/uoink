@@ -21,7 +21,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 | `recent` | Lists the newest saves. |
 | `get ID` | Reads an item by ID, or by slug with `--slug`. |
 | `cues [ID]` | Lists items by show or publish date, or returns timed cues for one item. |
-| `queue` | Lists pending captures and when Uoink will try them. |
+| `queue` | Shows capture progress, retry times and the estimated time left. |
+| `jobs [cancel ID]` | Lists active jobs or requests cancellation. |
 | `import FILE` | Imports a supported saves file in batches. |
 | `import-list URL` | Previews or queues a batch of links. |
 | `research` | Starts a research run or lists, checks, opens and publishes runs. |
@@ -140,6 +141,38 @@ flags. An unreadable index returns `library_unreadable` and exits 1. An empty sh
 name is a usage error and exits 2. A shelf with no matches returns zero counts.
 `shelves counts --size` returns the summary fields and shelves, without item or
 duplicate groups or totals. Size summaries sort by shelf name. Plain `shelves counts` keeps its original result and largest-first order.
+
+## Queue a list
+
+```sh
+uoink queue add --file links.txt --shelf Research --priority low --light
+uoink queue --shelf Research --all --text
+uoink jobs
+```
+
+`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` applies to new saves. `--priority high|normal|low` defaults to normal. `--light` stores `detail: light` and passes it to a save tool when that tool accepts detail. The single-save tools in this version have no detail input.
+
+Read `results` in input order. Each `url` has a `status` of `queued`, `already_queued`, `already_saved` or `rejected`. Queued links include a `pending_id`. Rejections carry `invalid` for malformed links or `unsupported` for sources that need a different command. `summary` counts the outcomes. Adding works offline. If another writer keeps the library busy, the command returns `busy`. If `helper_running` is false, open Uoink or use `queue run`. Adding exits 0 on success, 1 for rejected links and 2 for a usage error.
+
+| Command | What happens |
+|---|---|
+| `queue [--all] [--failed] [--shelf NAME] [--limit N] [--text]` | Shows up to N rows (default 50, maximum 1000). The default view shows active rows. |
+| `queue cancel ID_OR_URL ...` or `queue cancel --all` | Cancels waiting or running rows. |
+| `queue retry ID_OR_URL ...` or `queue retry --failed` | Makes rows eligible now. Failed list entries start a fresh set of attempts. |
+| `queue pause` and `queue resume` | Stops or restarts new claims across processes. |
+| `queue clear --done` | Forgets successful entries. Saved library items stay on their shelves. |
+| `queue run` | Drains the queue until empty or paused. Ctrl+C or cancelling its `queue_run` job leaves unfinished rows for the next run. |
+| `jobs [--text]` and `jobs cancel ID` | Shows active jobs and requests cancellation by the displayed ID. |
+
+Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their original meanings. `state_counts` counts waiting, running, done, failed and cancelled rows. `running` includes `elapsed_seconds`. `next.starts_at` estimates when the next eligible save can start. `eta_seconds` estimates the wait to start the last item at the current pace. Capture duration varies. When a waiting link has already been saved, its receipt includes `already_saved: true`. `paused_reason` reports `paused_by_user`, `helper_not_running`, `bot_check` or `rate_limited`. Read `pacer.until` for the end of a network pause. On `uoink status` and `/health`, the field is `youtube_pacer.until`.
+
+A video queued from a session keeps its `session_id`. When it finishes, Uoink adds it to that session. If you already closed the session, open its saved notes to see the video. Cancelling the session cancels its waiting videos.
+
+Each row includes its `queue_state` (waiting, running, done, failed or cancelled), shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. Bulk changes report `changed`, the number of rows affected.
+
+Uoink backs up the library index before upgrading an existing queue. A helper from before 3.20 can still process its older video retries. It leaves the new queue entries for 3.20 to finish.
+
+Set `youtube_pace_seconds` in settings to an integer from 0 to 900. The default gap is 60 seconds with up to 20% jitter. A dashboard or extension save skips the normal gap and advances the clock. During a shared cooldown the helper can queue the save immediately. Channel verification also observes the shared cooldown. `status` and `/health` expose `youtube_pacer` with `gap_seconds`, `reason`, `next_allowed_at`, `until` and recent bot-check `hits`. Pacer times are Unix seconds. A CLI capture that uses or waits for a YouTube slot includes `waited_seconds` in its result. It reports waits on stderr. `check` returns exit 4 immediately during a shared bot-check or 429 cooldown, with the reason and retry delay.
 
 ## Check a batch
 
@@ -280,7 +313,7 @@ Uoink records the shelf in the library index. X and Hacker News text files stay 
 
 `missing` can include `transcript` for a video or podcast with zero spoken words, `thread` for a cut-off X post or incomplete chain, `video` for a post whose video failed, and `body` for a page or thread with no text. A light video save with its transcript can be complete without screenshots or comments.
 
-On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals include `retry_after_seconds` only when the process handling the save knows its own cooldown. On partial saves the wait appears in both the top-level and video results.
+On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals include `retry_after_seconds` when the shared YouTube pacer has an active cooldown for this profile. On partial saves the wait appears in both the top-level and video results.
 
 When YouTube asks for a bot check on a video, Uoink can queue the link (`ok: true`, `queued: true`, `reason: youtube_bot_check`) or refuse the save (`code: bot_check`). Both exit 4. Wait, then run the save again, or let Uoink retry a queued link. To see when the running helper's pause ends, use `uoink status`.
 

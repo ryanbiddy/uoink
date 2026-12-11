@@ -602,7 +602,7 @@ class DiscoveryService:
             # An active row from another run (or a prior interrupted save)
             # counts too. Do not page list_pending and miss an older live row.
             pending = idx._conn.execute(
-                "SELECT pending_id,status FROM pending_yoinks WHERE url=? "
+                "SELECT pending_id,status FROM capture_queue_rows WHERE url=? "
                 "AND (status IN ('pending','running','publishing') OR pending_id=?) "
                 "ORDER BY CASE WHEN status IN ('pending','running','publishing') THEN 0 ELSE 1 END, pending_id DESC LIMIT 1",
                 (canonical, candidate.get("pending_id"))).fetchone()

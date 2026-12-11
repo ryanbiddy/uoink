@@ -45,7 +45,7 @@ import re
 import urllib.error
 import urllib.request
 from datetime import datetime
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -928,6 +928,21 @@ def _save_page_thumbnail(image_url: str, page_url: str, folder: Path, *,
     return thumb_path if width else None
 
 
+def _serialize_page_write(save):
+    @wraps(save)
+    def write(idx, extract_result, **kwargs):
+        path = getattr(idx, "_path", None)
+        if not isinstance(path, Path) or not isinstance(extract_result, dict) or not extract_result.get("ok"):
+            return save(idx, extract_result, **kwargs)
+        # Manual and queued saves publish the same filenames. Check the
+        # library after the previous writer has finished both files and index.
+        key = "page-publication-" + str(extract_result.get("url", ""))
+        with source_subscriptions.CaptureLock.acquire(path.parent, key):
+            return save(idx, extract_result, **kwargs)
+    return write
+
+
+@_serialize_page_write
 def persist_page_yoink(idx, extract_result: dict, *,
                          topic: str | None = None,
                          data_root: Path | None = None,
@@ -960,6 +975,9 @@ def persist_page_yoink(idx, extract_result: dict, *,
         if key in extract_result}
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
     video_id = f"{slug_prefix}_{digest[:11]}"
+    begin_files = getattr(idx, "begin_capture_files", None)
+    if begin_files and not begin_files(video_id):
+        return video_id
 
     # Phase 2 taxonomy: stop hard-coding channel=hostname. Derive the real
     # platform + author from the extractor metadata, and fall back to the host

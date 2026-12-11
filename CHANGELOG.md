@@ -20,6 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Single saves report whether the item is complete and which content is missing.
 - Use `uoink has --complete` or pass `complete_only: true` to `uoink_has` to find links without a complete save. Older saves Uoink can't judge are reported as `unknown` and are not counted as missing unless you add `--strict` (`strict: true`).
 - A queued or failed save reports how complete the link's existing save is, or `none` when nothing is saved yet.
+- Add links or a file with `uoink queue add`. Uoink remembers each link, its shelf and its priority after a restart.
+- Check progress, pause, resume, cancel or retry queued saves. Use `uoink queue run` on a headless machine. Stop a foreground run from another terminal with `uoink jobs cancel`.
+- YouTube requests now share a pace across the helper and CLI. A waiting CLI capture reports the delay.
+- During a YouTube pause, adding a video to a session queues it for that session. The extension button shows Queued when the video has to wait.
+- Older helpers leave new queue entries for 3.20 to finish. Uoink backs up the index before upgrading an existing queue.
+- Use `uoink jobs` to see active captures and cancel work by ID.
+
 - MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
@@ -39,7 +46,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.
 - When YouTube asks for a bot check, Uoink queues the video (`queued: true`, `reason: youtube_bot_check`) or refuses the save (`code: bot_check`). Both exit 4. Wait, then run it again or let Uoink retry a queued video.
-- A bot-check or caption rate-limit refusal includes the wait in seconds only when the process handling the save knows its own cooldown.
+- A bot-check or caption rate-limit refusal includes the wait in seconds when the shared YouTube pacer has an active cooldown for this profile.
 - A subtitle or bot-check warning no longer hides a video's final error. Region restrictions report `blocked`. Removed or unavailable videos report `not_found`.
 - `uoink status` shows when the helper will try YouTube again after a bot check.
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.

@@ -9,6 +9,7 @@ import ast
 import copy
 import json
 import logging
+import os
 import threading
 from types import SimpleNamespace
 
@@ -24,7 +25,7 @@ from test_phase3_support import (
 
 def server_parts(rig):
     names = {
-        '_ServerCaptureBackend', '_find_job_for_start', '_source_instance_id',
+        '_ServerCaptureBackend', '_find_job_for_start', '_source_instance_id', '_get_youtube_pacer',
         '_standing_due_polls', '_poll_source_for_watch', '_standing_capture_pass',
         '_podcast_feed_scheduler_tick',
     }
@@ -45,7 +46,7 @@ def server_parts(rig):
             return True
 
     namespace = dict(
-        _platform=_platform,
+        _platform=_platform, _youtube_call_limiter=None, _read_settings=lambda: {}, os=os,
         uoink_usage=uoink_usage,
         source_subscriptions=rig.module, json=json, log=logging.getLogger('astra'),
         threading=SimpleNamespace(Thread=DormantThread),

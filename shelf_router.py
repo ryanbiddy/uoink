@@ -1348,7 +1348,8 @@ def _pending_shelf_keys(data_root):
         uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if idle else "")
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
             return {url_key(row[0]) for row in db.execute(
-                "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing')")}
+                "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing',"
+                "'queue:pending','queue:running','queue:publishing')")}
     except (sqlite3.Error, OSError):
         return None
 

@@ -89,7 +89,7 @@ def library(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def youtube(monkeypatch, public_dns):
+def youtube(monkeypatch, public_dns, tmp_path):
     fake = YouTube()
     fake.answers[WATCH] = (json.dumps(VIDEO), NOISE, 0)
     fake.answers["https://www.youtube.com/watch?v=" + SHORT] = (
@@ -115,7 +115,11 @@ def youtube(monkeypatch, public_dns):
         with real_slot(cancel_event):
             yield
     monkeypatch.setattr(server, "_youtube_network_slot", counted_slot)
-    monkeypatch.setattr(server, "_youtube_bot_check_clock", Clock())
+    import capture_queue
+    fake.clock = Clock()
+    pacer = capture_queue.YoutubePacer(tmp_path, 0, clock=fake.clock)
+    monkeypatch.setattr(server, "_get_youtube_pacer", lambda: pacer)
+    monkeypatch.setattr(server, "_youtube_bot_check_clock", fake.clock)
     monkeypatch.setattr(server, "_youtube_bot_check_until", None)
     monkeypatch.setattr(server, "_youtube_bot_check_hits", [])
     monkeypatch.setattr(cli, "backend", lambda: server)
@@ -545,6 +549,8 @@ def test_fail_on_dead_waits_for_retryable_rows_first(library, youtube, others, c
     dead = "https://www.youtube.com/watch?v=" + DEAD
     youtube.answers[WATCH] = ("", "ERROR: [youtube] abcdefghijk: HTTP Error 429: Too Many Requests", 1)
     assert cli.main(["check", dead, WATCH, "--fail-on-dead"]) == 4
+    assert cli.main(["check", dead, "https://example.test/forbidden", "--fail-on-dead"]) == 4
+    youtube.clock.now += 301  # The shared 429 cooldown expires before a new lookup.
     assert cli.main(["check", dead, "https://example.test/forbidden", "--fail-on-dead"]) == 3
     assert cli.main(["check", dead, "https://example.test/forbidden"]) == 0
 

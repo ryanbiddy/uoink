@@ -1903,6 +1903,10 @@ async function runSessionAddJob(job) {
     current: { ...job, startedAt: Date.now(), title: data.title || null },
   });
 
+  if (data.queued) {
+    if (STC.pinnedMessage(data)) await notify("Moment pinned", STC.pinnedMessage(data, queuedMessage(data)));
+    return;
+  }
   const sessionName = job.session_name || job.session_id;
   const message = `${sessionName} · ${data.video_count} video${data.video_count === 1 ? "" : "s"}`;
   notify("Added to session", STC.pinnedMessage(data, message));

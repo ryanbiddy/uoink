@@ -115,7 +115,7 @@ def capture(tmp_path, monkeypatch):
     _load(ROOT / "index.py", {"_search_title_key", "_entity_keyword_score", "_search_terms", "_fts_terms"},
           index_scope, constants={"_YOINK_COLUMNS", "CURRENT_YOINK_SCHEMA", "SEARCH_STOPWORDS"})
     _load(ROOT / "index.py", {"__init__", "upsert_yoink", "_rollback_on_error", "get_yoink", "get_by_slug",
-                              "_notify_source_changed", "_explicit_shelf"},
+                              "_notify_source_changed", "_explicit_shelf", "_claim_capture_publication"},
           index_scope, class_name="Index")
     if "def list_capture_sources(" in (ROOT / "index.py").read_text(encoding="utf-8"):
         _load(ROOT / "index.py", {"list_capture_sources"}, index_scope, class_name="Index")
@@ -559,7 +559,8 @@ def _session_handler(capture, tmp_path, *, reused=None):
     scope["_read_session"] = lambda sid: session
     scope["_write_session"] = lambda sid, value: scope["_atomic_write_text"](
         folder / "session.json", json.dumps(value))
-    scope["_session_lock"] = threading.RLock()
+    _load(ROOT / "server.py", {"_session_lock", "_get_youtube_pacer", "_queue_session_wait",
+                               "_copy_queued_session_video"}, scope)
     scope["_fetch_metadata"] = lambda url: _metadata(url)
     scope["_manual_extraction_ownership"] = lambda url: nullcontext(SimpleNamespace(
         ok=True, conflict=None, completed_while_waiting=bool(reused), reused=reused))

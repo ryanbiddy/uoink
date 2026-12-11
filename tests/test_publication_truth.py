@@ -75,7 +75,7 @@ def publication(capture, tmp_path):
         "_job_text_only_corpus": lambda text: text,
     })
     _load(ROOT / "server.py", {
-        "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
+        "PlaylistJobCancelled", "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
         "_capture_folder_removed", "_publication_retry_superseded",
         "_publication_retry_superseded_locked", "_record_single_extract_job",
         "_public_job", "_sanitize_single_job_result", "_index_job_row", "_persist_jobs_locked",
