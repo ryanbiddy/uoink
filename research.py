@@ -1180,7 +1180,12 @@ def merge_candidates(candidates: list[dict]) -> list[dict]:
             elif not target.get(field) and value is not None:
                 target[field] = deepcopy(value)
         signals = target["signals"]
-        for name, value in candidate["signals"].items():
+        incoming = candidate["signals"]
+        if incoming.get("metadata_source") == "youtube_data_api":
+            signals.update({k: incoming.get(k) for k in ("view_count", "subscribers", "metadata_source")})
+        for name, value in incoming.items():
+            if name in {"view_count", "subscribers"} and signals.get("metadata_source") == "youtube_data_api":
+                continue
             if name == "found_by":
                 for found in value:
                     if found not in signals["found_by"]:
@@ -1365,6 +1370,22 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
                     break
         if kind == "podcast" and len(queries) > 4:
             skipped.append({"kind": kind, "reason": "itunes_call_cap"})
+    # Only IDs from consented YouTube searches leave the process. Each query
+    # has already been capped. Duplicate candidates share the same API reply.
+    if counts.get("youtube") and adapters.get("youtube_metadata_client") and not (cancelled and cancelled()):
+        api = adapters["youtube_metadata_client"]()
+        if api is not None:
+            rows = [c for c in candidates if c["signals"]["found_by"][0]["source"] == "youtube"]
+            ids = list(dict.fromkeys(c["key"][3:] for c in rows))[:scope["max_sources"] * 2]
+            facts = api.lookup(ids, cancelled=cancelled)
+            for candidate in rows:
+                data = facts.get(candidate["key"][3:])
+                if data and (data.get("alive") or data.get("code") == "unconfirmed"):
+                    candidate["signals"].update(metadata_source="youtube_data_api",
+                                                view_count=data.get("views"), subscribers=data.get("subscribers"))
+            if api.failure:
+                errors.append({"kind": "youtube", "query": None, "code": api.failure.code,
+                               "message": str(api.failure)})
     return {"candidates": candidates, "by_source": counts, "skipped": skipped, "errors": errors}
 
 

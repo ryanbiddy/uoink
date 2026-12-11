@@ -37,6 +37,7 @@ To see whether links are real and worth a save before saving them, run `uoink ch
 reports views, subscribers and `outlier_score`, and caps YouTube lookups with `--max` (default 50).
 Use `detail=light` for research batches of videos (`uoink capture URL --light`). This keeps the transcript and up to 20 top comments when available.
 Use `complete_only: true` on `uoink_has` or `uoink has --complete` to find links that still need content. Read each item's `missing` list to see why.
+With `UOINK_YOUTUBE_API_KEY` configured, video checks use Google’s Data API. A yt-dlp check can include `replay_peaks` from the video’s heatmap. Each range gives seconds and relative intensity.
 CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
 3 means a lookup found a missing link (with `--complete`, also a link with only partial or empty saves;
 with `--strict`, also one whose saves are `unknown`), and 4 means a save is queued or retryable.

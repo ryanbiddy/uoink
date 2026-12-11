@@ -18,8 +18,9 @@ def test_check_returns_shared_cooldown_before_lookup(tmp_path, monkeypatch, reas
     monkeypatch.setattr(capture_queue.time, "sleep", lambda _: pytest.fail("check slept during cooldown"))
     rows = [(cli._check_row("https://youtu.be/abcdefghijk", "yt:abcdefghijk", "video"),
              "https://www.youtube.com/watch?v=abcdefghijk")]
-    count, fatal = cli._check_youtube(rows, 10, lambda: server)
+    count, fatal, api_requests = cli._check_youtube(rows, 10, lambda: server)
     assert count == 0 and fatal is None
+    assert api_requests is None
     result = rows[0][0]
     assert result["code"] == reason
     assert result["retryable"] is True

@@ -822,6 +822,8 @@ def _youtube_facts(kind, data, notes=""):
                                                      or data.get("timestamp")),
                      duration_seconds=_check_count(data.get("duration")),
                      views=_check_count(data.get("view_count")))
+        from youtube_metadata import replay_fields
+        facts.update(replay_fields(data))
         if data.get("media_type") == "short":
             facts["kind"] = "short"
     elif kind == "playlist":
@@ -1005,38 +1007,62 @@ def _check_others(family, rows, sleep):
 
 
 def _check_youtube(rows, max_lookups, load_backend):
-    """YouTube lookups, one at a time through the helper's slot. While a
-    bot-check pause is on, none are sent."""
+    """Keep API reads outside scraper admission and cooldown accounting."""
+    from itertools import groupby
+    from youtube_metadata import configured_client
+    api = configured_client() if rows and max_lookups else None
     lookups, stop, server, fatal = 0, None, None, None
-    for row, target in rows:
-        if stop is None and lookups >= max_lookups:
-            # Past a real cap a later run can finish these; with --max 0 no rerun ever would.
-            row.update(code="not_checked", retryable=max_lookups > 0,
-                       error=(f"Over this run's limit of {max_lookups} YouTube lookups. Check it in a later run."
-                              if max_lookups else "YouTube lookups were turned off with --max 0."))
+
+    def over_limit(row):
+        row.update(code="not_checked", retryable=max_lookups > 0,
+                   error=(f"Over this run's limit of {max_lookups} YouTube lookups. Check it in a later run."
+                          if max_lookups else "YouTube lookups were turned off with --max 0."))
+
+    def api_video(entry):
+        return api is not None and entry[0]["kind"] in ("short", "video")
+
+    for use_api, group in groupby(rows, key=api_video):
+        if use_api:
+            group = list(group)
+            limit = max_lookups - lookups
+            ids = [row["key"][3:] for row, _ in group[:limit]]
+            before = api.video_lookups
+            facts = api.lookup(ids)
+            lookups += api.video_lookups - before
+            for row, _ in group[:limit]:
+                row.update(facts[row["key"][3:]])
+            for row, _ in group[limit:]:
+                if api.failure and lookups < max_lookups:
+                    row.update(api.failure.facts())
+                else:
+                    over_limit(row)
             continue
-        if server is None:
-            server = load_backend()
-        if stop is None:
-            pause = _youtube_pause(server)
-            if pause:
-                code = pause.get("code", "bot_check")
-                stop = {"code": code, "retryable": True, "retry_after_seconds": pause["seconds_left"],
-                        "error": ("YouTube asked for a bot check, so Uoink is pausing YouTube lookups."
-                                  if code == "bot_check" else
-                                  "YouTube asked Uoink to slow down, so lookups are paused.")}
-        if stop is not None:
-            row.update(stop)
-            continue
-        lookups += 1
-        facts = _youtube_lookup(server, row["kind"], target)
-        if facts.pop("fatal", False):
-            fatal = facts["error"]
-        row.update(facts)
-        if fatal or facts.get("code") in ("bot_check", "rate_limited"):
-            stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
-                                                                         "retry_after_seconds")}
-    return lookups, fatal
+        for row, target in group:
+            if stop is None and lookups >= max_lookups:
+                over_limit(row)
+                continue
+            if server is None:
+                server = load_backend()
+            if stop is None:
+                pause = _youtube_pause(server)
+                if pause:
+                    code = pause.get("code", "bot_check")
+                    stop = {"code": code, "retryable": True, "retry_after_seconds": pause["seconds_left"],
+                            "error": ("YouTube asked for a bot check, so Uoink is pausing YouTube lookups."
+                                      if code == "bot_check" else
+                                      "YouTube asked Uoink to slow down, so lookups are paused.")}
+            if stop is not None:
+                row.update(stop)
+                continue
+            lookups += 1
+            facts = _youtube_lookup(server, row["kind"], target)
+            if facts.pop("fatal", False):
+                fatal = facts["error"]
+            row.update(facts)
+            if fatal or facts.get("code") in ("bot_check", "rate_limited"):
+                stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
+                                                                             "retry_after_seconds")}
+    return lookups, fatal, api.requests if api is not None else None
 
 
 def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep=None):
@@ -1063,7 +1089,7 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
             families.setdefault(family, []).append((row, target))
         if key is not None:
             first[key] = row
-    lookups, fatal = _check_youtube(families.get("youtube", []), max_lookups, load_backend)
+    lookups, fatal, api_requests = _check_youtube(families.get("youtube", []), max_lookups, load_backend)
     for family in ("x", "hn", "reddit", "page"):
         _check_others(family, families.get(family, []), sleep)
     shared = ("url", "saved", "items")
@@ -1084,6 +1110,8 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         "dead": sum(r["alive"] is False for r in rows), "unknown": sum(r["alive"] is None for r in rows),
         "saved": sum(r["saved"] is True for r in rows), "youtube_lookups": lookups,
         "max_youtube_lookups": max_lookups}
+    if api_requests is not None:
+        payload["summary"]["youtube_api_requests"] = api_requests
     if fatal:
         # yt-dlp would not start: the command itself failed (exit 1).
         payload.update(ok=False, code="failed", error=fatal)
@@ -1128,6 +1156,11 @@ def check_text(payload):
                 numbers.append(f"outlier {row['outlier_score']:,.2f}")
             if numbers:
                 parts.append(", ".join(numbers))
+            if row.get("replay_peaks"):
+                ranges = [f"{p['start_seconds']:g}-{p['end_seconds']:g}s" for p in row["replay_peaks"]]
+                parts.append("replay peaks " + ", ".join(ranges))
+            if row.get("code"):
+                parts.append(row["code"])
         else:
             reason = row["code"] or "unknown"
             if row.get("retry_after_seconds"):

@@ -4847,6 +4847,7 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
     # Phase 2 taxonomy on the video / sidecar-driven path. YouTube's channel
     # is already the real uploader, so author = channel; platform derives from
     # the sidecar's source_type (None/'video' -> youtube).
+    from youtube_metadata import replay_fields
     _src_type = sidecar.get("source_type")
     _platform = page_extractor.platform_for(
         _src_type, sidecar.get("url") or "")
@@ -4889,6 +4890,7 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
             "like_count": sidecar.get("like_count"),
             "comment_count": sidecar.get("comment_count"),
             "channel_follower_count": sidecar.get("channel_follower_count"),
+            **replay_fields(sidecar, stored=True),
             "upload_date": sidecar.get("upload_date"),
             # Original publish date (ISO 8601, or upload_date's YYYYMMDD on an
             # older sidecar), separate from yoinked_at. Search reads either.
@@ -9188,12 +9190,12 @@ def _source_published_at(metadata: dict) -> str | None:
 
 
 def _source_facts(metadata: dict) -> dict:
-    """{published_at, description} for a capture's sidecar, from the
-    source's own metadata. Either is None when the source does not give it."""
+    """Publish date, description and any replay peaks present in the capture metadata."""
+    from youtube_metadata import replay_fields
     text = metadata.get("description")
     description = (text.strip()[:_SOURCE_DESCRIPTION_MAX_CHARS]
                    if isinstance(text, str) and text.strip() else None)
-    return {"published_at": _source_published_at(metadata), "description": description}
+    return {"published_at": _source_published_at(metadata), "description": description, **replay_fields(metadata)}
 
 
 def _video_capture_source(url: str) -> str:
@@ -20223,11 +20225,13 @@ def _research_start(args: dict) -> dict:
 def _research_discover(args: dict) -> dict:
     args = research.normalize_discovery(args)
     run = research.load_run(DATA_ROOT, args["run_id"])
+    from youtube_metadata import configured_client
     import capture_queue
     with capture_queue.tracked_job(sys.modules[__name__], run["scope"]["question"], "research") as job:
         collected = research.collect(
             run, args["queries"], args["per_query"],
-            fetchers={"library": _research_library_search, "youtube": _research_ytsearch},
+            fetchers={"library": _research_library_search, "youtube": _research_ytsearch,
+                      "youtube_metadata_client": configured_client},
             consented_kinds=_read_settings().get("research_network_sources", []),
             cancelled=job["cancel_event"].is_set)
         if job["cancel_event"].is_set():
