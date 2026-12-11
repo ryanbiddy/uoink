@@ -1051,10 +1051,28 @@ def persist_page_yoink(idx, extract_result: dict, *,
                                  folder, root=data_root, same_site_only=metadata.get("capture_source") == DOM_CAPTURE_SOURCE,
                                  http_open=http_open)
 
+    # Count extracted text, before adding the title and source attribution.
+    # A thread renderer can return a whole page of headings even when the
+    # source supplied neither a post body nor a single public comment.
+    first, _, rest = md.strip().partition("\n")
+    # The title heading may be Markdown-escaped or written as is.
+    title_heading = first.strip() in ("# " + article_extractor._escape(title), "# " + str(title).strip())
+    body = rest.strip() if title_heading else md.strip()
+    if extract_result.get("extraction_engine") in ("reddit-json", "hn-algolia"):
+        # Both renderers start with a title. Reddit does not escape that
+        # title as Markdown, so it need not match the generic page heading.
+        before_comments = rest.rsplit("\n## Top comments", 1)[0]
+        has_body = bool(metadata.get("comments_captured") or any(
+            line.strip() and not line.startswith(("**r/", "**Hacker News**", "**Source:**",
+                "**Story link:**", "## Selected comment", "[This comment]("))
+            for line in before_comments.splitlines()))
+    else:
+        has_body = bool(body)
     import json as _json
     metadata_json = _json.dumps({
         **metadata,
         **provenance,
+        "has_body": has_body,
         "url": url,
         "platform": platform,
         "author": author,

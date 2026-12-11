@@ -244,26 +244,28 @@ All tool names are vendor-neutral, snake_case, and action-first.
 
 ### uoink_video
 
-Extract a single YouTube video into a Uoink corpus.
+Extract a single YouTube video into a Uoink corpus. Use `detail=light` for research batches. Light saves keep metadata, the full transcript and up to 20 top comments when available. Full saves include screenshots. An omitted `detail` uses `agent_default_detail`, which defaults to `full`.
 
 Parameters:
 
 ```json
 {
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-  "interval": 30
+  "url": "https://youtu.be/abcdefghijk",
+  "detail": "light"
 }
 ```
 
-Return shape:
+Fields from a light save with captions:
 
 ```json
 {
   "ok": true,
   "slug": "video-slug",
-  "folder": "C:\\Users\\Ryan\\Desktop\\Uoink\\Topic\\video-slug",
+  "detail": "light",
+  "completeness": "complete",
+  "missing": [],
   "corpus_md": "# Video title\n...",
-  "screenshots": ["C:\\Users\\Ryan\\Desktop\\Uoink\\Topic\\video-slug\\screenshots\\shot_0001.jpg"]
+  "screenshots": []
 }
 ```
 
@@ -1645,9 +1647,9 @@ Arguments: `anchor_id`, `id`. The registry schema in `tools/list` defines requir
 
 ### uoink_url
 
-Capture any http(s) URL through the helper's universal extractor. Known video platforms use the full media pipeline; other sites use the metadata and transcript fallback.
+Capture an HTTP or HTTPS URL through the helper's universal extractor. Use `detail=light` for research batches. For videos, this requests metadata, the full transcript and up to 20 top comments when available. Other sites use the metadata and transcript fallback.
 
-Arguments: `url`, `interval`, `long_video_mode`. The registry schema in `tools/list` defines required fields and bounds.
+Arguments include `url`, `interval`, `long_video_mode`, `shelf` and `detail` (`light` or `full`). The registry schema in `tools/list` defines required fields and bounds.
 
 ### uoink_note
 
@@ -1961,8 +1963,16 @@ limit matches to one shelf. For example, call `uoink_has` with these arguments.
 ```
 
 `results` follows input order. Each entry includes the input URL, its lookup
-key, whether it was saved, and the matching items. A missing link returns
-`saved: false`. The summary counts checked, saved and missing links, distinct
-items and matches by shelf. An unreadable index returns `library_unreadable`.
+key, whether it was saved, and the matching items. Each item reports
+`completeness` and `missing`. A link has `complete: true` when any match
+is complete, `false` when none is complete and one is `partial` or `empty`,
+and `null` only when every match is `unknown` (an older save the index can't
+judge). Pass `complete_only: true` to
+count `false` links as missing. Add `strict: true` to count `null` links as
+missing too. The link's `saved` field still records whether any item matched.
+The summary's `checked` is `saved` plus `missing`. Its `partial` counts saved
+links whose `complete` is `false`, and `unknown` counts links whose `complete`
+is `null`.
+An unreadable index returns `library_unreadable`.
 If the complete answer exceeds the stdio reply limit, the tool returns
 `result_too_large`. Check fewer links at once, narrow the shelf, or use the CLI.

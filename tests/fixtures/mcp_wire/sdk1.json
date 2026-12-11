@@ -7,7 +7,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -24,6 +24,14 @@
           "shelf": {
             "type": "string",
             "description": "Shelf to place this save on, including when saving it again."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full",
+              "light"
+            ],
+            "description": "Video save detail. Defaults to agent_default_detail (full on a new install)."
           }
         },
         "required": [
@@ -4587,7 +4595,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Capture a supported video or Hacker News item. Hacker News links save the discussion through Algolia's public API. A comment link highlights that reply. Video capture requires the local media runtime and supports non-YouTube videos and long-video modes. Use uoink_video for a standard YouTube capture, uoink_page for webpage prose, uoink_x for X post chains or uoink_reddit_thread for Reddit comments. Generic video fallback saves metadata and available transcript text. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Capture a supported video or Hacker News item. Hacker News links save the discussion through Algolia's public API. A comment link highlights that reply. Video capture requires the local media runtime and supports non-YouTube videos and long-video modes. Use uoink_video for a standard YouTube capture, uoink_page for webpage prose, uoink_x for X post chains or uoink_reddit_thread for Reddit comments. Generic video fallback saves metadata and available transcript text. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -4612,6 +4620,14 @@
           "shelf": {
             "type": "string",
             "description": "Shelf to place this save on, including when saving it again."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full",
+              "light"
+            ],
+            "description": "Video save detail. Defaults to agent_default_detail (full on a new install)."
           }
         },
         "required": [
@@ -5372,6 +5388,14 @@
           "shelf": {
             "type": "string",
             "description": "Limit matches to this shelf (case-insensitive)."
+          },
+          "complete_only": {
+            "type": "boolean",
+            "description": "Count a link as missing unless it has a complete save. Older saves the index can't judge (complete: null) still count as saved."
+          },
+          "strict": {
+            "type": "boolean",
+            "description": "Like complete_only, and also count links whose saves the index can't judge as missing."
           }
         },
         "required": [

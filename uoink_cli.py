@@ -82,10 +82,14 @@ def parser():
     capture = command("capture", help="save a video, playlist, post or page")
     capture.add_argument("url", help="video, playlist, post or page link")
     capture.add_argument("--shelf", help="put the save on this shelf instead of picking one")
+    capture.add_argument("--light", action="store_true", help="save the transcript and up to 20 top comments without screenshots")
     has = command("has", help="check which links are already saved")
     has.add_argument("urls", nargs="*", metavar="URL")
     has.add_argument("--file", type=Path, help="read one link per line")
     has.add_argument("--shelf", help="only match items on this shelf")
+    has.add_argument("--complete", action="store_true", help="count a link as missing until it has a complete save")
+    has.add_argument("--strict", action="store_true",
+                     help="like --complete, and also count older saves Uoink can't judge as missing")
     check = command("check", help="look up links before saving: is each one there, what is it, "
                     "and is it already saved. Saves nothing.",
                     description="Look up each link without saving it. YouTube lookups wait their turn "
@@ -324,6 +328,10 @@ def friendly_call(ns, server):
     name, key = CAPTURE_TOOLS[route["source"]]
     single_save = name not in ("uoink_playlist", "add_podcast_feed")
     args = {key: route["canonical"]}
+    if getattr(ns, "light", False):
+        if name not in ("uoink_video", "uoink_url"):
+            raise UsageError("--light works for single video saves")
+        args["detail"] = "light"
     if getattr(ns, "shelf", None):
         if not single_save:
             raise UsageError("--shelf works for one save at a time, not a playlist or podcast feed")
@@ -524,7 +532,8 @@ def lookup_command(ns):
     urls = link_inputs(ns)
     if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
         raise UsageError("--shelf must be a valid shelf name")
-    return lookup_library(urls, shelf=ns.shelf, resolve_sidecar_roots=_lookup_sidecar_roots)
+    return lookup_library(urls, shelf=ns.shelf, complete_only=ns.complete, strict=ns.strict,
+                          resolve_sidecar_roots=_lookup_sidecar_roots)
 
 
 # ---- uoink check: look before you save -------------------------------------
@@ -546,7 +555,6 @@ CHECK_SPACING_SEC = 1.0  # between X posts and between Reddit threads
 CHECK_RETRYABLE = frozenset({"bot_check", "rate_limited", "network"})
 _CHECK_YOUTUBE_HOSTS = frozenset({"youtube.com", "m.youtube.com", "music.youtube.com",
                                   "youtube-nocookie.com", "youtu.be"})
-_CHECK_X_HOSTS = ("x.com", "twitter.com", "fixupx.com", "fxtwitter.com", "vxtwitter.com")
 # Which YouTube watch-page states mean the video will not be shown to Uoink.
 _CHECK_HIDDEN = frozenset({"private", "needs_auth", "premium_only", "subscriber_only"})
 _CHECK_PLACEHOLDERS = {"[private video]": "blocked", "[deleted video]": "not_found"}
@@ -614,7 +622,8 @@ def _check_target(url, key):
         if channel and host in ("youtube.com", "m.youtube.com"):
             return "channel", "youtube", f"https://www.youtube.com/{channel[1]}/videos"
         return "unknown", None, None  # never a plain web request to any YouTube host
-    if on(*_CHECK_X_HOSTS):
+    import x_extractor
+    if on(*x_extractor.X_PAGE_HOSTS):
         return "page", None, raw  # profiles and Articles: only status links are looked up
     if on("tiktok.com", "instagram.com"):
         return "short", None, raw

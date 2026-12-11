@@ -43,6 +43,8 @@ from uoink_core import x_evidence
 SOURCE_TYPE = "x_thread"
 SYNDICATION_URL = "https://cdn.syndication.twimg.com/tweet-result"
 FXTWITTER_STATUS_URL = "https://api.fxtwitter.com/2/status/{tweet_id}"
+# These X page aliases must never fall through to the generic page probe.
+X_PAGE_HOSTS = ("x.com", "twitter.com", "fixupx.com", "fxtwitter.com", "vxtwitter.com")
 # The endpoint answers this UA reliably; same choice yt-dlp ships.
 USER_AGENT = "Googlebot"
 DOM_PROVIDER = "X page"  # text the extension read from the person's open X tab
