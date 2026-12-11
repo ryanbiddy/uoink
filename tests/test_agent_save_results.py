@@ -9,7 +9,7 @@ from tests.test_agent_saves import HN, PAGE, REDDIT, YT, helper, media, offline
 from tests.test_hn_extractor import api
 
 NAMES = ("uoink_video", "uoink_url", "uoink_x", "uoink_page", "uoink_reddit_thread", "uoink_note", "uoink_image")
-FIELDS = {"ok", "item_id", "title", "shelf", "source_type", "url", "requested_url", "code", "error", "queued", "retryable"}
+FIELDS = {"ok", "item_id", "title", "shelf", "source_type", "url", "requested_url", "code", "error", "queued", "retryable", "partial"}
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -36,6 +36,7 @@ def test_registry_save_result(name, state, helper, monkeypatch):
     assert result["url"] == args.get("url")
     assert result["requested_url"] == args.get("url") and "saved_url" not in result
     assert result["queued"] is (state == "queued")
+    assert result["partial"] is False
     assert result["retryable"] is False
     if state == "failure":
         assert result["code"] in tools.SAVE_ERROR_CODES
@@ -300,7 +301,7 @@ def test_queued_save_keeps_its_title():
     assert result["queued"] is True and result["item_id"] is None and result["title"] == "Live fixture"
 
 
-@pytest.mark.parametrize("check,code", [("_is_youtube_rate_limit", "rate_limited"), ("_is_youtube_bot_check", "blocked")])
+@pytest.mark.parametrize("check,code", [("_is_youtube_rate_limit", "rate_limited"), ("_is_youtube_bot_check", "bot_check")])
 def test_ytdlp_refusals_keep_their_codes(monkeypatch, check, code):
     import subprocess
     import server

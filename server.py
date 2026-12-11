@@ -4020,7 +4020,7 @@ def _is_youtube_bot_check(e: BaseException) -> bool:
     text = _subprocess_output(e).lower()
     if _source_name_from_error(text + "\n" + str(e.cmd)) == "X":
         return False
-    return "not a bot" in text or "confirm you" in text
+    return "not a bot" in text or bool(re.search(r"confirm you(?: are|'re|’re) (?:a )?human", text))
 
 
 def _caption_failure_reason(e: BaseException, prefix: str = "captions") -> str:
@@ -7110,6 +7110,8 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
             # invalid Popen arguments). An interruption after OS child creation
             # but before Popen returns is not that evidence; the intent stays
             # unresolved and the probe stays unknown.
+            if isinstance(exc, FileNotFoundError) and not exc.filename:
+                exc.filename = cmd[0]
             if capture is not None and isinstance(
                     exc, (FileNotFoundError, NotADirectoryError, ValueError)):
                 try:
@@ -8911,8 +8913,10 @@ def _transcript_block_error(reason: str) -> subprocess.CalledProcessError:
         line = "ERROR: HTTP Error 429: Too Many Requests"
     else:
         line = "ERROR: [youtube] Sign in to confirm you're not a bot"
-    return subprocess.CalledProcessError(
+    error = subprocess.CalledProcessError(
         1, ["yt-dlp", "--skip-download"], output=b"", stderr=line.encode("utf-8"))
+    error.caption_reason = reason
+    return error
 
 
 def _transcript_only_entries(url: str, asset_folder: Path, mode: str,
@@ -10641,10 +10645,16 @@ _RATE_LIMIT_BACKOFF_SEC = (5 * 60, 20 * 60, 60 * 60)
 _RATE_LIMIT_INITIAL_BACKOFF_SEC = _RATE_LIMIT_BACKOFF_SEC[0]
 
 
+def _missing_media_program(e: FileNotFoundError) -> str:
+    # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
+    name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
+    return name if name in ("yt-dlp", "ffmpeg") else "yt-dlp or ffmpeg"
+
+
 def _legacy_friendly_error_unused(e: BaseException) -> str:
     """Translate raw exceptions into copy the user can act on."""
     if isinstance(e, FileNotFoundError):
-        return ("Uoink can't find yt-dlp or ffmpeg on this machine. "
+        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
                 f"Install both, then try again. See {INSTALL_HELP_URL}")
 
     if isinstance(e, subprocess.CalledProcessError):
@@ -10702,6 +10712,34 @@ def _is_youtube_block(e: BaseException) -> bool:
     """A media 429 or a bot check: YouTube is refusing this network for now,
     so the capture waits in the retry queue instead of failing."""
     return _is_youtube_rate_limit(e) or _is_youtube_bot_check(e)
+
+
+def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
+    reason = getattr(e, "caption_reason", None)
+    if reason == CAPTIONS_RATE_LIMITED or _is_youtube_rate_limit(e) or _is_youtube_captions_refusal(e):
+        code = "rate_limited"
+    elif reason in (CAPTIONS_BOT_CHECK, CAPTIONS_BOT_CHECK_COOLDOWN) or _is_youtube_bot_check(e):
+        code = "bot_check"
+    else:
+        # yt-dlp gives us only its diagnostic for these access restrictions.
+        diagnostic = _subprocess_output(e).lower()
+        if any(s in diagnostic for s in ("this video is private", "private video", "members-only",
+                                         "members only", "confirm your age", "age-restricted", "age-gated")):
+            return {"code": "blocked"}
+        if any(s in diagnostic for s in ("video has been removed", "video is no longer available", "http error 404", "http error 410")):
+            return {"code": "not_found"}
+        return {}
+    pause = _youtube_bot_check_status()
+    if not pause["active"] and not _TOKEN_OWNED:
+        # Agent processes have their own clock. The resident helper may
+        # already have reached its cooldown before this process started.
+        import uoink_agent_runtime
+        if uoink_agent_runtime.helper_running(sys.modules[__name__]):
+            pause = _resident_youtube_pause()
+    facts = {"code": code}
+    if pause.get("active") and type(pause.get("seconds_left")) is int:
+        facts["retry_after_seconds"] = max(0, pause["seconds_left"])
+    return facts
 
 
 def _youtube_block_detail(e: BaseException) -> str:
@@ -10830,6 +10868,8 @@ def _plain_error_from_text(text: str) -> str:
         # that may never run (G-43 / E2E D4). Point at the user action.
         return ("YouTube is refusing requests right now. Give it a few "
                 "minutes, then retry this one.")
+    if "confirm your age" in lower:
+        return f"{source} restricts this video by age."
     if ("not a bot" in lower or "confirm you" in lower or "bot check" in lower
             or "captcha" in lower):
         # Uoink never signs in or uses cookies; a bot check clears with time.
@@ -10881,7 +10921,7 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, ExtractionPhaseError):
         return str(e)
     if isinstance(e, FileNotFoundError):
-        return ("Uoink can't find yt-dlp or ffmpeg on this machine. "
+        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
                 f"Install both from {INSTALL_HELP_URL}, then try again.")
     if isinstance(e, subprocess.CalledProcessError):
         # Classification returns fixed UI copy; keep paths/tool names available
@@ -19392,6 +19432,19 @@ def _x_note_fields(video_id) -> dict:
         return {}
 
 
+def _capture_x_video(handler, body: dict, url: str) -> tuple[int, dict]:
+    try:
+        status, video = _handler_reply(handler, handler._handle_extract, dict(body, url=url))
+    except Exception as exc:
+        video = {"ok": False, "error": friendly_error(exc), **source_subscriptions.capture_network_facts(exc)}
+        if isinstance(exc, subprocess.CalledProcessError):
+            video.update(_video_refusal_facts(exc))
+        return 500, video
+    if video.get("ok") is False and status >= 400:
+        video = {"http_status": status, **video}
+    return status, video
+
+
 def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
     """3.19.1: /extract/any (and so `uoink capture` and uoink_url) for an X
     post. Save its text the way /extract/x does, then the video through
@@ -19410,8 +19463,7 @@ def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
     saved = {k: text.get(k) for k in ("video_id", "title", "tweets_captured")}
     video_url = x_extractor.video_post_url(text.get("metadata"), body["url"])
     if video_url:
-        video_status, video = _handler_reply(handler, handler._handle_extract,
-                                             dict(body, url=video_url))
+        video_status, video = _capture_x_video(handler, body, video_url)
         if video.get("ok") is True and not video.get("queued"):
             return video_status, dict(video, x_text=saved)
         # The clipboard copy repeats the note with screenshots inlined.
@@ -28576,6 +28628,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error_detail": detail,
                     "failure_phase": failure_phase,
                     **source_subscriptions.capture_network_facts(e, phase=failure_phase),
+                    **(_video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}),
                     "job_id": (job or {}).get("id"),
                 })
 
@@ -29844,6 +29897,12 @@ def _podcast_corpus_reconciliation_status(*, repair: bool = False) -> dict:
             "items": [],
             "error": f"{type(exc).__name__}: {exc}",
         }
+
+
+def _resident_youtube_pause() -> dict:
+    health = _helper_health_status()
+    pause = (health.get("payload") or {}).get("youtube_bot_check")
+    return pause if health.get("ok") and isinstance(pause, dict) and pause.get("active") else {}
 
 
 def _helper_health_status() -> dict:

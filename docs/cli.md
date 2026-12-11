@@ -25,7 +25,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | `tidy-transcripts` | Reviews, applies or restores held transcript lines. |
 | `backfill status / start / pause / resume` | Controls transcription of saved videos through the helper. |
 | `models list / download / delete / use` | Manages local transcription models. |
-| `status` | Shows the version, data folder, tool counts and helper status. |
+| `status` | Shows the version, data folder, tool counts, helper status and when an active YouTube bot-check pause ends. |
 | `connect` | Lists clients or prints a connection recipe. Supported clients accept `--write`. |
 | `skill path / install` | Locates the portable skill or copies it to a skills folder. |
 | `serve` | Starts the helper or forwards a helper command. |
@@ -39,7 +39,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
 | 3 | Missing link | At least one input to `has` is missing. The lookup itself succeeded. |
-| 4 | Queued or retryable | Nothing has landed yet. If `queued` is true, Uoink kept the request. If only `retryable` is true, submit it later. |
+| 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. |
+| 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
 
@@ -85,6 +86,8 @@ Counts include unshelved items under the library's fallback name, usually Uncate
 
 `uoink_video`, `uoink_url`, `uoink_x`, `uoink_page` and `uoink_reddit_thread` accept an optional string `shelf`. The name follows the same rules as a manual shelf move. If every shelf hint slot belongs to a waiting save, a new named save returns `busy` and can be retried later. Naming a shelf on a re-save moves the item. An invalid `capture --shelf` is a CLI usage error (exit 2). The same name passed to `call` or MCP returns `invalid_shelf`. `uoink_note` and `uoink_image` also return the common result fields. Playlists, podcast feeds, list imports and research keep their job or batch replies.
 
+Uoink records the shelf in the library index. X and Hacker News text files stay in their own folders on disk. Videos go in the shelf's folder.
+
 | Field | Meaning |
 |---|---|
 | `ok` | Whether Uoink accepted or completed the operation. |
@@ -94,10 +97,13 @@ Counts include unshelved items under the library's fallback name, usually Uncate
 | `source_type` | Saved item's source kind when known. |
 | `url` | The tool’s canonical link or the link stored with the item. Falls back to the requested link. |
 | `requested_url` | Link exactly as supplied. Null for notes and images. |
-| `code` | Stable error code on failure. Null on success, including accepted queue entries. |
+| `code` | Stable error code on failure, or `video_failed` for a partial save. Null on complete and queued saves. |
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
-| `retryable` | True for a rate limit, a network error or a busy capture. |
+| `partial` | True when the post text landed and the video failed. False for complete, queued and wholly failed saves. |
+| `retryable` | True for a bot check, a rate limit, a network error or a busy capture. A partial save uses the video failure's value. |
+
+On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those two refusals include `retry_after_seconds` when Uoink knows the cooldown. On partial saves the wait appears in both the top-level and video results.
 
 A post with saved text and a queued video has a top-level item ID, exit 0 and `video.queued` set to true. Earlier tool-specific fields such as `video_id`, `slug`, `metadata` and `pending_id` remain available.
 
@@ -112,7 +118,7 @@ uoink call uoink_note --args '{"text":"Keep the tide tables","title":"Harbor not
 ```
 
 ```json
-{"ok": true, "video_id": "note_05db097b9cb", "slug": "harbor-notes-05db097b", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_05db097b9cb", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_05db097b9cb", "slug": "harbor-notes-05db097b", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_05db097b9cb", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
 ```
 
 **Windows PowerShell 5.1** can strip inner double quotes when invoking native commands. Use pairs for simple values and a file for nested JSON.
@@ -122,7 +128,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_1a84d4cccac", "slug": "harbor-notes-1a84d4cc", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_1a84d4cccac", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_1a84d4cccac", "slug": "harbor-notes-1a84d4cc", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_1a84d4cccac", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
 ```
 
 **cmd.exe** also accepts an arguments file. This invocation ran from the folder containing `uoink.cmd`. This example used a UTF-8 file named `arguments.json` containing `{"text":"Read the tide tables","title":"Harbor notes"}`.
@@ -132,7 +138,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
 ```
 
 Inline JSON and files must contain an object. Files may include a UTF-8 BOM. Duplicate keys at any nesting level, repeated argument names, NaN, Infinity, -Infinity and numbers that overflow to infinity are usage errors. Malformed JSON supplied to `--args` is also a usage error.
@@ -144,17 +150,17 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 ```
 
 ```json
-{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "retryable": false}
+{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "partial": false, "retryable": false}
 ```
 
 ## Codes by save tool
 
-HTTP 429 maps to `rate_limited`, 408 to `network`, 502–504 to `busy`, and 404 or 410 to `not_found`. Reddit's own refusal (403 or 429) stays `reddit_blocked`. Connection failures and download timeouts can return `network` when the extractor supplies the exception. An unclassified failure returns `failed`.
+When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `network`, 502–504 to `busy`, and 404 or 410 to `not_found`. An X post that returns 404 reports `fetch_failed`. Reddit's own refusal (403 or 429) stays `reddit_blocked`. Connection failures and download timeouts can return `network` when the extractor supplies the exception. An unclassified failure returns `failed`.
 
 | Tool | Possible codes |
 |---|---|
-| `uoink_video` | `blocked`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
-| `uoink_url` | `bad_url`, `blocked`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item` |
+| `uoink_video` | `blocked`, `bot_check`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
+| `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed` |
 | `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `parse_failed`, `rate_limited`, `save_failed` |
 | `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
 | `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
@@ -168,6 +174,7 @@ HTTP 429 maps to `rate_limited`, 408 to `network`, 502–504 to `busy`, and 404 
 | `article_body_not_found` | No readable article body was found. Check the page and try the extension. |
 | `bad_url` | The extractor expected a different link format. Use the post, thread or item URL. |
 | `blocked` | The source requires access it did not grant. Check the page in your own browser. |
+| `bot_check` | YouTube asked for a bot check. Retry after the reported cooldown, or back off if no wait is known. |
 | `busy` | Another capture or a storage lock prevented this save. Try again later. |
 | `disabled` | The owner switched off this capture type. Check the capture setting. |
 | `empty` | The note, image or post contains nothing to save. Supply content. |
@@ -195,4 +202,5 @@ HTTP 429 maps to `rate_limited`, 408 to `network`, 502–504 to `busy`, and 404 
 | `unsupported_url` | The tool cannot save this kind of link. Choose the matching capture tool. |
 | `upstream_http_error` | The source returned an unsuccessful HTTP response. Check the reported status. |
 | `validation_error` | The source address was rejected. Correct the URL before retrying. |
+| `video_failed` | The post text is saved. Read `video.code` for the video failure. |
 | `x_login_wall` | Open the X Article in a signed-in browser and use the extension. |

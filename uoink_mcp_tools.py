@@ -4670,10 +4670,13 @@ def _save_output(completed_fields=None):
         "source_type": _field(nullable, "Source kind of the saved item."),
         "url": _field(nullable, "Saved item link, or the requested link when no item was saved."),
         "requested_url": _field(nullable, "Link supplied by the caller. Null for notes and images."),
-        "code": _field(nullable, "Machine-readable failure code. Null on success."),
+        "code": _field(nullable, "Failure code, including video_failed when only the post text was saved. Null on a complete or queued save."),
         "queued": _field("boolean", "Whether this save is waiting in the queue."),
+        "partial": _field("boolean", "Whether the post text was saved and its video failed."),
+        "partial_reason": _field("string", "What was saved and what failed."),
+        "retry_after_seconds": _field("integer", "Seconds remaining in the known YouTube cooldown.", minimum=0),
         "retryable": _field("boolean", "Whether a failed capture can be retried later."),
-    })
+    }, optional=("partial_reason", "retry_after_seconds"))
     schema["properties"]["error"]["type"].append("null")
     outcome = schema["allOf"][0]
     outcome["then"]["required"].append("error")
@@ -6940,14 +6943,14 @@ def cap_tool_result(envelope: Any, cap: int) -> Any:
 SINGLE_SAVE_TOOLS = SHELF_SAVE_TOOLS | {"uoink_note", "uoink_image"}
 for _name in SINGLE_SAVE_TOOLS - {"uoink_video"}:
     OUTPUT_SCHEMAS[_name] = _save_output()
-RETRYABLE_SAVE_CODES = {"busy", "network", "rate_limited"}
+RETRYABLE_SAVE_CODES = {"busy", "network", "rate_limited", "bot_check"}
 _COMMON_SAVE_CODES = {"invalid_arguments", "failed", "save_failed", "rate_limited"}
 _LINK_SAVE_CODES = _COMMON_SAVE_CODES | {"busy", "invalid_shelf", "invalid_url"}
 _FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
 _HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
 SAVE_ERROR_CODES_BY_TOOL = {
-    "uoink_video": _FETCH_SAVE_CODES | {"media_requires_ffmpeg", "unsupported_url"},
-    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "disabled", "media_requires_ffmpeg"},
+    "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed"},
     "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
         "article_body_not_found", "feed_unreachable", "host_not_allowed", "page_fetch_failed",
@@ -6972,12 +6975,9 @@ def _save_exception(message, exc, *, phase=None):
     backend = _b()
     if isinstance(exc, CaptureOwnershipUnavailable):
         code = "busy"
-    elif isinstance(exc, subprocess.CalledProcessError) and backend._is_youtube_rate_limit(exc):
-        # yt-dlp reports YouTube's 429 and bot check through its exit output.
-        code = "rate_limited"
-    elif isinstance(exc, subprocess.CalledProcessError) and backend._is_youtube_bot_check(exc):
-        code = "blocked"
     else:
+        if isinstance(exc, subprocess.CalledProcessError):
+            facts.update(backend._video_refusal_facts(exc))
         code = _save_failure_code(facts)
     return {**_err(message, code=code), **facts}
 
@@ -6985,7 +6985,7 @@ def _save_exception(message, exc, *, phase=None):
 def _save_failure_code(result):
     code = result.get("code")
     status = code if isinstance(code, int) else result.get("http_status")
-    if code in ("page_redirect", "host_not_allowed", "disabled", "reddit_blocked"):
+    if code in ("page_redirect", "host_not_allowed", "disabled", "reddit_blocked", "bot_check"):
         return code
     if status in _HTTP_SAVE_CODES:
         return _HTTP_SAVE_CODES[status]
@@ -7045,6 +7045,18 @@ def _single_save_result(name, args, raw):
         if not row and not unreadable:
             result.update(ok=False, code="save_failed", error="Could not save the item to the library.")
     code = None if result.get("ok") else _save_failure_code(result)
+    video = result.get("video")
+    partial = bool(result.get("ok") and isinstance(video, dict) and video.get("ok") is False
+                   and not video.get("queued"))
+    retryable = code in RETRYABLE_SAVE_CODES
+    if partial:
+        video_code = _save_failure_code(video)
+        retryable = video.get("retryable", video_code in RETRYABLE_SAVE_CODES) is True
+        result["video"] = dict(video, code=video_code, retryable=retryable)
+        result["partial_reason"] = "The post text saved, but the video did not."
+        if "retry_after_seconds" in video:
+            result["retry_after_seconds"] = video["retry_after_seconds"]
+        code = "video_failed"
     requested = args.get("url") if name in SHELF_SAVE_TOOLS and isinstance(args.get("url"), str) else None
     if "url" not in result:
         try:
@@ -7058,7 +7070,7 @@ def _single_save_result(name, args, raw):
     result.update(item_id=row.get("video_id"),
                   title=row.get("title") or (result.get("title") if queued and result.get("ok") else None),
                   source_type=row.get("source_type"), shelf=row.get("topic"), requested_url=requested, code=code,
-                  queued=queued, retryable=code in RETRYABLE_SAVE_CODES)
+                  queued=queued, partial=partial, retryable=retryable)
     result.setdefault("error", None if result.get("ok") else "The capture failed.")
     return result
 

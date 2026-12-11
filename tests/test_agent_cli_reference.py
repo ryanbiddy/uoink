@@ -33,3 +33,11 @@ def test_reference_names_each_tools_codes():
 def test_reference_describes_saved_at():
     doc = (Path(__file__).resolve().parents[1] / "docs/cli.md").read_text(encoding="utf-8")
     assert "The format of `saved_at` follows the save type." in doc
+
+
+def test_reference_lists_common_save_fields():
+    doc = (Path(__file__).resolve().parents[1] / "docs/cli.md").read_text(encoding="utf-8")
+    section = doc.split("## Single-save results", 1)[1].split("## ", 1)[0]
+    fields = set(re.findall(r"^\| `([a-z_]+)` \|", section, re.M))
+    assert "partial" in fields
+    assert fields == set(tools.OUTPUT_SCHEMAS["uoink_note"]["allOf"][0]["then"]["required"]) | {"ok"}

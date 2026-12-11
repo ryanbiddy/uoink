@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
+- A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.
+- YouTube bot checks return `bot_check` and can be retried. Bot checks and caption rate limits include the wait in seconds when Uoink knows it.
+- `uoink status` shows when the helper will try YouTube again after a bot check.
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
