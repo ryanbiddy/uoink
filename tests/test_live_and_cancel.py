@@ -739,7 +739,12 @@ def test_failed_queue_commit_rolls_back_before_signalling(retry, monkeypatch, op
         assert retry.idx.mark_pending_publishing(pending_id)
     before = _row(retry)
     connection = retry.idx._conn
-    failing = SimpleNamespace(
+    class FailingCommit(SimpleNamespace):
+        @property
+        def in_transaction(self):
+            return connection.in_transaction
+
+    failing = FailingCommit(
         execute=connection.execute, rollback=Mock(wraps=connection.rollback),
         commit=Mock(side_effect=sqlite3.OperationalError("injected commit failure")))
     with monkeypatch.context() as patch:

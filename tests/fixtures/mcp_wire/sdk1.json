@@ -23,7 +23,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           },
           "detail": {
             "type": "string",
@@ -4619,7 +4619,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           },
           "detail": {
             "type": "string",
@@ -4731,7 +4731,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [
@@ -4780,7 +4780,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [
@@ -4820,7 +4820,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [

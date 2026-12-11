@@ -4850,7 +4850,7 @@ def _publish_capture_media(idx, folder: Path, sidecar: dict, corpus_path: Path,
         if disk_plan is None or not library_media.capture_plan_matches(plan, disk_plan):
             raise library_media.MediaError(
                 "revision_unavailable", details={"reason": "publication_input_changed"})
-    published = dict(sidecar, media_depth=block)
+    published = dict(disk_side if disk_side is not None else sidecar, media_depth=block)
     idx.publish_media_snapshot(
         video_id, cues=plan["cues"], media_block=block,
         artifacts={
@@ -4916,6 +4916,9 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
         "title": sidecar.get("title"),
         "topic": sidecar.get("topic"),
         "shelf_by_hand": sidecar.get("shelf_by_hand") is True,
+        "_index_rebuild": root is not None,
+        "shelves": sidecar.get("shelves"),
+        "_storage_root": root or DESKTOP_ROOT,
         "hook_type": sidecar.get("hook_type"),
         "yoinked_at": sidecar.get("yoinked_at") or _now_iso(),
         "corpus_path": str(corpus_path) if corpus_path else "",
@@ -4926,6 +4929,9 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
             if isinstance(sidecar.get("health"), dict) else None
         ),
         "metadata_json": json.dumps({
+            **(sidecar["metadata"] if isinstance(sidecar.get("metadata"), dict)
+               and _src_type in ("page", "reddit_thread", "x_article", "x_thread", "hn_thread") else {}),
+            **({"has_body": sidecar["has_body"]} if isinstance(sidecar.get("has_body"), bool) else {}),
             **video_capture_facts(sidecar),
             "url": sidecar.get("url"),
             "platform": sidecar.get("platform") or _detect_platform_from_url(
@@ -5018,6 +5024,12 @@ def _iter_corpus_folders(root: Path | None = None):
         if folder == trash or trash in folder.parents:
             continue
         corpus = _resolve_corpus_path(folder)
+        if corpus is None:
+            for stem in ("page", "reddit", "x", "x-article"):
+                candidate = folder / (stem + ".md")
+                if candidate.is_file() and candidate.with_suffix(".json").is_file():
+                    corpus = candidate
+                    break
         if corpus is not None:
             yield folder, corpus
 
@@ -5083,7 +5095,8 @@ def _run_backfill(root: Path | None = None) -> None:
         done += 1
         with _backfill_lock:
             _backfill_state["current"] = done
-        sidecar_path = folder / f"{folder.name}.json"
+        sidecar_path = (corpus.with_suffix(".json") if corpus.stem in ("page", "reddit", "x", "x-article")
+                        else folder / f"{folder.name}.json")
         try:
             with open_regular(root or DESKTOP_ROOT, sidecar_path) as source:
                 sidecar = json.load(source)
@@ -6566,8 +6579,9 @@ def _known_shelves() -> list:
     try:
         idx = _get_index()
         with idx.detached_snapshot() as db:
-            names += [r[0] for r in db.execute(
-                "SELECT DISTINCT topic FROM yoinks WHERE deleted_at IS NULL AND topic IS NOT NULL")]
+            from shelf_router import CAPTURE_MEMBERSHIP_METADATA, capture_shelves
+            for row in db.execute(f"SELECT DISTINCT topic,{CAPTURE_MEMBERSHIP_METADATA} FROM yoinks WHERE deleted_at IS NULL"):
+                names.extend(capture_shelves(row[0], row[1]))
     except Exception:
         log.debug("shelf names unavailable", exc_info=True)
     return [n for n in names if isinstance(n, str) and n.strip()]
@@ -6727,16 +6741,7 @@ def _reroute_with_transcript(topic: str, metadata: dict, entries, *, url: str,
 def _shelf_sync_one(row: dict | None, shelf: str | None, by_hand: bool | None) -> bool:
     """The save's sidecar and note follow its index row. False when a file
     could not be written."""
-    import shelf_router
-    if not row:
-        return True
-    try:
-        shelf_router.sync_files(row.get("sidecar_path"), row.get("corpus_path"),
-                                shelf or _shelf_fallback(), by_hand=by_hand, root=DESKTOP_ROOT)
-        return True
-    except OSError as exc:
-        log.warning("shelf files for %s not updated (%s)", row.get("video_id"), exc)
-        return False
+    return not row or _get_index().sync_capture_shelves(row["video_id"], root=DESKTOP_ROOT)
 
 
 def _shelf_recover() -> list:
@@ -6821,12 +6826,14 @@ def _reshelve(moves, *, record: bool = True, label: str = "", append_to: str | N
             if skip_by_hand and seq:
                 skipped.append({"video_id": video_id, "reason": "You put it there yourself, so it stays."})
                 continue
-            if previous == name:
+            existing_shelves = shelf_router.capture_shelves(previous, row.get("metadata_json"))
+            if previous == name and (not by_hand or len(existing_shelves) <= 1):
                 skipped.append({"video_id": video_id, "reason": "Already on that shelf."})
                 continue
             rows[video_id] = row
             planned.append({"video_id": video_id, "from": previous, "to": name,
-                            "from_seq": seq, "seq": seq + 1 if by_hand else seq})
+                            "from_seq": seq, "seq": seq + 1 if by_hand else seq,
+                            "from_shelves": existing_shelves})
         batch = None
         if record and planned:
             batch = shelf_router.begin_batch(DATA_ROOT, planned, label=label, append_to=append_to)
@@ -6834,7 +6841,10 @@ def _reshelve(moves, *, record: bool = True, label: str = "", append_to: str | N
                 return {"ok": False, "code": "stale_batch",
                         "error": "That move changed since it started. Check the shelves and try again."}
         for move in planned:
-            idx.set_shelf(move["video_id"], move["to"], hand_seq=move["seq"] if by_hand else None)
+            if not idx.set_shelf(move["video_id"], move["to"], hand_seq=move["seq"] if by_hand else None,
+                                 preserve_others=not by_hand, expected=(move["from"], move["from_seq"])):
+                skipped.append({"video_id": move["video_id"], "reason": "Moved again since, so it stays."})
+                continue
             done.append(move)
             if not _shelf_sync_one(rows[move["video_id"]], move["to"], True if by_hand else None):
                 files_behind.append(move["video_id"])
@@ -6864,11 +6874,11 @@ def _row_url(row: dict) -> str | None:
     return meta.get("url") if isinstance(meta, dict) else None
 
 
-def _shelf_undo_moves(batch: dict) -> tuple[int, list]:
+def _shelf_undo_moves(batch: dict) -> tuple[int, list, list]:
     """Put a batch's moves back, newest first. A save moved again since
     (by hand, in another batch or by an agent) stays where it is now."""
     idx = _get_index()
-    restored, skipped = 0, []
+    restored, skipped, files_behind = 0, [], []
     for move in reversed(batch.get("moves") or []):
         video_id = move.get("video_id") or ""
         row = idx.get_yoink(video_id)
@@ -6881,10 +6891,14 @@ def _shelf_undo_moves(batch: dict) -> tuple[int, list]:
             continue
         previous = move.get("from")
         before = int(move.get("from_seq") or 0)
-        idx.set_shelf(video_id, previous, hand_seq=before if "seq" in move else None)
-        _shelf_sync_one(row, previous, bool(before))
+        if not idx.set_shelf(video_id, previous, hand_seq=before if "seq" in move else None,
+                             restore_shelves=move.get("from_shelves"), expected=(move["to"], seq)):
+            skipped.append({"video_id": video_id, "reason": "Moved again since, so it stays."})
+            continue
+        if not _shelf_sync_one(row, previous, bool(before)):
+            files_behind.append(video_id)
         restored += 1
-    return restored, skipped
+    return restored, skipped, files_behind
 
 
 def _shelf_undo(batch_id: str | None = None) -> dict:
@@ -6898,10 +6912,11 @@ def _shelf_undo(batch_id: str | None = None) -> dict:
         if batch.get("undone"):
             return {"ok": False, "error": "That move was already undone.", "code": "already_undone"}
         shelf_router.mark_undoing(DATA_ROOT, batch["id"])
-        restored, skipped = _shelf_undo_moves(batch)
+        restored, skipped, files_behind = _shelf_undo_moves(batch)
         shelf_router.mark_undone(DATA_ROOT, batch["id"])
         _shelf_generation[0] += 1
-    return {"ok": True, "batch_id": batch["id"], "restored": restored, "skipped": skipped}
+    return {"ok": True, "batch_id": batch["id"], "restored": restored, "skipped": skipped,
+            **({"files_not_updated": files_behind} if files_behind else {})}
 
 
 def _shelf_last_undo() -> dict | None:
@@ -9566,6 +9581,7 @@ def _retry_publication_one() -> bool:
         if queue.is_settled(receipt_id):
             return False
         error = None
+        requeued = False
         obsolete = False
         failure_code = "publication_failed"
 
@@ -9642,10 +9658,16 @@ def _retry_publication_one() -> bool:
                 # The download handed off to this receipt. Complete its queue
                 # row before reporting success, so retry-now cannot download
                 # an already published capture again.
-                if not _get_index().mark_pending_succeeded(
-                        record["pending_id"], None if superseded else job_id,
-                        expected_status="publishing"):
+                settled = _get_index().mark_pending_succeeded(
+                    record["pending_id"], None if superseded else job_id,
+                    expected_status="publishing",
+                    published={"item_id": sidecar.get("video_id"),
+                               "light": sidecar.get("long_video_mode") == "agent_light"})
+                if not settled:
                     raise RuntimeError("download queue row changed during publication")
+                # A full request that only produced a light capture waits for
+                # its full pass (or has ended light_only); this publication is not that save.
+                requeued = isinstance(settled, str)
         except Exception as exc:
             error = f"Capture publication retry failed: {exc}. Files kept in {folder}."
             log.warning("%s", error)
@@ -9670,7 +9692,7 @@ def _retry_publication_one() -> bool:
             # interrupted. Activity still gets this attempt's real outcome;
             # that later pass then finds this newer job and leaves it alone.
             log.warning("publication retry %s outcome could not be saved: %s", receipt_id, exc)
-        if superseded:
+        if superseded or requeued:
             return True
         # Another attempt records its job after releasing capture ownership,
         # so one can land at any point up to here (during settlement too).
@@ -14483,6 +14505,8 @@ class _ManualOwnership:
         import capture_queue
         group = getattr(capture_queue.local, "capture", None) or {}
         queued = group.get("pending_id") or getattr(capture_queue.local, "worker", False)
+        if queued and group.get("repair", {}).get(video_id) == (row.get("metadata_json"), row.get("yoinked_at")):
+            return
         if existed_before and not queued:
             log.info("manual extraction of %s: corpus already held this video before the "
                      "request; the request re-extracts it deliberately", video_id)
@@ -14670,10 +14694,16 @@ def _busy_reply(url: str, interval: int, long_video_mode: str, ownership) -> tup
     in the retry queue (that row), or another save holds the slot (queued)."""
     pending = getattr(ownership, "same_link", None)
     if pending:
-        return 200, {"ok": True, "queued": True, "already_queued": True,
-                     "pending_id": pending["pending_id"], "retry_after": pending.get("retry_after"),
-                     "reason": "capture_busy", "busy": ownership.busy,
-                     "message": "This link already waits in the retry queue. Run uoink queue to see it."}
+        idx = _get_index()
+        with idx.write_transaction() as db:
+            active = db.execute("SELECT 1 FROM capture_queue_rows WHERE pending_id=? AND status IN "
+                                "('pending','running','publishing')", (pending["pending_id"],)).fetchone()
+            if active:
+                idx.add_pending_shelf(db, pending["pending_id"], url, long_video_mode)
+                return 200, {"ok": True, "queued": True, "already_queued": True,
+                             "pending_id": pending["pending_id"], "retry_after": pending.get("retry_after"),
+                             "reason": "capture_busy", "busy": ownership.busy,
+                             "message": "This link already waits in the retry queue. Run uoink queue to see it."}
     if pending is False:
         # Another capture of this link (a playlist, a followed source) waits
         # for the slot: it saves this link, so no second queue row.
@@ -18773,6 +18803,7 @@ def _retry_pending_one(source_class=None) -> bool:
         log.exception("retry worker: mark_pending_running failed")
         return False
 
+    repair_row = None
     try:
         if not row.get("source") and getattr(capture_queue.local, "worker", False):
             try:
@@ -18782,7 +18813,13 @@ def _retry_pending_one(source_class=None) -> bool:
                 idx.defer_pending(pending_id, row["retry_after"])
                 return False
             if match:
-                return capture_queue.finish_row(idx, pending_id, match)
+                saved = idx.get_yoink(match["item_id"])
+                with idx.read_snapshot() as db:
+                    requested = idx.pending_capture_shelves(db, pending_id)
+                if not capture_queue.needs_refresh(match, saved, requested,
+                                                   "light" if long_video_mode == "agent_light" else "full"):
+                    return capture_queue.finish_row(idx, pending_id, match)
+                repair_row = saved
         if row.get("source"):
             with capture_queue.capture_scope() as timing:
                 timing["pending_id"] = pending_id
@@ -18841,7 +18878,8 @@ def _retry_pending_one(source_class=None) -> bool:
                 return True
             # AS-03 (run AT-4): the capture this row waited behind completed;
             # reuse it, no fetch, no second acquisition.
-            result = ownership.reused if (ownership.completed_while_waiting
+            repair_needed = repair_row and idx.get_yoink(repair_row["video_id"]) == repair_row
+            result = ownership.reused if (not repair_needed and ownership.completed_while_waiting
                                           and ownership.reused and (long_video_mode == "agent_light"
                                           or not getattr(ownership, "reused_light", False))) else None
             try:
@@ -19006,10 +19044,31 @@ def _retry_pending_one(source_class=None) -> bool:
         settled = None
         try:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
-            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected)
+            published = None
+            if isinstance(result, dict) and result.get("long_video_mode"):
+                item_id = result.get("video_id")
+                if not item_id and result.get("video_slug"):
+                    row = idx.get_by_slug(result["video_slug"])
+                    item_id = row["video_id"] if row else None
+                if item_id:
+                    published = {"item_id": item_id,
+                                 "light": result["long_video_mode"] == "agent_light"}
+            elif isinstance(result, dict) and result.get("video_id"):
+                # A reused capture carries its id but not its mode: read the row.
+                from library_lookup import is_light_capture
+                reused = idx.get_yoink(result["video_id"])
+                if reused:
+                    published = {"item_id": result["video_id"], "light": is_light_capture(reused)}
+            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected,
+                                                 published=published)
         except Exception:
             log.exception("retry worker: mark_pending_succeeded failed")
         if settled is False or cancel_event.is_set():
+            return True
+        if isinstance(settled, str):
+            # The save stayed light: the row waits for its full pass with its
+            # shelves, or ended light_only after its tries.
+            log.info("retry worker: pending #%d %s", pending_id, settled)
             return True
         _record_single_extract_job(url, started_at, result=result, job_id=job_id)
         _pending_long_video_mode(pending_id, remove=True)
@@ -19450,7 +19509,7 @@ def _library_search(idx, *, q: str | None, filters: dict, kind: str | None,
     for column in ("channel", "platform", "source_type", "author", "topic", "hook_type"):
         value = filters.get(column)
         if value:
-            clauses.append(f"{index.facet_column(column)} = ?")
+            clauses.append(index.facet_filter(column))
             params.append(value)
     types = _LIBRARY_KINDS.get(kind or "", ())
     if types:
@@ -19519,7 +19578,10 @@ def _library_search(idx, *, q: str | None, filters: dict, kind: str | None,
             # A MATCH expression FTS5 still rejects reads as no matches.
             idx._search_error(error, q, "library search")
             return {"total": 0, "results": [], **mode_info}
+    from shelf_router import capture_shelves
     rows = [dict(r) for r in rows]
+    for row in rows:
+        row["shelves"] = capture_shelves(row.get("topic") or "Uncategorized", row.get("metadata_json"))
     return {"total": int(cnt["n"]) if cnt else 0,
             "results": idx._search_passages(rows, q, match) if q and passages else rows,
             **mode_info}
@@ -20053,6 +20115,46 @@ def _x_note_fields(video_id) -> dict:
         return {}
 
 
+def _serve_capture(handler, method, body):
+    """Keep each HTTP caller's shelf through routing, queueing and publication."""
+    if not isinstance(body, dict):
+        return method(body)
+    from contextlib import nullcontext
+    import shelf_router
+    requested = body.get("shelf")
+    with shelf_router.capture_hints(DATA_ROOT, body.get("url")) if requested else nullcontext():
+        status, reply = _handler_reply(handler, method, body)
+        if reply.get("ok") and not reply.get("queued"):
+            idx = _get_index()
+            item_id = reply.get("video_id")
+            row = idx.get_yoink(item_id) if item_id else idx.get_by_slug(reply.get("video_slug") or "")
+            if row and not row.get("deleted_at"):
+                item_id = row["video_id"]
+                if requested:
+                    with shelf_router.locked(DATA_ROOT):
+                        hint = shelf_router.hint_entry(DATA_ROOT, body.get("url"))
+                        if hint and hint["by_hand"] and shelf_router.shelf_key(hint["shelf"]) == shelf_router.shelf_key(
+                                shelf_router.clean_shelf_name(requested)):
+                            with idx.write_transaction() as db:
+                                idx.add_capture_shelves(db, item_id, [hint["shelf"]])
+                current = idx.get_yoink(item_id)
+                if current:
+                    names = shelf_router.capture_shelves(current["topic"], current["metadata_json"])
+                    if requested or len(names) > 1:
+                        if not idx.sync_capture_shelves(item_id, root=DESKTOP_ROOT):
+                            reply["files_not_updated"] = [item_id]
+                    reply.update(shelf=current["topic"], shelves=names)
+        return handler._send_json(status, reply)
+
+
+def _reuse_capture_shelf(body, kinds, *, light=False):
+    if not body.get("shelf"):
+        return None
+    from library_lookup import reuse_for_shelf
+    return reuse_for_shelf(_get_index(), DATA_ROOT, DESKTOP_ROOT, body.get("url"),
+                           _canonical_shelf(body["shelf"]), kinds, light=light)
+
+
 def _capture_x_video(handler, body: dict, url: str) -> tuple[int, dict]:
     try:
         status, video = _handler_reply(handler, handler._handle_extract, dict(body, url=url))
@@ -20112,6 +20214,10 @@ def _capture_hn_thread(body, *, actor=page_extractor.ACTOR_AGENT):
     refusal = page_extractor.page_site_policy(_get_index(), actor=actor).admit(url)
     if refusal:
         return 403, refusal
+    # Policy first: a blocked or unlisted source is refused even when saved.
+    if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("hn_thread",))):
+        _remember_capture_shelf(saved["url"], shelf, by_hand=True)
+        return 200, saved
     with page_extractor._agent_fetch_slot(actor) as available:
         if not available:
             return 429, page_extractor.busy_result(url)
@@ -25266,6 +25372,9 @@ class Handler(BaseHTTPRequestHandler):
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
+        if render_mode in (page_extractor.RENDER_MODE_STATIC, page_extractor.RENDER_MODE_JS) and body.get("shelf") and (
+                saved := _reuse_capture_shelf(body, ("page",))):
+            return self._send_json(200, saved)
         try:
             idx = _get_index()
             policy = page_extractor.page_site_policy(idx, actor=actor)
@@ -26357,6 +26466,8 @@ class Handler(BaseHTTPRequestHandler):
         shelf, shelf_error = _shelf_from_body(body, remember_url=url)
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
+        if body.get("shelf") and not body.get("dom_post") and (saved := _reuse_capture_shelf(body, ("x_thread", "x_article"))):
+            return self._send_json(200, saved)
         # 3.18.0: the extension may send the post text it read from the open
         # X tab (dom_post). It is only used when it extends X's own copy.
         options = dict(_x_fxtwitter_kwargs(settings))
@@ -26599,6 +26710,8 @@ class Handler(BaseHTTPRequestHandler):
         shelf, shelf_error = _shelf_from_body(body, remember_url=url)
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
+        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("reddit_thread",))):
+            return self._send_json(200, saved)
         result = reddit_extractor.extract_reddit_thread(
             url, depth_limit=depth, score_threshold=score)
         if not result.get("ok"):
@@ -27974,11 +28087,11 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/extract":
             import capture_queue
             with capture_queue.capture_scope(interactive=True):
-                return self._handle_extract(body)
+                return _serve_capture(self, self._handle_extract, body)
         if bare == "/extract/any":
             import capture_queue
             with capture_queue.capture_scope(interactive=True):
-                return self._handle_extract_any(body)
+                return _serve_capture(self, self._handle_extract_any, body)
         if bare.startswith("/yoinks/") and bare.endswith("/reyoink"):
             return self._handle_reyoink(bare)
         if bare.startswith("/library/transcript-backfill/"):
@@ -27994,7 +28107,7 @@ class Handler(BaseHTTPRequestHandler):
                 _local_search_singleton.update_source(video_id)
             return self._send_json(200, {"ok": True})
         if bare == "/extract/reddit":
-            return self._handle_extract_reddit(body)
+            return _serve_capture(self, self._handle_extract_reddit, body)
         if bare == "/notes":
             return self._handle_create_note(body)
         if bare in ("/import-list/preview", "/import-list", "/import-list/stage"):
@@ -28017,9 +28130,9 @@ class Handler(BaseHTTPRequestHandler):
             result = import_corpus_data(path.strip())
             return self._send_json(200 if result.get("ok") else 400, result)
         if bare == "/extract/x":
-            return self._handle_extract_x(body)
+            return _serve_capture(self, self._handle_extract_x, body)
         if bare == "/extract/x-article":
-            return self._handle_extract_x_article(body)
+            return _serve_capture(self, self._handle_extract_x_article, body)
         if bare == "/library/x-text-repair":
             # 3.18.0 fix cut-off X posts: {action: start|pause|stop|fix}. Only a
             # person starts it; progress survives a helper restart.
@@ -28197,7 +28310,7 @@ class Handler(BaseHTTPRequestHandler):
         if bare.startswith("/writing/style-anchors/"):
             return self._handle_writing_style_anchor_modify(bare, body)
         if bare == "/extract/page":
-            return self._handle_extract_page(body)
+            return _serve_capture(self, self._handle_extract_page, body)
         if bare == "/detect":
             return self._handle_detect()
         if bare == "/extract/page/dom":
@@ -28879,6 +28992,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(*_capture_x_post_any(self, body))
             return self._handle_extract(body)
 
+        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("video", "short_video"),
+                                                              light=getattr(self, "agent_light", False))):
+            return self._send_json(200, saved)
         if _platform.sys.platform == "darwin" and _platform.mac_bundle_contents() is not None:
             try:
                 canonical = source_subscriptions.check_public_http_url(canonical)
@@ -29280,6 +29396,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
         pin = body.get("__moment")
+        if shelf and body.get("shelf") and pin is None and (saved := _reuse_capture_shelf(
+                body, ("video", "short_video"), light=long_video_mode == "agent_light")):
+            return self._send_json(200, saved)
         video_id = source_subscriptions.SourceSubscriptionService._youtube_id_from_url(url) if pin is not None else None
 
         # Waiting for the capture lock until the `with` below takes it.

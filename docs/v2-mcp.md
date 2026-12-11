@@ -51,6 +51,8 @@ capture, writing, scripts, claims, workspaces, facets, monitored playlists,
 taste and memory, allowed sites, sources and the Library work queue.
 No registry tools are excluded from stdio.
 
+Pass `shelf` on a single-link save to add that shelf to the item. For example, saving a Research item on Clocks gives `"shelf": "Clocks"` and `"shelves": ["Clocks", "Research"]`. A complete save can gain a shelf without another fetch. A full video request can upgrade a light save. If a sidecar update fails after the index saves a shelf, `files_not_updated` lists the affected IDs. `uoink_has` matches each shelf.
+
 ### Tool-capped clients
 
 `UOINK_MCP_TOOLSET=full` is the default. Set `UOINK_MCP_TOOLSET=core` in the

@@ -150,7 +150,7 @@ uoink queue --shelf Research --all --text
 uoink jobs
 ```
 
-`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` applies to new saves. `--priority high|normal|low` defaults to normal. `--light` stores `detail: light` and passes it to a save tool when that tool accepts detail. The single-save tools in this version have no detail input.
+`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` adds a membership to a saved item or records it on the waiting capture. `--priority high|normal|low` defaults to normal. `--light` stores `detail: light` and passes it to a save tool when that tool accepts detail. A full request upgrades a waiting light video.
 
 Read `results` in input order. Each `url` has a `status` of `queued`, `already_queued`, `already_saved` or `rejected`. Queued links include a `pending_id`. Rejections carry `invalid` for malformed links or `unsupported` for sources that need a different command. `summary` counts the outcomes. Adding works offline. If another writer keeps the library busy, the command returns `busy`. If `helper_running` is false, open Uoink or use `queue run`. Adding exits 0 on success, 1 for rejected links and 2 for a usage error.
 
@@ -168,7 +168,7 @@ Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their origina
 
 A video queued from a session keeps its `session_id`. When it finishes, Uoink adds it to that session. If you already closed the session, open its saved notes to see the video. Cancelling the session cancels its waiting videos.
 
-Each row includes its `queue_state` (waiting, running, done, failed or cancelled), shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. Bulk changes report `changed`, the number of rows affected.
+Each row includes its `queue_state` (waiting, running, done, failed or cancelled), shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. A full request that only ever produces a light copy is retried three times, then ends failed with `light_only`. The light copy stays in your library on the shelves you asked for. Bulk changes report `changed`, the number of rows affected.
 
 Uoink backs up the library index before upgrading an existing queue. A helper from before 3.20 can still process its older video retries. It leaves the new queue entries for 3.20 to finish.
 
@@ -201,7 +201,7 @@ saved | Research | Story 4999 [4999]
 not saved | https://example.test/missing
 ```
 
-JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item. Its `complete` is `true` when at least one match is complete, `false` when none is complete and at least one is `partial` or `empty`, and `null` only when every match is `unknown`. A link with no match has `complete: false`. A queued or failed save answer for the link picks its match the same way. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it. Saving it again records those facts.
+JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `shelves`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item. Its `complete` is `true` when at least one match is complete, `false` when none is complete and at least one is `partial` or `empty`, and `null` only when every match is `unknown`. A link with no match has `complete: false`. A queued or failed save answer for the link picks its match the same way. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it. Saving it again records those facts.
 
 For example, suppose the only match for `https://youtu.be/abcdefghijk` is a saved video with screenshots and no spoken words. Its item reports `"completeness": "partial"` and `"missing": ["transcript"]`. Running `uoink has https://youtu.be/abcdefghijk` exits 0. Adding `--complete` exits 3 and moves the link from `saved` to `missing` in the summary. The link itself still has `saved: true`, so the runner can distinguish a retry from a first save. Pass `complete_only: true` to `uoink_has` for the same counts.
 
@@ -293,9 +293,13 @@ On `uoink_url` for a site other than YouTube, X, TikTok or Instagram, a light sa
 
 ## Single-save results
 
-`uoink_video`, `uoink_url`, `uoink_x`, `uoink_page` and `uoink_reddit_thread` accept an optional string `shelf`. The name follows the same rules as a manual shelf move. If every shelf hint slot belongs to a waiting save, a new named save returns `busy` and can be retried later. Naming a shelf on a re-save moves the item. An invalid `capture --shelf` is a CLI usage error (exit 2). The same name passed to `call` or MCP returns `invalid_shelf`. `uoink_note` and `uoink_image` also return the common result fields. Playlists, podcast feeds, list imports and research keep their job or batch replies.
+`uoink_video`, `uoink_url`, `uoink_x`, `uoink_page` and `uoink_reddit_thread` accept an optional string `shelf`. The name follows the same rules as a manual shelf move. If every shelf hint slot belongs to a waiting save, a new named save returns `busy` and can be retried later. Naming another shelf adds it to the same saved item and makes it primary. An invalid `capture --shelf` is a CLI usage error (exit 2). The same name passed to `call` or MCP returns `invalid_shelf`. `uoink_note` and `uoink_image` also return the common result fields. Playlists, podcast feeds, list imports and research keep their job or batch replies.
 
-Uoink records the shelf in the library index. X and Hacker News text files stay in their own folders on disk. Videos go in the shelf's folder.
+For example, save a link on Research and then on Clocks. Both shelves contain the same item. The response has `"shelf": "Clocks"` and `"shelves": ["Clocks", "Research"]`. Adding a new shelf to a complete save reuses its files. Capture again on a shelf the item already holds, or omit the shelf, to refresh its content. A full request can upgrade a light video.
+
+Library filters, `has`, audit and exports include every capture shelf. Shelf counts can overlap. The whole-library total counts each item and its files once. Queued requests for the same link keep each shelf through a restart. If the index saved a choice but a file update failed, `files_not_updated` lists the affected item IDs.
+
+Use `uoink shelves move` to put an item on just one capture shelf. Undo restores its previous memberships. The Librarian's approved taxonomy has its own shelf IDs, pins and move history. A capture shelf name grants no approval to change that taxonomy.
 
 | Field | Meaning |
 |---|---|

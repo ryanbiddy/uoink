@@ -368,6 +368,8 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
         return _err("URL must be a youtube.com or youtu.be video link", code="unsupported_url")
     interval = _limit_int(args.get("interval"), default=30, low=5, high=300)
     light = args.get("detail") == "light"
+    if args.get("shelf") and (saved := b._reuse_capture_shelf(args, ("video", "short_video"), light=light)):
+        return saved
     mode = "agent_light" if light else "full"
 
     refusal = _platform.capability_refusal(_platform.media_capability())
@@ -1895,6 +1897,8 @@ def uoink_url(args: dict[str, Any]) -> dict[str, Any]:
         return _err("url (string) is required")
     import x_article_extractor as _articles  # noqa: WPS433
     if _articles.is_x_article_url(raw_url.strip()):
+        if args.get("shelf") and (saved := server._reuse_capture_shelf(args, ("x_article",))):
+            return saved
         # 3.20: an X Article page is login-walled (see _x_article_link_refusal).
         return {"ok": False, "code": "x_login_wall", "error": _articles.OPEN_IN_BROWSER,
                 "open_url": _articles.canonical_article_url(raw_url.strip()) or raw_url.strip()}
@@ -2034,6 +2038,9 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     raw_url = args.get("url")
     if not isinstance(raw_url, str) or not raw_url.strip():
         return _err("url (string) is required")
+    if args.get("shelf") and (saved := server._reuse_capture_shelf(args, ("x_thread", "x_article"))):
+        saved["metadata"] = _slim_x_metadata(saved["metadata"], _x_evidence)
+        return saved
     refusal = _x_article_link_refusal(raw_url)
     if refusal:
         return refusal
@@ -2114,6 +2121,9 @@ def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
         follow_depth = int(args.get("follow_links_depth", 0))
     except (TypeError, ValueError):
         return _err("follow_links_depth must be an integer")
+    if render_mode in (_pe.RENDER_MODE_STATIC, _pe.RENDER_MODE_JS) and args.get("shelf") and (
+            saved := server._reuse_capture_shelf(args, ("page", "x_article"))):
+        return saved
     try:
         idx = server._get_index()
         policy = _pe.page_site_policy(idx, actor=_pe.ACTOR_AGENT)
@@ -2165,6 +2175,8 @@ def uoink_reddit_thread(args: dict[str, Any]) -> dict[str, Any]:
     depth = _bounded(args.get("depth_limit"), _re.DEFAULT_DEPTH_LIMIT, 0, 10)
     score = _bounded(args.get("score_threshold"),
                      _re.DEFAULT_SCORE_THRESHOLD, -100, 100000)
+    if args.get("shelf") and (saved := server._reuse_capture_shelf(args, ("reddit_thread",))):
+        return saved
     result = _re.extract_reddit_thread(url.strip(), depth_limit=depth,
                                        score_threshold=score)
     if not result.get("ok"):
@@ -4705,6 +4717,8 @@ def _save_output(completed_fields=None):
         "item_id": _field(nullable, "ID of the saved library row."),
         "title": _field(nullable, "Title of the saved item."),
         "shelf": _field(nullable, "Shelf recorded in the library."),
+        "shelves": _field("array", "Capture shelves, primary first.", items={"type": "string"}),
+        "files_not_updated": _field("array", "IDs whose shelf choices could not be written to disk.", items={"type": "string"}),
         "source_type": _field(nullable, "Source kind of the saved item."),
         "url": _field(nullable, "Saved item link, or the requested link when no item was saved."),
         "requested_url": _field(nullable, "Link supplied by the caller. Null for notes and images."),
@@ -4718,7 +4732,7 @@ def _save_output(completed_fields=None):
         "partial_reason": _field("string", "What was saved and what failed."),
         "retry_after_seconds": _field("integer", "Seconds remaining in the known YouTube cooldown.", minimum=0),
         "retryable": _field("boolean", "Whether a failed capture can be retried later."),
-    }, optional=("partial_reason", "retry_after_seconds"))
+    }, optional=("partial_reason", "retry_after_seconds", "shelves", "files_not_updated"))
     schema["properties"]["error"]["type"].append("null")
     outcome = schema["allOf"][0]
     outcome["then"]["required"].append("error")
@@ -4932,7 +4946,7 @@ for _name in ("remove_podcast_feed", "remove_monitored_playlist"):
     OUTPUT_SCHEMAS[_name] = _output({"removed": _field("boolean", "Whether the registration was archived/disabled or deleted.")})
 
 
-_SHELF_INPUT = {"type": "string", "description": "Shelf to place this save on, including when saving it again."}
+_SHELF_INPUT = {"type": "string", "description": "Shelf to add to this save. An item can belong to several shelves."}
 _DETAIL_INPUT = {"type": "string", "enum": ["full", "light"],
                  "description": "Video save detail. Defaults to agent_default_detail (full on a new install)."}
 SHELF_SAVE_TOOLS = frozenset({"uoink_video", "uoink_url", "uoink_x", "uoink_reddit_thread", "uoink_page"})
@@ -7061,19 +7075,32 @@ def _saved_row(name, args, result, item_id, slug):
     row = (idx.get_yoink(item_id) if item_id else idx.get_by_slug(slug)) or {}
     if row.get("deleted_at"):
         return {}
-    if not (row and name in SHELF_SAVE_TOOLS and args.get("shelf")):
+    if not row or name not in SHELF_SAVE_TOOLS:
+        return row
+    import shelf_router
+    if not args.get("shelf"):
+        if len(shelf_router.capture_shelves(row.get("topic"), row.get("metadata_json"))) > 1:
+            if not idx.sync_capture_shelves(row["video_id"], root=backend.DESKTOP_ROOT):
+                result["files_not_updated"] = [row["video_id"]]
         return row
 
     # A capture completed by another caller can skip the normal routing upsert.
-    import shelf_router
     shelf = shelf_router.clean_shelf_name(args["shelf"])
-    if not shelf or shelf_router.shelf_key(row.get("topic")) == shelf_router.shelf_key(shelf):
+    if not shelf:
+        return row
+    if shelf_router.shelf_key(row.get("topic")) == shelf_router.shelf_key(shelf):
+        if not result.get("already_saved") and not idx.sync_capture_shelves(row["video_id"], root=backend.DESKTOP_ROOT):
+            result["files_not_updated"] = [row["video_id"]]
         return row
     with shelf_router.locked(backend.DATA_ROOT):
         hint = shelf_router.hint_entry(backend.DATA_ROOT, args.get("url"))
         if hint and hint["by_hand"] and shelf_router.shelf_key(hint["shelf"]) == shelf_router.shelf_key(shelf):
-            backend._reshelve([(row["video_id"], shelf)], label="Capture",
-                              expect={row["video_id"]: row.get("topic")})
+            canonical = backend._canonical_shelf(shelf)
+            with idx.write_transaction() as db:
+                idx._claim_capture_publication(db)
+                idx.add_capture_shelves(db, row["video_id"], [canonical])
+            if not idx.sync_capture_shelves(row["video_id"], root=backend.DESKTOP_ROOT):
+                result["files_not_updated"] = [row["video_id"]]
             if (result.get("video") or {}).get("queued"):
                 shelf_router.remember_hints(backend.DATA_ROOT, [(args["url"], hint["shelf"])], by_hand=True)
         return idx.get_yoink(row["video_id"]) or {}
@@ -7126,7 +7153,9 @@ def _single_save_result(name, args, raw):
             metadata = {}
         link = metadata.get("url") or metadata.get("source_url") or metadata.get("webpage_url")
         result["url"] = link if isinstance(link, str) and link else requested
-    result.update(item_id=row.get("video_id"),
+    import shelf_router
+    result.update(shelves=shelf_router.capture_shelves(row.get("topic"), row.get("metadata_json")),
+                  item_id=row.get("video_id"),
                   title=row.get("title") or (result.get("title") if queued and result.get("ok") else None),
                   source_type=row.get("source_type"), shelf=row.get("topic"), requested_url=requested, code=code,
                   queued=queued, partial=partial, retryable=retryable)

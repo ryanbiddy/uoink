@@ -686,6 +686,7 @@ def inventory_installed(installed_app: Path) -> dict[str, Any]:
                 "migrations/0041_item_moments.sql",
                 "migrations/0042_capture_queue.sql",
                 "migrations/0043_queue_status.sql",
+                "migrations/0044_capture_shelves.sql",
                 "VERSION", MARKER_FILENAME):
         path = installed_app / rel
         files[rel.replace("\\", "/")] = {
