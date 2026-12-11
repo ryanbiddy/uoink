@@ -305,3 +305,14 @@ def test_release_notes_match_counts_and_scrape_pause():
     assert "items with words" in notes and "three" in next(l for l in notes.splitlines() if "`uoink check`" in l)
     cli_doc = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
     assert "`check` returns exit 4 immediately during" not in cli_doc
+
+
+def test_only_the_owner_can_turn_on_fxtwitter_settings():
+    """Both FxTwitter switches send post ids to a third party: a non-owner token holder is refused."""
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+    start = source.index("def _handle_settings_post_locked(")
+    body = source[start:start + 3000]
+    gate = body.index('("fxtwitter_enrichment_enabled", "fxtwitter_thread_lookup")')
+    assert "self._page_capture_actor() != page_extractor.ACTOR_USER" in body[gate:gate + 300]
+    assert '"consent_required"' in body[gate:gate + 600]

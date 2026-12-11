@@ -25618,6 +25618,11 @@ class Handler(BaseHTTPRequestHandler):
                 and self._page_capture_actor() != page_extractor.ACTOR_USER):
             return self._send_json(403, {"ok": False, "code": "consent_required",
                                          "error": "Only the owner can change the page capture rules."})
+        if (any(key in body for key in ("fxtwitter_enrichment_enabled", "fxtwitter_thread_lookup"))
+                and self._page_capture_actor() != page_extractor.ACTOR_USER):
+            # These send post ids to a third party; only the owner's dashboard may turn them on.
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Only the owner can change the FxTwitter settings."})
         if "youtube_pace_seconds" in body and (type(body["youtube_pace_seconds"]) is not int
                                                or not 0 <= body["youtube_pace_seconds"] <= 900):
             return self._send_json(400, {"ok": False, "error": "YouTube pace must be 0 to 900 seconds."})

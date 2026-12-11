@@ -207,7 +207,7 @@ Uoink makes these outbound requests:
     extension, CLI or connected agent sends its ID to `api.fxtwitter.com/2/thread/<post ID>`
     for the author's thread. This second switch stays off on upgrade.
   - a post in that save that X cut short or that only links to an Article,
-    when the thread answer did not cover it: one request to
+    when the thread lookup is off or its answer did not include that post: one request to
     `api.fxtwitter.com/2/status/<post ID>` for that post.
   - an X video you save whose post text X cut short: one request to
     `api.fxtwitter.com/2/status/<post ID>`.
