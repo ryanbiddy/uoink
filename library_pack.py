@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import socket
 import stat
 import uuid
 from urllib.parse import urlsplit
@@ -27,6 +28,15 @@ MAX_PARTS = 10000
 TOKEN_ESTIMATE = "ceil(UTF-8 bytes / 4); not a model tokenizer"
 _MEDIA = {"video", "short_video", "episode"}
 _YOUTUBE = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+_HTML_TAGS = frozenset((
+    "a abbr acronym address applet area article aside audio b base basefont bdi bdo big blockquote body br button "
+    "canvas caption center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed "
+    "fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i "
+    "iframe img input ins kbd label legend li link main map mark marquee math menu meta meter nav noframes "
+    "noscript object ol optgroup option output p param picture plaintext pre progress q rp rt ruby s samp "
+    "script search section select slot small source span strike strong style sub summary sup svg table tbody "
+    "td template textarea tfoot th thead time title tr track tt u ul var video wbr xmp"
+).split())
 
 
 class PackError(Exception):
@@ -46,10 +56,14 @@ def _public_link(value):
         try:
             address = ipaddress.ip_address(host)
         except ValueError:
-            pass
-        else:
-            if not address.is_global:
-                return None
+            # inet_aton accepts the same historical IPv4 spellings as the
+            # platform (127.1, octal and hex), without any DNS resolution.
+            try:
+                address = ipaddress.ip_address(socket.inet_aton(host))
+            except OSError:
+                address = None
+        if address is not None and not address.is_global:
+            return None
         # A link is rendered as an autolink. Escape delimiters, never markup.
         return value.replace("<", "%3C").replace(">", "%3E")
     except (ValueError, AttributeError):
@@ -88,7 +102,12 @@ def _clean(text, row, reader):
     # No remote images or executable HTML in a portable text document.
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     text = re.sub(r"!\[([^\]]*)\]\([^\n]*?\)", r"\1", text)
-    text = re.sub(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^>]*)?/?>", "", text)
+    def html_tag(match):
+        name, attributes = match[1].lower(), match[2]
+        # Preserve type parameters such as <int> and <T>. Real HTML tags,
+        # namespaced/custom elements and anything with attributes stay out.
+        return "" if name in _HTML_TAGS or attributes or ":" in name or "-" in name else match[0]
+    text = re.sub(r"</?([A-Za-z][A-Za-z0-9:-]*)(\s[^>]*)?/?>", html_tag, text)
     def link(match):
         destination = _public_link(match[2].strip("<>"))
         return f"[{match[1]}](<{destination}>)" if destination else match[1]
