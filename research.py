@@ -1380,7 +1380,9 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
             facts = api.lookup(ids, cancelled=cancelled)
             for candidate in rows:
                 data = facts.get(candidate["key"][3:])
-                if data and (data.get("alive") or data.get("code") == "unconfirmed"):
+                # Keep the last complete observation if a channel refresh fails.
+                if data and ((data.get("alive") and not data.get("code"))
+                             or data.get("code") == "unconfirmed"):
                     candidate["signals"].update(metadata_source="youtube_data_api",
                                                 view_count=data.get("views"), subscribers=data.get("subscribers"))
             if api.failure:
