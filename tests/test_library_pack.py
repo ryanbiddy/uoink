@@ -1,0 +1,216 @@
+"""Portable text exports preserve attribution and never change the source library."""
+import importlib
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.test_shelf_audit import library, save
+
+
+@pytest.fixture
+def pack():
+    return importlib.import_module("library_pack")
+
+
+def video(library, identity="abcdefghijk", text="The harbor lights turn on at dusk."):
+    corpus, sidecar = save(library, identity, metadata={
+        "url": f"https://www.youtube.com/watch?v={identity}", "has_transcript_words": True})
+    sidecar.write_text(json.dumps({"url": f"https://www.youtube.com/watch?v={identity}",
+        "transcript": [{"start": 65, "end": 70, "text": text},
+                       {"start": 71, "end": 72, "text": "  "}],
+        "held_transcript_lines": [{"segment": {"start": 0, "end": 1, "text": "Held words must stay out."}}]}),
+        encoding="utf-8")
+    return corpus, sidecar
+
+
+def test_pack_exports_clean_cues_and_page_without_library_changes(pack, library, tmp_path):
+    root, _, db = library
+    video(library)
+    corpus, _ = save(library, "page_one", kind="page", metadata={
+        "has_body": True, "url": "https://example.test/harbor"})
+    corpus.write_text("# Harbor\n\n**Source:** https://example.test/harbor\n\nThe markers show the safe route.\n",
+                      encoding="utf-8")
+    db.close()
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    output = tmp_path / "packet"
+    result = pack.pack_library(shelf="research", output=output)
+    assert result["ok"] and result["exported_count"] == 2 and result["skipped_count"] == 0
+    manifest = json.loads((output / "index.json").read_text(encoding="utf-8"))
+    assert manifest["complete"] is True
+    content = "\n".join((output / part["name"]).read_text(encoding="utf-8") for part in manifest["files"])
+    assert "The harbor lights turn on at dusk." in content
+    assert "The markers show the safe route." in content
+    assert "t=65" in content and "01:05" in content
+    assert "Held words must stay out." not in content
+    assert {item["item_id"] for item in manifest["items"]} == {"abcdefghijk", "page_one"}
+    assert (output / "INDEX.md").is_file()
+    assert before == {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_pack_budget_preserves_every_word_across_parts(pack, library, tmp_path):
+    text = " ".join(f"word{i:04d}" for i in range(1200)) + " 海 🌊"
+    video(library, text=text)
+    output = tmp_path / "parts"
+    result = pack.pack_library(shelf="Research", output=output, token_budget=256)
+    assert result["ok"] and len(result["files"]) > 1
+    parts = [(output / part["name"]).read_text(encoding="utf-8") for part in result["files"]]
+    joined = "\n".join(parts)
+    for word in text.split():
+        assert joined.count(word) == 1
+    for part in parts:
+        assert len(part.encode("utf-8")) <= 256 * 4
+        assert "abcdefghijk" in part and "https://www.youtube.com/watch?v=abcdefghijk" in part
+    manifest = json.loads((output / "index.json").read_text(encoding="utf-8"))
+    assert manifest["items"][0]["files"] == [part["name"] for part in result["files"]]
+
+
+def test_flat_export_uses_separate_safe_files(pack, library, tmp_path):
+    video(library)
+    save(library, "note_two", kind="note")
+    output = tmp_path / "flat"
+    result = pack.pack_library(shelf="Research", output=output, flat=True)
+    assert result["ok"] and len(result["files"]) == 2
+    for item in result["items"]:
+        assert len(item["files"]) == 1
+        path = output / item["files"][0]
+        assert path.parent == output and path.suffix == ".md" and path.is_file()
+
+
+def test_pack_refuses_existing_output_and_invalid_budget(pack, library, tmp_path):
+    video(library)
+    output = tmp_path / "existing"
+    output.mkdir()
+    keep = output / "keep.txt"
+    keep.write_text("Leave this alone.", encoding="utf-8")
+    result = pack.pack_library(shelf="Research", output=output)
+    assert result["ok"] is False and result["code"] == "output_exists"
+    assert list(output.iterdir()) == [keep] and keep.read_text() == "Leave this alone."
+    new = tmp_path / "invalid"
+    result = pack.pack_library(shelf="Research", output=new, token_budget=0)
+    assert result["ok"] is False and result["code"] == "invalid_budget" and not new.exists()
+
+
+def test_pack_reports_missing_and_empty_items(pack, library, tmp_path):
+    video(library)
+    corpus, sidecar = save(library, "missing", kind="page", metadata={"has_body": True})
+    corpus.unlink()
+    video(library, identity="emptyvideo1", text="   ")
+    output = tmp_path / "partial"
+    result = pack.pack_library(shelf="Research", output=output)
+    assert result["ok"] is False and result["code"] == "partial_export"
+    assert result["exported_count"] == 1 and result["skipped_count"] == 2
+    assert {row["item_id"] for row in result["items"] if row["status"] == "skipped"} == {"missing", "emptyvideo1"}
+    manifest = json.loads((output / "index.json").read_text(encoding="utf-8"))
+    assert manifest["complete"] is True and manifest["partial"] is True
+
+
+def test_pack_cli_and_flat_alias_do_not_start_helper(pack, library, tmp_path, monkeypatch, capsys):
+    import uoink_cli
+    video(library)
+    monkeypatch.setattr(uoink_cli, "backend", lambda: pytest.fail("export started the helper"))
+    assert uoink_cli.main(["pack", "--shelf", "Research", "--output", str(tmp_path / "cli")]) == 0
+    assert json.loads(capsys.readouterr().out)["exported_count"] == 1
+    assert uoink_cli.main(["export", "--shelf", "Research", "--flat", "--output", str(tmp_path / "flat-cli")]) == 0
+    assert json.loads(capsys.readouterr().out)["exported_count"] == 1
+
+
+def test_pack_keeps_autolinks_and_redacts_private_destinations(pack, library, tmp_path):
+    corpus, _ = save(library, "note_links", kind="note")
+    corpus.write_text("# Harbor\n\nRead <https://example.test/guide> for the tide table.\n"
+                      "[Private](http://127.0.0.1/private) [Local](file:///C:/private/notes.md)\n"
+                      "![Remote image](https://example.test/tracker.png)\n"
+                      "<script>alert('bad')</script>\n"
+                      "The source was C:\\private\\notes.md and /home/ryan/private.txt.\n", encoding="utf-8")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "links", flat=True)
+    assert result["ok"]
+    content = (tmp_path / "links" / result["files"][0]["name"]).read_text(encoding="utf-8")
+    assert "https://example.test/guide" in content
+    assert "127.0.0.1" not in content and "private/notes.md" not in content
+    assert "C:\\private" not in content and "/home/ryan" not in content
+    assert "![" not in content and "tracker.png" not in content and "<script>" not in content
+
+
+def test_pack_rejects_foreign_and_hardlinked_files(pack, library, tmp_path):
+    import os
+    root, _, db = library
+    video(library)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    save(library, "foreign", kind="note", folder=outside)
+    corpus, _ = save(library, "hardlinked", kind="note")
+    os.link(corpus, tmp_path / "second-name.md")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "safe")
+    assert result["code"] == "partial_export" and result["exported_count"] == 1
+    assert {i["item_id"] for i in result["items"] if i["status"] == "skipped"} == {"foreign", "hardlinked"}
+
+
+def test_pack_handles_legacy_cues_and_malformed_optional_words(pack, library, tmp_path):
+    _, sidecar = video(library)
+    sidecar.write_text(json.dumps({"transcript": [
+        [4, 8, "Legacy tuple has speech."],
+        {"start": 2, "text": "The valid first cue.", "words": 42},
+        {"start": "NaN", "text": "Invalid time must stay out."},
+        {"start": 3, "text": "Held row must stay out.", "held_line": "h1"},
+        {"start": 6, "text": "A third valid cue.", "youtube_deep_link": "javascript:alert(1)"}]}), encoding="utf-8")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "legacy")
+    assert result["ok"]
+    content = (tmp_path / "legacy" / result["files"][0]["name"]).read_text(encoding="utf-8")
+    assert content.index("The valid first cue.") < content.index("Legacy tuple has speech.")
+    assert "A third valid cue." in content
+    assert "must stay out" not in content and "javascript:" not in content
+
+
+def test_pack_split_reconstructs_long_unicode_word(pack, library, tmp_path):
+    text = "海" * 2500 + "🌊" * 800 + " END"
+    corpus, _ = save(library, "long_note", kind="note")
+    corpus.write_text(text, encoding="utf-8")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "unicode", token_budget=128)
+    assert result["ok"] and len(result["files"]) > 1
+    chunks = []
+    for part in result["files"]:
+        raw = (tmp_path / "unicode" / part["name"]).read_bytes()
+        assert len(raw) <= 512
+        chunks.append(raw[-part["body_bytes"] - 1:-1].decode("utf-8"))
+    assert "".join(chunks) == text
+
+
+def test_failed_export_has_no_completion_index(pack, library, tmp_path, monkeypatch):
+    video(library)
+    real_write = pack._write
+    def fail_index(output, name, text):
+        if name == "INDEX.md":
+            raise OSError("fixture disk failure")
+        return real_write(output, name, text)
+    monkeypatch.setattr(pack, "_write", fail_index)
+    output = tmp_path / "interrupted"
+    result = pack.pack_library(shelf="Research", output=output)
+    assert result["ok"] is False and result["code"] == "export_failed"
+    assert output.is_dir() and list(output.glob("*.md"))
+    assert not (output / "index.json").exists()
+
+
+def test_pack_input_limit_creates_no_output(pack, library, tmp_path, monkeypatch):
+    video(library)
+    monkeypatch.setattr(pack, "MAX_INPUT_BYTES", 16)
+    output = tmp_path / "limited"
+    result = pack.pack_library(shelf="Research", output=output)
+    assert result["ok"] is False and result["code"] == "input_limit"
+    assert not output.exists()
+
+
+def test_export_never_overwrites_a_file_created_during_publication(pack, library, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    video(library)
+    output = tmp_path / "racing"
+    original = pack.atomic_output
+    @contextmanager
+    def injected(path, **kwargs):
+        with original(path, **kwargs) as stream:
+            yield stream
+            (output / "part-00001.md").write_text("Keep concurrent content.", encoding="utf-8")
+    monkeypatch.setattr(pack, "atomic_output", injected)
+    result = pack.pack_library(shelf="Research", output=output)
+    assert result["ok"] is False
+    assert (output / "part-00001.md").read_text() == "Keep concurrent content."
+    assert not (output / "index.json").exists()

@@ -63,6 +63,7 @@ $requiredFiles = @(
     'moments.py',
     'shelf_router.py',
     'library_lookup.py',
+    'library_pack.py',
     'local_embed.py',
     'research.py',
     'research_verify.py',

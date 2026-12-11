@@ -12,6 +12,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 | `audit [--shelf NAME]` | Reports words, completeness, file bytes and duplicate links without changing the library. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
 | `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save or `--light` for a video without screenshots. |
+| `pack --shelf NAME --output DIR` | Writes cited Markdown parts and an index. Optional `--token-budget` bounds each part. |
+| `export --shelf NAME --flat --output DIR` | Writes one text file per saved item and an index. |
 | `note TEXT` | Saves a note with an optional `--title`. |
 | `call TOOL` | Invokes a registry tool with typed arguments. |
 | `tools` | Lists the tools. Add `--json` for their input schemas or `--toolset` to select an inventory. |
@@ -45,6 +47,53 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
+
+## Export a shelf as text
+
+```sh
+uoink pack --shelf Research --output ./research-pack --token-budget 20000
+uoink export --shelf Research --flat --output ./research-flat --text
+```
+
+Both commands read saved files without starting the helper or changing a save.
+They write Markdown source files, `INDEX.md` and `index.json` in a new directory.
+The parent directory must exist. Existing destinations are refused.
+
+`pack` splits long sources into numbered parts. Each part repeats the item's ID,
+title, public source URL and saved completeness information. The default budget
+is 20,000 estimated tokens per part; accepted budgets range from 128 to 1,000,000.
+The estimate is UTF-8 bytes divided by four, rounded up. It is not a model-specific
+token count. Attribution counts toward the budget, so a long URL or title may
+require a larger budget. Splitting retains every character of the cleaned source
+text, including long lines and Unicode. Each file's `body_bytes` records the body
+length before its final added newline, allowing exact reconstruction across parts.
+
+`export --flat` writes one Markdown file per item with a safe, stable filename.
+Both formats prefer saved media transcripts, retain timestamp links, and exclude
+held lines. Pages, posts and notes use their saved body. Local paths are redacted;
+remote images and HTML tags are removed. Nothing is fetched. Media, screenshots,
+raw comment files and the database are not copied.
+
+The machine index maps each item to its files and records source links,
+completeness, missing content and skipped-item reasons. A partial save with words
+can be exported; its limitations remain in the document. Missing, unsafe or empty
+files are skipped. Partial exports return `ok: false`, `code: partial_export` and
+exit 1, with the successfully exported files still available. A complete export
+exits 0. An empty shelf (`empty_shelf`) or a shelf with no readable words (`no_text`)
+exits 1 and creates no directory.
+
+The completion index has `complete: true` and is written last. If an interrupted
+export has no `index.json`, treat the directory as incomplete and choose a new
+destination for a retry. No existing files are overwritten. Read `partial` and
+`skipped_count` even when a completion index exists.
+
+Limits are 1,000 items, 16 MiB per input file, 64 MiB of selected input, 128 MiB of
+source documents and 10,000 output parts. A per-file limit skips that item. A total
+limit stops the export before creating its directory; it never silently truncates
+text. Errors such as `output_exists`, `invalid_budget`, `library_unreadable`,
+`input_limit`, `item_limit`, `output_limit` and `export_failed` exit 1. Invalid CLI
+syntax or an empty shelf name exits 2. Add `--text` for a short terminal result.
+
 
 ## Audit a shelf
 
@@ -90,7 +139,7 @@ shelves). An incomplete disk measurement still exits 0 and carries the incomplet
 flags. An unreadable index returns `library_unreadable` and exits 1. An empty shelf
 name is a usage error and exits 2. A shelf with no matches returns zero counts.
 `shelves counts --size` returns the summary fields and shelves, without item or
-duplicate lists. Plain `shelves counts` keeps its original result.
+duplicate groups or totals. Size summaries sort by shelf name. Plain `shelves counts` keeps its original result and largest-first order.
 
 ## Check a batch
 

@@ -64,7 +64,7 @@ def parser():
                   formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = root.add_subparsers(dest="command", metavar="<command>")
     def command(name, **kw):
-        if name in ("call", "capture", "has", "check", "audit"):
+        if name in ("call", "capture", "has", "check", "audit", "pack", "export"):
             kw["epilog"] = EXIT_HELP
         return sub.add_parser(name, parents=[common], **kw)
     listing = command("tools", help="list available tools")
@@ -102,6 +102,15 @@ def parser():
     check.add_argument("--fail-on-dead", action="store_true", help="exit 3 when any link is gone")
     audit = command("audit", help="count words, incomplete saves, file bytes and duplicate links")
     audit.add_argument("--shelf", help="only audit this shelf")
+    for name in ("pack", "export"):
+        pack = command(name, help="export a shelf as portable text with source citations")
+        pack.add_argument("--shelf", required=True, help="shelf to export")
+        pack.add_argument("--output", type=Path, required=True, help="new destination directory")
+        if name == "pack":
+            pack.add_argument("--token-budget", type=int, default=20000,
+                              help="estimated tokens per Markdown part (UTF-8 bytes / 4)")
+        else:
+            pack.add_argument("--flat", action="store_true", required=True, help="one Markdown file per item")
     recent = command("recent", help="list the newest items in your library")
     recent.add_argument("--limit", type=int, default=20, help="most items to show (default 20)")
     queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
@@ -1620,6 +1629,10 @@ def text_item(payload, index):
 
 
 def human(payload, *, index=None):
+    if payload.get("export"):
+        return (f"Exported {payload['exported_count']} items to {terminal_label(payload['output'])}\n"
+                f"{len(payload['files'])} text files; {payload['skipped_count']} skipped. "
+                "Read INDEX.md for sources and limitations.")
     if payload.get("audit"):
         lines = []
         for shelf in payload["shelves"]:
@@ -2000,6 +2013,12 @@ def main(argv=None):
                 print(APP_DIR / "skills" / "uoink")
                 return 0
             return emit(install_skill(ns.to, ns.force), text_mode)
+        if ns.command in ("pack", "export"):
+            if not ns.shelf.strip():
+                raise UsageError("--shelf must name a shelf")
+            import library_pack
+            return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
+                        token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export"), text_mode)
         if ns.command == "audit" or (ns.command == "shelves" and ns.shelves_command == "counts" and ns.size):
             import library_lookup
             shelf = getattr(ns, "shelf", None)

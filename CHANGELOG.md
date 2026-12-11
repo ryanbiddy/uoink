@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
 - Audit a shelf with `uoink audit --shelf NAME` to count words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
 
 - Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
