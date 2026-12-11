@@ -192,6 +192,7 @@ Success response: HTTP 200
     "apply_enabled": false,
     "contract_version": "phase2-v1-2026-09-04"
   },
+  "youtube_pacer": {"gap_seconds": 60, "reason": "pace", "next_allowed_at": 0, "until": null, "hits": 0},
   "youtube_bot_check": {
     "active": false,
     "until": null,

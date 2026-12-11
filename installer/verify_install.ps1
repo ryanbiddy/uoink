@@ -61,6 +61,7 @@ $requiredFiles = @(
     'show_capture.py',
     'timed_cues.py',
     'moments.py',
+    'capture_queue.py',
     'shelf_router.py',
     'library_lookup.py',
     'local_embed.py',

@@ -58,6 +58,10 @@ _TRASH_RETENTION_DAYS = 30
 # strike cap: after this many failures a pending row is marked terminal.
 # The retry worker (server.py) decides backoff timing.
 _PENDING_MAX_ATTEMPTS = 3
+# Legacy producers enqueue videos. All producers use the same table and claims.
+_PENDING_CLASS_SQL = ("CASE WHEN source IN ('web_page','x_article') THEN 'page' "
+                      "WHEN source='reddit_thread' THEN 'reddit' WHEN source='hn_thread' THEN 'hn' "
+                      "WHEN source='x_video' THEN 'x' ELSE 'video' END")
 _PENDING_TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # Sprint 19.6 / Fix 7: enqueue_pending opportunistically deletes the
 # oldest terminal rows when the table grows past this cap, so a noisy
@@ -704,6 +708,11 @@ def _run_migrations(conn: sqlite3.Connection) -> int:
             sql = path.read_text(encoding="utf-8")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                # A second process can finish the upgrade while this one waits.
+                if _current_schema_version(conn) >= version:
+                    conn.execute("COMMIT")
+                    applied = version
+                    continue
                 for stmt in _iter_sql_statements(sql):
                     m = _ALTER_ADD_COLUMN_RE.match(stmt)
                     if m:
@@ -1184,6 +1193,7 @@ class Index:
         self._write_txn_owner = None
         self._existing_read_only = False
         self._pending_cancel_events: dict[int, threading.Event] = {}
+        self._capture_writer = threading.local()
         self._search_local = threading.local()
         self._search_pool = []
         self._search_pool_lock = threading.Lock()
@@ -1643,6 +1653,12 @@ class Index:
         explicit = bool(record.get("shelf_by_hand")) or self._explicit_shelf(record)
         kept_shelf = None
         with self._lock, self._rollback_on_error():
+            pending_id = getattr(self._capture_writer, "pending_id", None)
+            if pending_id is not None:
+                written = self._conn.execute("UPDATE pending_yoinks SET status='publishing' "
+                                             "WHERE pending_id=? AND status IN ('running','publishing')", (pending_id,))
+                if not written.rowcount:
+                    raise RuntimeError("This queued capture was cancelled.")
             try:
                 hand = self._conn.execute(
                     "SELECT y.topic FROM shelf_by_hand h JOIN yoinks y ON y.video_id=h.video_id "
@@ -3435,13 +3451,14 @@ class Index:
         enqueue_pending's insert/commit. Ordinary enqueue_pending callers keep
         their unconditional-insert behavior and terminal-row cleanup.
         """
+        from shelf_router import lookup_key
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT pending_id FROM pending_yoinks WHERE url=? "
+                    "SELECT pending_id FROM pending_yoinks WHERE (url=? OR lookup_key=?) "
                     "AND status IN ('pending','running','publishing') ORDER BY pending_id DESC LIMIT 1",
-                    (url,),
+                    (url, lookup_key(url)),
                 ).fetchone()
                 if row is not None:
                     self._conn.commit()
@@ -3476,7 +3493,7 @@ class Index:
                 self._conn.execute(
                     f"DELETE FROM pending_yoinks WHERE pending_id IN ("
                     f"  SELECT pending_id FROM pending_yoinks "
-                    f"  WHERE status IN ({terminal_placeholders}) "
+                    f"  WHERE status IN ({terminal_placeholders}) AND source IS NULL "
                     f"  ORDER BY queued_at ASC LIMIT ?"
                     f")",
                     (*_PENDING_TERMINAL_STATES, over),
@@ -3492,7 +3509,7 @@ class Index:
             self._conn.commit()
             return cur.lastrowid
 
-    def next_pending(self, now: str) -> dict | None:
+    def next_pending(self, now: str, source_class: str | None = None) -> dict | None:
         """The next pending row whose retry_after has arrived (oldest
         queued_at first), or None when the queue is empty / not yet
         eligible."""
@@ -3500,8 +3517,11 @@ class Index:
             row = self._conn.execute(
                 "SELECT * FROM pending_yoinks "
                 "WHERE status='pending' AND retry_after <= ? "
-                "ORDER BY queued_at, pending_id LIMIT 1",
-                (now,),
+                "AND (SELECT paused FROM capture_queue_control WHERE id=1)=0 "
+                f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?) "
+                "ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'low' THEN 2 ELSE 1 END, "
+                "queued_at, pending_id LIMIT 1",
+                (now, source_class, source_class),
             ).fetchone()
         return dict(row) if row else None
 
@@ -3531,7 +3551,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='running' "
-                "WHERE pending_id=? AND status='pending'",
+                "WHERE pending_id=? AND status='pending' AND (SELECT paused FROM capture_queue_control)=0",
                 (pending_id,),
             )
             try:
@@ -3713,8 +3733,14 @@ class Index:
         with self._lock, self._rollback_on_error():
             cur = self._conn.execute(
                 "UPDATE pending_yoinks "
-                "SET status='pending', retry_after=? "
-                "WHERE pending_id=? AND status IN ('pending','failed')",
+                "SET status='pending', retry_after=?, "
+                "attempt_count=CASE WHEN status='failed' AND source IS NOT NULL THEN 0 ELSE attempt_count END, "
+                "last_error=CASE WHEN status='failed' AND source IS NOT NULL THEN NULL ELSE last_error END, "
+                "last_error_code=CASE WHEN status='failed' THEN NULL ELSE last_error_code END "
+                "WHERE pending_id=? AND status IN ('pending','failed') "
+                "AND NOT EXISTS (SELECT 1 FROM pending_yoinks a WHERE a.pending_id != pending_yoinks.pending_id "
+                "AND a.status IN ('pending','running','publishing') "
+                "AND (a.lookup_key=pending_yoinks.lookup_key OR a.url=pending_yoinks.url))",
                 (_now_iso(), pending_id),
             )
             self._conn.commit()
@@ -3756,7 +3782,24 @@ class Index:
             "next_retry_at": next_row["m"] if next_row else None,
         }
 
-    def reset_running_pending(self) -> int:
+    @contextmanager
+    def capture_writer(self, pending_id):
+        previous = getattr(self._capture_writer, "pending_id", None)
+        self._capture_writer.pending_id = pending_id
+        try:
+            yield
+        finally:
+            self._capture_writer.pending_id = previous
+
+    def queue_work_due(self, source_class, now, *, recover_publication=False):
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT 1 FROM pending_yoinks WHERE {_PENDING_CLASS_SQL}=? "
+                "AND (status='running' OR (status='publishing' AND (? OR source IS NOT NULL)) OR "
+                "(status='pending' AND retry_after<=? AND (SELECT paused FROM capture_queue_control)=0)) LIMIT 1",
+                (source_class, recover_publication, now)).fetchone() is not None
+
+    def reset_running_pending(self, source_class: str | None = None, *, publication=True) -> int:
         """Crash recovery at startup: any row stuck in 'running' (the helper
         died mid-retry) is flipped back to 'pending' with retry_after=now so
         the retry worker picks it up again. Interrupted publication is failed
@@ -3768,14 +3811,15 @@ class Index:
             try:
                 self._conn.execute(
                     "UPDATE pending_yoinks SET status='failed', last_error=? "
-                    "WHERE status='publishing'",
+                    f"WHERE status='publishing' AND source IS NULL AND ? AND (? IS NULL OR {_PENDING_CLASS_SQL}=?)",
                     ("Capture publication was interrupted. Saved files were kept; "
-                     "any queued publication receipt will retry the local save.",),
+                     "any queued publication receipt will retry the local save.", publication, source_class, source_class),
                 )
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='pending', retry_after=? "
-                    "WHERE status='running'",
-                    (_now_iso(),),
+                    "WHERE (status='running' OR (status='publishing' AND source IS NOT NULL)) "
+                    f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?)",
+                    (_now_iso(), source_class, source_class),
                 )
                 self._conn.commit()
             except Exception:

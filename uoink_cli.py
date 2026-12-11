@@ -89,6 +89,26 @@ def parser():
     queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
     queue.add_argument("--limit", type=int, default=50, help="most rows to show (default 50)")
     queue.add_argument("--all", action="store_true", help="include finished, failed and cancelled rows")
+    queue.add_argument("--failed", action="store_true", help="show failed rows")
+    queue.add_argument("--shelf", help="show rows on this shelf")
+    actions = queue.add_subparsers(dest="queue_action")
+    add = actions.add_parser("add", parents=[common], help="save links for the helper to capture")
+    add.add_argument("urls", nargs="*", metavar="URL")
+    add.add_argument("--file", type=Path, help="read one link per line")
+    add.add_argument("--shelf", help="put the saves on this shelf")
+    add.add_argument("--light", action="store_true", help="request a light save")
+    add.add_argument("--priority", choices=("high", "normal", "low"), default="normal")
+    for action, flag in (("cancel", "--all"), ("retry", "--failed")):
+        change = actions.add_parser(action, parents=[common])
+        change.add_argument("targets", nargs="*", metavar="ID_OR_URL")
+        change.add_argument(flag, action="store_true", dest="every")
+    for action in ("pause", "resume", "run"):
+        actions.add_parser(action, parents=[common])
+    clear = actions.add_parser("clear", parents=[common])
+    clear.add_argument("--done", action="store_true", required=True)
+    jobs = command("jobs", help="show work in progress")
+    cancel = jobs.add_subparsers(dest="jobs_action").add_parser("cancel", parents=[common])
+    cancel.add_argument("id")
     get = command("get", help="look up a saved item by ID, or read it in full with --text")
     get.add_argument("id", help="item id from search or recent")
     get.add_argument("--slug", action="store_true", help="interpret id as a slug")
@@ -491,6 +511,13 @@ def lookup_command(ns):
 
     if ns.command == "shelves":
         return lookup_library()
+    urls = link_inputs(ns)
+    if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
+        raise UsageError("--shelf must be a valid shelf name")
+    return lookup_library(urls, shelf=ns.shelf, resolve_sidecar_roots=_lookup_sidecar_roots)
+
+
+def link_inputs(ns):
     urls = list(ns.urls)
     if ns.file:
         try:
@@ -500,9 +527,7 @@ def lookup_command(ns):
         urls.extend(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
     if not urls:
         raise UsageError("provide at least one URL or a file containing links")
-    if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
-        raise UsageError("--shelf must be a valid shelf name")
-    return lookup_library(urls, shelf=ns.shelf, resolve_sidecar_roots=_lookup_sidecar_roots)
+    return urls
 
 
 def shelves_check(ns):
@@ -529,9 +554,9 @@ def _helper_post(server, path, body, *, timeout=60):
     import urllib.error
     import urllib.request
     request = urllib.request.Request(
-        f"http://{server.HOST}:{server.PORT}{path}", data=json.dumps(body).encode("utf-8"),
+        f"http://{server.HOST}:{server.PORT}{path}", data=json.dumps(body).encode("utf-8") if body is not None else None,
         headers={"Content-Type": "application/json", "X-Uoink-Token": server._current_token()},
-        method="POST")
+        method="POST" if body is not None else "GET")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -547,25 +572,30 @@ _helper_shelves = _helper_post
 
 
 def queue_command(ns, server):
-    """The retry queue: saves waiting out a rate limit, bot check or live stream."""
+    import capture_queue
+    import shelf_router
     if not 1 <= ns.limit <= 1000:
         raise UsageError("--limit must be from 1 to 1000")
-    idx = server._get_index()
-    overview = idx.pending_counts()
-    rows = idx.list_pending(limit=ns.limit, include_terminal=ns.all)
-    keep = ("pending_id", "url", "status", "attempt_count", "queued_at", "retry_after")
-    queue = []
-    for row in rows:
-        item = {k: row.get(k) for k in keep}
-        # Rows from older versions can hold raw yt-dlp text; scrub it as the logs do.
-        error = row.get("last_error")
-        item["last_error"] = server._sanitize_error(str(error)) if error else None
-        if error and error == getattr(server, "PENDING_CAPTURE_BUSY", None):
-            # Queued behind another save: waiting, not a refusal.
-            item.update(last_error=None, reason=error)
-        queue.append(item)
-    return {"ok": True, "counts": overview.get("counts", {}),
-            "next_retry_at": overview.get("next_retry_at"), "queue": queue}
+    action = getattr(ns, "queue_action", None)
+    if action == "add":
+        shelf = shelf_router.clean_shelf_name(ns.shelf) if ns.shelf is not None else None
+        if ns.shelf is not None and not shelf:
+            raise UsageError("--shelf must be a valid shelf name")
+        return capture_queue.add(server, link_inputs(ns), shelf, "light" if ns.light else None, ns.priority)
+    if action in ("cancel", "retry"):
+        if bool(ns.targets) == ns.every:
+            raise UsageError("choose specific rows or the bulk option")
+        return capture_queue.control(server._get_index(), action, ns.targets, every=ns.every)
+    if action in ("clear", "pause", "resume"):
+        return capture_queue.control(server._get_index(), action)
+    if action == "run":
+        return capture_queue.foreground(server)
+    return capture_queue.status(server, ns)
+
+
+def jobs_command(ns, server):
+    import capture_queue
+    return capture_queue.jobs(server, getattr(ns, "id", None))
 
 
 def repair_caption_command(ns, server):
@@ -858,7 +888,13 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
     """Orchestrate existing tools; injectable I/O keeps the workflow offline-testable."""
     import research
     import uoink_agent_runtime as runtime
-    call_tool = call_tool or (lambda name, args: runtime.call_tool(name, args, server))
+    if call_tool is None:
+        import capture_queue
+        def call_tool(name, args):
+            active = getattr(capture_queue.local, "capture", None)
+            if active and active.get("cancel_event") and active["cancel_event"].is_set():
+                return {"ok": False, "error": "Research stopped.", "code": "cancelled"}
+            return runtime.call_tool(name, args, server)
     sleep, clock = sleep or time.sleep, clock or time.monotonic
     stdin = sys.stdin if stdin is None else stdin
     progress = progress or (lambda text: print(text, file=sys.stderr, flush=True))
@@ -1010,6 +1046,34 @@ def text_item(payload, index):
 
 
 def human(payload, *, index=None):
+    if "state_counts" in payload:
+        lines = [" | ".join(f"{n} {key}" for key, n in payload["state_counts"].items())]
+        if payload["paused_reason"]:
+            lines.append("Paused: " + payload["paused_reason"].replace("_", " "))
+        if payload["running"]:
+            r = payload["running"]
+            lines.append(f"Running for {r['elapsed_seconds']}s: {terminal_label(r['url'])}")
+        if payload["next"]:
+            r = payload["next"]
+            lines.append(f"Next at {r['starts_at']}: {terminal_label(r['url'])}")
+        lines.append(f"Estimated time at the current pace: {payload['eta_seconds']}s")
+        lines.extend(f"#{r['pending_id']} {r['status']} {terminal_label(r['url'])} "
+                     f"{terminal_label(r.get('last_error') or '')}".rstrip() for r in payload["queue"])
+        return "\n".join(lines)
+    if "results" in payload and "helper_running" in payload:
+        lines = [f"{r['status']} {terminal_label(r['url'])}" + (f" ({r['code']})" if r.get("code") else "")
+                 for r in payload["results"]]
+        lines.append(", ".join(f"{n} {k}" for k, n in payload["summary"].items()))
+        if payload.get("message"):
+            lines.append(payload["message"])
+        return "\n".join(lines)
+    if "jobs" in payload and isinstance(payload["jobs"], list) and all("elapsed_seconds" in r for r in payload["jobs"]):
+        return "\n".join(f"{r['id']} {r['kind']} {r['elapsed_seconds']}s {terminal_label(r.get('phase') or '')} "
+                         f"{terminal_label(r.get('source_url') or r.get('title') or '')}"
+                         for r in payload["jobs"]) or "No jobs are running."
+    if payload.get("action") in ("pause", "resume", "clear", "retry", "cancel"):
+        return {"pause": "Queue paused.", "resume": "Queue resumed."}.get(payload["action"],
+                f"{payload['action'].capitalize()}: {payload['changed']} rows.")
     if "results" in payload and "by_shelf" in (payload.get("summary") or {}):
         lines = []
         for result in payload["results"]:
@@ -1057,6 +1121,10 @@ def human(payload, *, index=None):
         pause = payload.get("youtube_bot_check")
         retry = (f"\nYouTube asked for a bot check. Uoink will try again at {terminal_label(pause['until'])}."
                  if pause else "")
+        pacer = payload.get("youtube_pacer")
+        if pacer:
+            retry += (f"\nYouTube gap: {pacer['gap_seconds']:g}s ({pacer['reason']}). "
+                      f"Next allowed: {pacer['next_allowed_at']}.")
         return (f"Uoink {payload['version']}\nData: {payload['data_dir']}\n"
                 f"Helper: {'running' if payload['helper_running'] else 'not running (open Uoink to start it)'}\n"
                 f"Tools: {payload['tool_counts']['full']} full, {payload['tool_counts']['core']} core{retry}")
@@ -1405,7 +1473,13 @@ def main(argv=None):
             if ns.command == "repair-captions":
                 payload = repair_caption_command(ns, server)
             elif ns.command == "research":
-                payload = research_command(ns, server)
+                action, question = research_action(ns)
+                if action == "question" and hasattr(server, "_get_youtube_pacer"):
+                    import capture_queue
+                    with capture_queue.tracked_job(server, question, "research", cli=True):
+                        payload = research_command(ns, server)
+                else:
+                    payload = research_command(ns, server)
             elif ns.command == "cues":
                 payload = cues_command(ns, server)
             elif ns.command == "tidy-transcripts":
@@ -1420,6 +1494,8 @@ def main(argv=None):
                            "data_dir": str(server.DATA_ROOT.resolve()),
                            "helper_running": runtime.helper_running(server),
                            "tool_counts": {mode: len(registry.stdio_tool_names(mode)) for mode in ("full", "core")}}
+                if hasattr(server, "_get_youtube_pacer"):
+                    payload["youtube_pacer"] = server._get_youtube_pacer().status()
                 read_pause = getattr(server, "_resident_youtube_pause", None)
                 if payload["helper_running"] and read_pause:
                     pause = read_pause()
@@ -1431,14 +1507,29 @@ def main(argv=None):
                     payload["reliability_model"] = server._reliability_model_status()
             elif ns.command == "backfill":
                 payload = backfill_command(ns, server)
+            elif ns.command == "jobs":
+                payload = jobs_command(ns, server)
             elif ns.command == "queue":
                 payload = queue_command(ns, server)
             else:
                 name, args = (ns.tool, call_args) if ns.command == "call" else friendly_call(ns, server)
                 existing_threads = set(threading.enumerate())
-                payload = runtime.call_tool(name, args, server)
+                if (ns.command == "capture" or name in registry.SHELF_SAVE_TOOLS) and hasattr(server, "_get_youtube_pacer"):
+                    import capture_queue
+                    with capture_queue.tracked_job(server, args.get("url") or args.get("feed_url"), cli=True) as timing:
+                        payload = runtime.call_tool(name, args, server)
+                        if ns.command == "capture" and (timing["admitted"] or timing["waited"]):
+                            payload["waited_seconds"] = round(timing["waited"], 3)
+                        if timing["admitted"] and not timing["refused"] and payload.get("ok") and not payload.get("queued"):
+                            server._get_youtube_pacer().clean_save()
+                else:
+                    payload = runtime.call_tool(name, args, server)
                 if ns.command == "capture" and isinstance(payload, dict) and "requested_url" in payload:
                     payload["requested_url"] = ns.url  # the link as typed; the tool got its canonical form
+                if name == "uoink_playlist" and payload.get("job_id") and hasattr(server, "_job_cancel_event"):
+                    import capture_queue
+                    jid = payload["job_id"]
+                    capture_queue.watch_playlist_cancel(server, jid, server._job_cancel_event(jid))
                 finish_call_work(existing_threads)
         return emit(payload, text_mode, index=(server._get_index() if text_mode
                     and ("hits" in payload or "yoinks" in payload or "card" in payload) else None))

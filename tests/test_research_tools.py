@@ -28,6 +28,10 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("UOINK_ISOLATED_PORT", "18123")
     monkeypatch.setenv("UOINK_OUTPUT_DIR", str(tmp_path / "output"))
     import server
+    import capture_queue
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(capture_queue, "tracked_job", lambda *a: nullcontext({"cancel_event": threading.Event()}))
 
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(server, "_settings_path", lambda: tmp_path / "settings.json")

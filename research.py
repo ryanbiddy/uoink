@@ -1284,7 +1284,7 @@ def fetch_hackertube():
 
 
 def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dict,
-            consented_kinds: list[str]) -> dict:
+            consented_kinds: list[str], cancelled=None) -> dict:
     """Fetch and parse this call's candidates, without reading or writing the store."""
     args = normalize_discovery({"run_id": run["run_id"], "queries": queries, "per_query": per_query})
     queries = args["queries"]
@@ -1304,6 +1304,8 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
     # Library always precedes remote calls, even if source_kinds was reordered.
     kinds = sorted(scope["source_kinds"], key=lambda k: k != "library")
     for kind in kinds:
+        if cancelled and cancelled():
+            break
         counts[kind] = 0
         if kind == "reddit":
             skipped.append({"kind": kind, "reason": "reddit_search_off_in_mvp"})
@@ -1320,6 +1322,8 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
             except Exception as error:
                 listing_error = error
         for index, query in enumerate(queries[:4] if kind == "podcast" else queries):
+            if cancelled and cancelled():
+                break
             try:
                 if fetch is None:
                     raise ResearchError("The source is unavailable.", "unavailable")

@@ -956,7 +956,7 @@ def test_tick_starts_one_short_lived_worker_and_releases_lock_on_failure(helper,
     def thread(**kwargs):
         threads.append(kwargs)
         return SimpleNamespace(start=lambda: None)
-    def check(index):
+    def check(index, *, fetch):
         runs.append(index)
         raise RuntimeError("test failure")
     monkeypatch.setattr(helper.threading, "Thread", thread)

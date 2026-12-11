@@ -1051,6 +1051,7 @@ def _default_settings() -> dict:
         "smart_screenshot_picker_enabled": False,
         "clipboard_screenshot_cap": CLIPBOARD_SCREENSHOT_CAP_DEFAULT,
         "transcript_reliability_auto_check": False,
+        "youtube_pace_seconds": 60,
         "source_availability_check_enabled": True,
         # Library "Rediscover" shelf and idea starters. Local only.
         "rediscover_shelves_enabled": True,
@@ -2149,6 +2150,7 @@ def _public_settings(data: dict | None = None) -> dict:
     return {
         "usage_sharing": data.get("usage_sharing") is True and not uoink_usage.forced_off(),
         "transcript_review_summary": transcript_review.last_summary(DATA_ROOT),
+        "youtube_pace_seconds": normalized.get("youtube_pace_seconds", 60),
         "usage_sharing_forced_off": uoink_usage.forced_off(),
         "usage_sharing_prompt_seen": data.get("usage_sharing_prompt_seen") is True,
         "usage_sharing_disclosure": uoink_usage.disclosure(),
@@ -7061,7 +7063,14 @@ class _YouTubeCallLimiter:
                 self._condition.notify_all()
 
 
-_youtube_call_limiter = _YouTubeCallLimiter()
+_youtube_call_limiter = None
+
+
+def _get_youtube_pacer():
+    import capture_queue
+    gap = _read_settings().get("youtube_pace_seconds", 60)
+    gap = gap if type(gap) is int and 0 <= gap <= 900 else 60
+    return capture_queue.profile_pacer(DATA_ROOT, gap, os.environ.get("UOINK_TEST_PACER_CLOCK"))
 
 
 def _is_youtube_ytdlp_call(cmd: list[str]) -> bool:
@@ -7126,7 +7135,16 @@ def _youtube_network_slot(cancel_event):
                 backend._leases[key] = (lease[0], True, lease[2])
                 return True
 
-    with _youtube_call_limiter.slot(cancel_event, ready=resume):
+    if _youtube_call_limiter is not None:
+        slot = _youtube_call_limiter.slot(cancel_event, ready=resume)
+    else:
+        import capture_queue
+        group = getattr(capture_queue.local, "capture", None)
+        interactive = (group.get("interactive", False) if group else
+                       getattr(_live_extract_local, "key", None) is not None)
+        slot = _get_youtube_pacer().request(interactive=interactive, ready=resume,
+                                            check=lambda: _raise_if_cancelled(cancel_event))
+    with slot:
         _raise_if_cancelled(cancel_event)
         yield
 
@@ -7142,6 +7160,12 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
     playlist jobs pass a per-job Event so `/jobs/<id>/cancel` can terminate
     the active yt-dlp/ffmpeg process instead of waiting for a long timeout.
     """
+    import capture_queue
+    group = getattr(capture_queue.local, "capture", None)
+    if cancel_event is None:
+        cancel_event = group.get("cancel_event") if group else None
+        if cancel_event is None:
+            cancel_event = getattr(globals().get("_live_extract_local"), "cancel_event", None)
     def run():
         _raise_if_cancelled(cancel_event)
         # AS-02: persist an unresolved child-launch intent BEFORE spawning so a
@@ -7248,6 +7272,8 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
                 # toward the cooldown, whichever step met it.
                 if _is_youtube_bot_check(e):
                     _note_youtube_bot_check()
+                elif _youtube_429_endpoints(e):
+                    _get_youtube_pacer().refused("rate_limited")
                 raise
     return run()
 
@@ -8868,6 +8894,9 @@ _youtube_bot_check_clock = time.monotonic  # replaced by a fake clock in tests
 
 def _note_youtube_bot_check() -> None:
     """Count one YouTube bot-check hit; start the cooldown on the third."""
+    if _youtube_bot_check_clock is time.monotonic:
+        _get_youtube_pacer().refused("bot_check")
+        return
     global _youtube_bot_check_until
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
@@ -8887,6 +8916,14 @@ def _note_youtube_bot_check() -> None:
 
 def _youtube_bot_check_status() -> dict:
     """{active, until, hits, seconds_left} for /health and the dashboard."""
+    if _youtube_bot_check_clock is time.monotonic:
+        pacer = _get_youtube_pacer()
+        status = pacer.status()
+        active = status["reason"] == "bot_check"
+        until = status["until"] if active else None
+        return {"active": active, "until": datetime.fromtimestamp(until, timezone.utc).isoformat(timespec="seconds")
+                if active else None, "hits": YOUTUBE_BOT_CHECK_HIT_LIMIT if active else status["hits"],
+                "seconds_left": max(0, int(until - pacer.clock())) if active else 0}
     global _youtube_bot_check_until
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
@@ -10786,6 +10823,11 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
         return {"code": permanent} if permanent else {}
     facts = {"code": code}
+    if _youtube_bot_check_clock is time.monotonic:
+        seconds = _youtube_bot_check_status()["seconds_left"]
+        if seconds:
+            facts["retry_after_seconds"] = seconds
+        return facts
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
         if _youtube_bot_check_until is not None and _youtube_bot_check_until > now:
@@ -13340,9 +13382,12 @@ _CAPTURE_REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 def _live_extract_begin(url: str, capture_ref=None) -> None:
     """Start reporting this request thread's capture, waiting for its turn."""
     ref = capture_ref if isinstance(capture_ref, str) and _CAPTURE_REF_RE.match(capture_ref) else None
-    key = uuid.uuid4().hex
+    key = "job_live_" + uuid.uuid4().hex
+    _live_extract_local.cancel_event = threading.Event()
     with _live_extracts_lock:
         _live_extracts[key] = {
+            "id": key,
+            "_cancel_event": _live_extract_local.cancel_event,
             "capture_ref": ref,
             "source_url": url,
             "phase": "waiting",
@@ -13365,6 +13410,7 @@ def _live_extract_phase(phase: str | None) -> None:
 def _live_extract_end() -> None:
     key = getattr(_live_extract_local, "key", None)
     _live_extract_local.key = None
+    _live_extract_local.cancel_event = None
     if key:
         with _live_extracts_lock:
             _live_extracts.pop(key, None)
@@ -13372,7 +13418,8 @@ def _live_extract_end() -> None:
 
 def _live_extracts_public() -> list[dict]:
     with _live_extracts_lock:
-        return sorted((dict(entry) for entry in _live_extracts.values()),
+        return sorted(({k: v for k, v in entry.items() if k != "_cancel_event"}
+                       for entry in _live_extracts.values()),
                       key=lambda entry: entry.get("started_at") or "")
 
 
@@ -14210,7 +14257,14 @@ def _manual_extraction_ownership(url: str):
                     and not settled):
                 ownership.recheck(video_id, ownership.corpus_row(video_id),
                                   existed_before=existed_before)
-            yield ownership
+            import capture_queue
+            if getattr(capture_queue.local, "capture", None) is not None:
+                yield ownership
+            else:
+                with capture_queue.capture_scope(interactive=request) as timing:
+                    yield ownership
+                    if timing["admitted"] and not timing["refused"]:
+                        _get_youtube_pacer().clean_save()
     finally:
         if ownership.lock is not None:
             _ServerCaptureBackend.release_identity(key, ownership.lock)
@@ -15136,8 +15190,19 @@ class _ServerCaptureBackend(source_subscriptions.CaptureBackend):
             with cls._identity_condition:
                 while key in cls._local_identities:
                     cls._identity_condition.wait()
-            lock = source_subscriptions.CaptureLock.acquire(
-                DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
+            import capture_queue
+            capture = getattr(capture_queue.local, "capture", None)
+            if capture and capture.get("cli"):
+                lock = source_subscriptions.CaptureLock.try_acquire(DATA_ROOT, key)
+                if lock is None:
+                    print("Waiting for another capture of this link.", file=sys.stderr, flush=True)
+                    started = time.monotonic()
+                    lock = source_subscriptions.CaptureLock.acquire(
+                        DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
+                    capture["waited"] += time.monotonic() - started
+            else:
+                lock = source_subscriptions.CaptureLock.acquire(
+                    DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
             if lock is not None:
                 cls.register_identity(key, lock)
                 return lock
@@ -16232,6 +16297,17 @@ _source_availability_lock = threading.Lock()
 _SOURCE_AVAILABILITY_STARTUP_GRACE_SEC = 10 * 60
 
 
+def _availability_fetch(method, url, headers, timeout, max_bytes):
+    if _detect_platform_from_url(url) != PLATFORM_YOUTUBE:
+        return source_availability.default_fetch(method, url, headers, timeout, max_bytes)
+    pacer = _get_youtube_pacer()
+    with pacer.request():
+        response = source_availability.default_fetch(method, url, headers, timeout, max_bytes)
+        if response[0] == 429:
+            pacer.refused("rate_limited")
+        return response
+
+
 def _source_availability_tick() -> None:
     """Start at most one bounded check from the existing scheduler loop."""
     acquired = False
@@ -16249,7 +16325,7 @@ def _source_availability_tick() -> None:
 
         def _runner():
             try:
-                source_availability.run_once(idx)
+                source_availability.run_once(idx, fetch=_availability_fetch)
             except Exception:
                 log.exception("source availability check crashed")
             finally:
@@ -16814,6 +16890,13 @@ def _create_playlist_job(playlist: dict, interval: int) -> tuple[str, dict]:
 
 def _cancel_playlist_job(job_id: str) -> tuple[dict | None, str | None, int]:
     """Cancel a running async job. Returns (job, error, status)."""
+    if job_id.startswith("job_live_"):
+        with _live_extracts_lock:
+            live = _live_extracts.get(job_id)
+            if not live:
+                return None, "job not found", 404
+            live["_cancel_event"].set()
+            return {k: v for k, v in live.items() if k != "_cancel_event"}, None, 200
     with _jobs_lock:
         known = job_id in _jobs
     if not known:
@@ -17827,15 +17910,7 @@ def _playlist_worker(job_id: str):
     try:
         for v in videos:
             _raise_if_cancelled(cancel_event)
-            if per_video and PLAYLIST_SLEEP_SEC > 0:
-                _update_job(
-                    job_id,
-                    message=(
-                        f"Waiting {PLAYLIST_SLEEP_SEC:g}s before the next video "
-                        "to avoid YouTube rate limits."
-                    ),
-                )
-                _sleep_with_cancel(PLAYLIST_SLEEP_SEC, cancel_event)
+            # The metadata call below takes the same YouTube slot as interactive saves.
             idx = int(v.get("index") or (len(per_video) + 1))
             current = {
                 "index": idx,
@@ -17983,7 +18058,7 @@ def _playlist_worker(job_id: str):
                             f"for {backoff:g}s before continuing."
                         ),
                     )
-                    _sleep_with_cancel(backoff, cancel_event)
+                    _get_youtube_pacer().refused("rate_limited", backoff)
 
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -18292,16 +18367,17 @@ def _pending_with_long_video_mode(row: dict) -> dict:
     return shaped
 
 
-def _retry_pending_one() -> bool:
+def _retry_pending_one(source_class=None) -> bool:
     """One pass of the retry worker: pick the oldest pending row whose
     retry_after has arrived, attempt the extract, and update the queue
     accordingly. Returns True when a row was processed (regardless of
     outcome) so the caller can loop / log."""
     global _retry_pending_last_outcome
-    _retry_pending_last_outcome = (None, "idle")
+    if source_class in (None, "video"):
+        _retry_pending_last_outcome = (None, "idle")
     idx = _get_index()
     try:
-        row = idx.next_pending(_now_iso())
+        row = idx.next_pending(_now_iso(), source_class) if source_class else idx.next_pending(_now_iso())
     except Exception as e:
         log.warning("retry worker: next_pending failed: %s", e)
         return False
@@ -18310,7 +18386,8 @@ def _retry_pending_one() -> bool:
     pending_id = row["pending_id"]
     # Fail closed for every early return, cancellation or exception. Only a
     # successfully settled capture below may authorize a research burst.
-    _retry_pending_last_outcome = (pending_id, "failed")
+    if source_class in (None, "video"):
+        _retry_pending_last_outcome = (pending_id, "failed")
     url = row["url"]
     interval = row["interval_seconds"] or 30
     attempts_before = row["attempt_count"] or 0
@@ -18326,6 +18403,14 @@ def _retry_pending_one() -> bool:
         return False
 
     try:
+        if row.get("source"):
+            import capture_queue
+            with capture_queue.capture_scope() as timing:
+                timing["cancel_event"] = capture_queue.RowCancellation(idx, pending_id=pending_id)
+                ok = capture_queue.settle(sys.modules[__name__], idx, row)
+                if timing["admitted"] and not timing["refused"] and idx.pending_status(pending_id) == "succeeded":
+                    _get_youtube_pacer().clean_save()
+                return ok
         log.info("retry worker: attempting pending #%d (attempt %d): %s",
                  pending_id, attempts_before + 1, url)
         started_at = _now_iso()
@@ -18605,7 +18690,8 @@ def _start_retry_pending_thread() -> None:
             except Exception:
                 log.exception("publication retry worker pass crashed")
             try:
-                _retry_pending_one()
+                import capture_queue
+                capture_queue.worker_pass(sys.modules[__name__])
                 active = (research.active_research_pending_ids(DATA_ROOT)
                           if _retry_pending_last_outcome[1] == "succeeded" else {})
                 next_row = _get_index().next_pending(_now_iso()) if active else None
@@ -18623,6 +18709,8 @@ def _start_retry_pending_thread() -> None:
                 log.exception("retry worker pacing check failed")
                 time.sleep(_RETRY_POLL_INTERVAL_SEC)
 
+    import capture_queue
+    capture_queue.start_text_workers(sys.modules[__name__])
     threading.Thread(
         target=_runner, name="retry-pending", daemon=True).start()
 
@@ -19697,10 +19785,15 @@ def _research_start(args: dict) -> dict:
 def _research_discover(args: dict) -> dict:
     args = research.normalize_discovery(args)
     run = research.load_run(DATA_ROOT, args["run_id"])
-    collected = research.collect(
-        run, args["queries"], args["per_query"],
-        fetchers={"library": _research_library_search, "youtube": _research_ytsearch},
-        consented_kinds=_read_settings().get("research_network_sources", []))
+    import capture_queue
+    with capture_queue.tracked_job(sys.modules[__name__], run["scope"]["question"], "research") as job:
+        collected = research.collect(
+            run, args["queries"], args["per_query"],
+            fetchers={"library": _research_library_search, "youtube": _research_ytsearch},
+            consented_kinds=_read_settings().get("research_network_sources", []),
+            cancelled=job["cancel_event"].is_set)
+        if job["cancel_event"].is_set():
+            return {"ok": False, "code": "cancelled", "error": "Research stopped."}
     # Fetches hold no run/store lock. Reload inside this run's merge lock so
     # concurrent discoveries keep each other's candidates and query history.
     with research.run_lock(args["run_id"]):
@@ -21522,6 +21615,7 @@ class Handler(BaseHTTPRequestHandler):
                 "library": _library_health_payload(),
                 # YouTube bot-check cooldown: {active, until, hits, seconds_left}.
                 "youtube_bot_check": _youtube_bot_check_status(),
+                "youtube_pacer": _get_youtube_pacer().status(),
                 **({"capabilities": _platform.platform_capabilities()}
                    if _platform.sys.platform == "darwin" else {}),
             })
@@ -24849,6 +24943,9 @@ class Handler(BaseHTTPRequestHandler):
         """Validate, save any secrets, then apply the rest under _settings_lock.
         The lock is never held while saving a secret: a credential call can
         wait on an OS prompt, and every settings read (/health too) takes it."""
+        if "youtube_pace_seconds" in body and (type(body["youtube_pace_seconds"]) is not int
+                                               or not 0 <= body["youtube_pace_seconds"] <= 900):
+            return self._send_json(400, {"ok": False, "error": "YouTube pace must be 0 to 900 seconds."})
         defer_stop = sys.platform == "darwin" and body.get("autostart") is False
         if defer_stop:
             from helper import mac_lifecycle
@@ -25049,6 +25146,8 @@ class Handler(BaseHTTPRequestHandler):
             data["usage_sharing_prompt_seen"] = True
         if _read_settings().get("usage_sharing_prompt_seen") is True:
             data["usage_sharing_prompt_seen"] = True
+        if "youtube_pace_seconds" in body:
+            data["youtube_pace_seconds"] = body["youtube_pace_seconds"]
         if "clipboard_screenshot_cap" in body:
             data["clipboard_screenshot_cap"] = int(body["clipboard_screenshot_cap"])
         if "anthropic_key" in body:
@@ -29343,13 +29442,7 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
     # Sprint 19 (C4): rate-limit retry queue. Reset any rows stuck 'running'
     # from a previous crash before starting the worker, so a mid-retry
     # crash doesn't strand them.
-    try:
-        reset = _get_index().reset_running_pending()
-        if reset:
-            log.info("retry worker: reset %d stale 'running' row(s) at boot",
-                     reset)
-    except Exception as e:
-        log.warning("retry worker: reset_running_pending failed: %s", e)
+    # Each drain pass recovers abandoned work while holding the profile's worker lock.
     _start_retry_pending_thread()
     _start_saves_thread()
     _start_show_capture_thread()

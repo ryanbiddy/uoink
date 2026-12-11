@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Add links or a file with `uoink queue add`. Uoink remembers each link, its shelf and its priority after a restart.
+- Check progress, pause, resume, cancel or retry queued saves. Use `uoink queue run` on a headless machine.
+- YouTube requests now share a pace across the helper and CLI. A waiting CLI capture reports the delay.
+- Use `uoink jobs` to see active captures and cancel work by ID.
+
 - MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.

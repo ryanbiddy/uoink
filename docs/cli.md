@@ -17,7 +17,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 | `recent` | Lists the newest saves. |
 | `get ID` | Reads an item by ID, or by slug with `--slug`. |
 | `cues [ID]` | Lists items by show or publish date, or returns timed cues for one item. |
-| `queue` | Lists pending captures and when Uoink will try them. |
+| `queue` | Shows capture progress, retry times and the estimated time left. |
+| `jobs [cancel ID]` | Lists active jobs or requests cancellation. |
 | `import FILE` | Imports a supported saves file in batches. |
 | `import-list URL` | Previews or queues a batch of links. |
 | `research` | Starts a research run or lists, checks, opens and publishes runs. |
@@ -43,6 +44,34 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
+
+## Queue a list
+
+```sh
+uoink queue add --file links.txt --shelf Research --priority low --light
+uoink queue --shelf Research --all --text
+uoink jobs
+```
+
+`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` applies to new saves. `--priority high|normal|low` defaults to normal. `--light` stores `detail: light` and passes it to a save tool when that tool accepts detail. The single-save tools in this version have no detail input.
+
+Read `results` in input order. Each `url` has a `status` of `queued`, `already_queued`, `already_saved` or `rejected`. Queued links include a `pending_id`. Rejections carry `invalid` for malformed links or `unsupported` for sources that need a different command. `summary` counts the outcomes. Adding works offline. If `helper_running` is false, open Uoink or use `queue run`. Adding exits 0 on success, 1 for rejected links and 2 for a usage error.
+
+| Command | What happens |
+|---|---|
+| `queue [--all] [--failed] [--shelf NAME] [--limit N] [--text]` | Shows up to N rows (default 50, maximum 1000). The default view shows active rows. |
+| `queue cancel ID_OR_URL ...` or `queue cancel --all` | Cancels waiting or running rows. |
+| `queue retry ID_OR_URL ...` or `queue retry --failed` | Makes rows eligible now. Failed list entries start a fresh set of attempts. |
+| `queue pause` and `queue resume` | Stops or restarts new claims across processes. |
+| `queue clear --done` | Forgets successful entries. Saved library items stay on their shelves. |
+| `queue run` | Drains the same queue in the foreground until empty. Ctrl+C leaves remaining work for the next run. |
+| `jobs [--text]` and `jobs cancel ID` | Shows active jobs and requests cancellation by the displayed ID. |
+
+Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their original meanings. `state_counts` counts waiting, running, done, failed and cancelled rows. `running` includes `elapsed_seconds`. `next.starts_at` estimates when the next eligible save can start. `eta_seconds` estimates the wait to start the last item at the current pace. Capture duration varies. `paused_reason` reports `paused_by_user`, `helper_not_running`, `bot_check` or `rate_limited`. The pacer's `until` gives the end of a network pause.
+
+Each row includes its shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. Bulk changes report `changed`, the number of rows affected.
+
+Set `youtube_pace_seconds` in settings to an integer from 0 to 900. The default gap is 60 seconds with up to 20% jitter. A dashboard or extension save skips the normal gap and advances the clock. `status` and `/health` expose `youtube_pacer` with `gap_seconds`, `reason`, `next_allowed_at`, `until` and recent bot-check `hits`. Pacer times are Unix seconds. A CLI capture that uses or waits for a YouTube slot includes `waited_seconds` in its result. It reports waits on stderr.
 
 ## Check a batch
 
