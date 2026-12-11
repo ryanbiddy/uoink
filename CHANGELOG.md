@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Audit a shelf with `uoink audit --shelf NAME` to count words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
+
 - Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
 - Set `agent_default_detail` to `light` to use light video saves by default in the CLI and MCP.
 - Single saves report whether the item is complete and which content is missing.

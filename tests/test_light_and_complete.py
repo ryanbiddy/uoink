@@ -670,7 +670,8 @@ def test_light_and_complete_stdio(stdio):
 def test_docs_name_every_completeness_value_and_exit_3():
     root = Path(__file__).resolve().parents[1]
     reference = (root / "docs/cli.md").read_text(encoding="utf-8")
-    row = next(line for line in reference.splitlines() if line.startswith("| `completeness` |"))
+    save_results = reference.split("## Single-save results", 1)[1].split("\n## ", 1)[0]
+    row = next(line for line in save_results.splitlines() if line.startswith("| `completeness` |"))
     enum = tools.OUTPUT_SCHEMAS["uoink_note"]["properties"]["completeness"]["enum"]
     assert set(enum) == {"complete", "partial", "empty", "unknown", "none"}
     assert all(f"`{value}`" in row for value in enum)

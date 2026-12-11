@@ -8,7 +8,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 |---|---|
 | `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete`, `--strict` and `--text`. |
 | `check URL ...` | Looks up links without saving them: there or gone, what each is, its numbers and whether it is saved. Accepts `--file`, `--max`, `--fail-on-dead` and `--text`. |
-| `shelves counts` | Counts live items on each shelf, largest first. |
+| `shelves counts` | Counts live items on each shelf, largest first. Add `--size` for file bytes and completeness. |
+| `audit [--shelf NAME]` | Reports words, completeness, file bytes and duplicate links without changing the library. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
 | `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save or `--light` for a video without screenshots. |
 | `note TEXT` | Saves a note with an optional `--title`. |
@@ -37,13 +38,59 @@ Use `has` before a batch to find the links you still need to save. A single save
 | Exit | Meaning | When to use it |
 |---|---|---|
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
-| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
+| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
 | 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. `check` exits 4 when some link has `retryable: true`. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
+
+## Audit a shelf
+
+```sh
+uoink audit --shelf Research --text
+uoink shelves counts --size
+```
+
+Both commands read the saved index and measure files. They do not start the helper,
+capture anything or change the library. Shelf matching ignores case and repeated
+spaces. Omit `--shelf` to audit every shelf. Deleted items are excluded.
+
+The audit returns these fields. Shelf summaries carry the same counts and sizes.
+
+| Field | Meaning |
+|---|---|
+| `total` | Number of saved items selected. |
+| `with_words` | Items with positive transcript or body evidence in saved metadata or indexed citations. |
+| `words_unknown` | Items whose saved evidence does not establish whether they have words. |
+| `completeness` | Counts of `complete`, `partial`, `empty` and `unknown`, using the same rules as `has`. |
+| `size_bytes` | Sum of known file lengths in the selected capture folders. Shared files count once in each summary. |
+| `size_complete` | False if a saved file is missing, unsafe or unreadable, or the scan reached its 50,000-entry limit. |
+| `disk_incomplete_items` | Items whose file sizes could not be fully measured. |
+| `duplicate_items` | Extra items in groups with matching normalized indexed links. |
+| `duplicates` | Duplicate groups, each containing `item_ids`. |
+| `items` | Item ID, title, shelf, source type, `has_words`, completeness, missing content and size results. |
+| `shelves` | Counts and file sizes grouped by shelf. |
+
+`has_words` is true, false or null. Old saves with no word evidence remain unknown.
+These are saved facts, not a fresh transcription or an assertion that the source
+is still online. Duplicate detection uses indexed URL aliases and YouTube IDs;
+it does not compare file contents or remove anything.
+
+File sizes include media and other files in each capture folder. They are file
+lengths, not allocated filesystem blocks. Files outside configured library roots
+and links beneath those roots are excluded. When `size_complete` is false,
+`size_bytes` is a lower bound. A loose file directly in a library root contributes
+only its own size. Shelf sizes can overlap when shelves share files; the overall
+total counts each file once.
+
+An audit returns `ok: true`, `audit: true` and the requested `shelf` (null for all
+shelves). An incomplete disk measurement still exits 0 and carries the incomplete
+flags. An unreadable index returns `library_unreadable` and exits 1. An empty shelf
+name is a usage error and exits 2. A shelf with no matches returns zero counts.
+`shelves counts --size` returns the summary fields and shelves, without item or
+duplicate lists. Plain `shelves counts` keeps its original result.
 
 ## Check a batch
 

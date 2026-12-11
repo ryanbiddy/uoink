@@ -38,7 +38,7 @@ import uoink_usage
 import yt_extract
 from provenance import clamp_title
 from tests.offline_dns import public_address
-from uoink_core.storage import checked_path, open_regular, read_export_markdown
+from uoink_core.storage import checked_path, open_regular, read_export_markdown, read_checked_json
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,7 +160,7 @@ def capture(tmp_path, monkeypatch):
         "LITE_SHOT_INTERVAL_SEC": 120, "MAX_SCREENSHOTS": 100,
         "YTDLP_CMD": ["yt-dlp"], "YTDLP_MAX_FILESIZE_BYTES": 1024,
         "CURRENT_SIDECAR_SCHEMA": 2, "DESKTOP_ROOT": tmp_path,
-        "open_regular": open_regular, "checked_path": checked_path,
+        "open_regular": open_regular, "checked_path": checked_path, "read_checked_json": read_checked_json,
         "_get_index": lambda: idx, "_classify_topic": lambda m: "Test",
         "_normalize_long_video_mode": lambda mode: mode,
         "_screenshot_interval_for": lambda d, i: i,
@@ -202,7 +202,7 @@ def capture(tmp_path, monkeypatch):
         "_index_yoink", "_corpus_path", "_resolve_corpus_path", "_build_corpus", "_demote_headings",
         "_playlist_worker", "_unique_child_folder", "_write_failed_marker",
         "_build_playlist_corpus", "_strip_image_refs", "_raise_if_cancelled", "_finish_job_cancelled",
-        "_keep_placed_shelf", "_reroute_with_transcript",
+        "_keep_placed_shelf", "_reroute_with_transcript", "_sidecar_has_words",
     }, scope, constants={
         "_YOUTUBE_HOSTS", "_TWITTER_HOSTS", "_TIKTOK_HOSTS", "_INSTAGRAM_HOSTS",
         "_VIDEO_ID_RE", "_TWITTER_STATUS_RE", "_TWITTER_HANDLE_RE", "_INSTAGRAM_KIND_RE",

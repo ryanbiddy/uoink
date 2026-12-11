@@ -31,6 +31,7 @@ uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
 Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
+Use `uoink audit --shelf "Research" --text` for words, completeness, file sizes and duplicate links.
 To see whether links are real and worth a save before saving them, run `uoink check` (CLI only). It saves nothing,
 reports views, subscribers and `outlier_score`, and caps YouTube lookups with `--max` (default 50).
 Use `detail=light` for research batches of videos (`uoink capture URL --light`). This keeps the transcript and up to 20 top comments when available.

@@ -307,3 +307,167 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
             "missing": len(urls) - saved, "partial": partial, "unknown": unknown, "items": len(distinct),
             "by_shelf": dict(Counter(distinct.values()))}}
+
+
+# Read-only shelf health and file accounting.
+AUDIT_MAX_FILES = 50000
+_AUDIT_QUERY = ("SELECT y.*, video_id AS item_id, "
+                f"{_SHELF_SELECT}, {_INDEXED_WORDS} AS indexed_words "
+                "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
+
+
+def _audit_disk(row, roots, cache, budget):
+    """Measure capture folders, never following a link beneath a selected root."""
+    import stat
+    from uoink_core.storage import checked_path, pinned_parent, _redirected
+
+    files, complete = {}, True
+    paths = [Path(row[name]) for name in ("corpus_path", "sidecar_path") if row.get(name)]
+    if not paths:
+        return files, False
+    for path in paths:
+        selected = next((root for root in roots if path.is_absolute() and path.is_relative_to(root)), None)
+        if selected is None:
+            complete = False
+            continue
+        try:
+            checked_path(selected, path)
+            with pinned_parent(selected, path) as (_, fd):
+                entry = os.stat(path if fd is None else path.name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                raise OSError("The saved path is not a regular file.")
+        except OSError:
+            complete = False
+        # A loose file at the root must not make an audit scan the whole library.
+        folder = path.parent
+        key = (selected, folder if folder != selected else path)
+        if key not in cache:
+            found, finished, pending = {}, True, [folder] if folder != selected else []
+            if folder == selected:
+                pending_files = [path]
+            else:
+                pending_files = []
+            while pending or pending_files:
+                if budget[0] <= 0:
+                    finished = False
+                    break
+                if pending_files:
+                    candidate = pending_files.pop()
+                    budget[0] -= 1
+                    try:
+                        checked_path(selected, candidate)
+                        with pinned_parent(selected, candidate) as (_, fd):
+                            info = os.stat(candidate if fd is None else candidate.name,
+                                           dir_fd=fd, follow_symlinks=False)
+                        if _redirected(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                            finished = False
+                            continue
+                        found[(info.st_dev, info.st_ino) if info.st_ino else str(candidate)] = info.st_size
+                    except OSError:
+                        finished = False
+                    continue
+                directory = pending.pop()
+                try:
+                    checked_path(selected, directory)
+                    with pinned_parent(selected, directory / ".audit-entry") as (_, fd):
+                        with os.scandir(directory if fd is None else fd) as children:
+                            for child in children:
+                                if budget[0] <= 0:
+                                    finished = False
+                                    break
+                                budget[0] -= 1
+                                candidate = directory / child.name
+                                # Windows DirEntry.stat may omit inode and link count.
+                                info = os.stat(candidate if fd is None else child.name,
+                                               dir_fd=fd, follow_symlinks=False)
+                                if _redirected(info):
+                                    finished = False
+                                elif stat.S_ISDIR(info.st_mode):
+                                    pending.append(candidate)
+                                elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                                    found[(info.st_dev, info.st_ino) if info.st_ino else str(candidate)] = info.st_size
+                                else:
+                                    finished = False
+                except OSError:
+                    finished = False
+            cache[key] = found, finished
+        found, finished = cache[key]
+        files.update(found)
+        complete = complete and finished
+    return files, complete
+
+
+def _audit_duplicates(rows):
+    """Group indexed URL aliases, including transitive redirect matches."""
+    owners, groups = {}, {}
+    for row in rows:
+        identity = row["item_id"]
+        links = _stored_links(_object(row.get("metadata_json")))
+        if (row["source_type"] in ("video", "short_video")
+                and (row.get("platform") == "youtube" or (not links and not row.get("platform")))
+                and re.fullmatch(r"[A-Za-z0-9_-]{11}", identity)):
+            links.append(identity)
+        keys = {key for link in links if (key := shelf_router.lookup_key(link))}
+        joined = {identity}
+        for key in keys:
+            if key in owners:
+                joined.update(groups[owners[key]])
+        representative = min(joined)
+        for member in joined:
+            groups[member] = joined
+        # Earlier keys must point at the merged group as well.
+        for key in keys:
+            owners[key] = representative
+    unique = {tuple(sorted(members)) for members in groups.values() if len(members) > 1}
+    return [{"item_ids": list(members)} for members in sorted(unique)]
+
+
+def audit_library(*, shelf=None):
+    """Read completeness evidence and file sizes without opening a writable index."""
+    root = isolation.data_root(_platform.user_data_dir())
+    topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
+    fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
+    try:
+        rows = [dict(row) for row in _lookup_rows(root / "index.db", _AUDIT_QUERY, (fallback,))]
+    except (sqlite3.Error, OSError):
+        return {"ok": False, "code": "library_unreadable", "error": "Cannot read the library index."}
+    if shelf is not None:
+        rows = [row for row in rows if _shelf_match_key(row["shelf"]) == _shelf_match_key(shelf)]
+    roots = list(dict.fromkeys(form for configured in sidecar_roots(root)
+                              for form in (configured.absolute(), configured.resolve())))
+    all_files, shelf_files, cache, items = {}, {}, {}, []
+    budget = [AUDIT_MAX_FILES]
+    for row in rows:
+        row["source_type"] = row["source_type"] or "video"
+        meta = _object(row.get("metadata_json"))
+        indexed = (bool(row["indexed_words"]) and "has_transcript_words" not in meta and "has_body" not in meta
+                   and row["source_type"] not in ("note", "image"))
+        words = meta.get("has_transcript_words", meta.get("has_body"))
+        words = words if isinstance(words, bool) else (True if indexed else None)
+        facts = item_completeness(row, meta, indexed_words=indexed)
+        files, complete = _audit_disk(row, roots, cache, budget)
+        all_files.update(files)
+        name = row["shelf"]
+        shelf_files.setdefault(_shelf_match_key(name), {}).update(files)
+        items.append({"item_id": row["item_id"], "title": row["title"], "shelf": name,
+                      "source_type": row["source_type"], "has_words": words, **facts,
+                      "size_bytes": sum(files.values()), "size_complete": complete})
+
+    def counts(members, files):
+        incomplete = sum(not item["size_complete"] for item in members)
+        return {"total": len(members), "with_words": sum(item["has_words"] is True for item in members),
+                "words_unknown": sum(item["has_words"] is None for item in members),
+                "completeness": {state: sum(item["completeness"] == state for item in members)
+                                 for state in ("complete", "partial", "empty", "unknown")},
+                "size_bytes": sum(files.values()), "size_complete": incomplete == 0,
+                "disk_incomplete_items": incomplete}
+
+    by_shelf = {}
+    for item in items:
+        by_shelf.setdefault(_shelf_match_key(item["shelf"]), []).append(item)
+    shelves = [{"shelf": members[0]["shelf"], **counts(members, shelf_files[key])}
+               for key, members in sorted(by_shelf.items())]
+    duplicates = _audit_duplicates(rows)
+    return {"ok": True, "audit": True, "shelf": shelf, **counts(items, all_files),
+            "duplicate_items": sum(len(group["item_ids"]) - 1 for group in duplicates),
+            "duplicates": duplicates, "shelves": shelves, "items": items}

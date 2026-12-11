@@ -64,7 +64,7 @@ def parser():
                   formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = root.add_subparsers(dest="command", metavar="<command>")
     def command(name, **kw):
-        if name in ("call", "capture", "has", "check"):
+        if name in ("call", "capture", "has", "check", "audit"):
             kw["epilog"] = EXIT_HELP
         return sub.add_parser(name, parents=[common], **kw)
     listing = command("tools", help="list available tools")
@@ -100,6 +100,8 @@ def parser():
                        help=f"most YouTube lookups this run, 0-{CHECK_MAX_LIMIT} (default {CHECK_DEFAULT_MAX}); "
                             "the rest come back not_checked")
     check.add_argument("--fail-on-dead", action="store_true", help="exit 3 when any link is gone")
+    audit = command("audit", help="count words, incomplete saves, file bytes and duplicate links")
+    audit.add_argument("--shelf", help="only audit this shelf")
     recent = command("recent", help="list the newest items in your library")
     recent.add_argument("--limit", type=int, default=20, help="most items to show (default 20)")
     queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
@@ -153,7 +155,8 @@ def parser():
                                   "Moves change the shelf in the library, the search index and the saved\n"
                                   "notes. Folders on disk stay where they are.")
     shelves_sub = shelves.add_subparsers(dest="shelves_command", required=True, metavar="<action>")
-    shelves_sub.add_parser("counts", parents=[common], help="count saved items on each shelf")
+    counts = shelves_sub.add_parser("counts", parents=[common], help="count saved items on each shelf")
+    counts.add_argument("--size", action="store_true", help="also measure file bytes and completeness")
     tidy = shelves_sub.add_parser("tidy", parents=[common],
                                   help="propose a shelf and a reason for each save on Uncategorized")
     tidy.add_argument("--limit", type=int, default=2000, help="most saves to look at, 1-5000 (default 2000)")
@@ -1617,6 +1620,19 @@ def text_item(payload, index):
 
 
 def human(payload, *, index=None):
+    if payload.get("audit"):
+        lines = []
+        for shelf in payload["shelves"]:
+            states = shelf["completeness"]
+            size = str(shelf["size_bytes"]) + " bytes"
+            if not shelf["size_complete"]:
+                size = "at least " + size + " (some files could not be measured)"
+            lines.append(f"{terminal_label(shelf['shelf'])} | {shelf['total']} items | "
+                         f"{shelf['with_words']} with words | {size} | "
+                         f"{states['partial']} partial, {states['empty']} empty, {states['unknown']} unknown")
+        if "duplicate_items" in payload:
+            lines.append(f"Duplicate links: {payload['duplicate_items']} extra items")
+        return "\n".join(lines) or "No saved items."
     if "results" in payload and "by_shelf" in (payload.get("summary") or {}):
         lines = []
         for result in payload["results"]:
@@ -1984,6 +2000,16 @@ def main(argv=None):
                 print(APP_DIR / "skills" / "uoink")
                 return 0
             return emit(install_skill(ns.to, ns.force), text_mode)
+        if ns.command == "audit" or (ns.command == "shelves" and ns.shelves_command == "counts" and ns.size):
+            import library_lookup
+            shelf = getattr(ns, "shelf", None)
+            if shelf is not None and not shelf.strip():
+                raise UsageError("--shelf must name a shelf")
+            payload = library_lookup.audit_library(shelf=shelf)
+            if ns.command == "shelves" and payload.get("ok"):
+                payload = {key: value for key, value in payload.items()
+                           if key not in ("items", "duplicates", "duplicate_items", "shelf")}
+            return emit(payload, text_mode)
         if ns.command == "has" or (ns.command == "shelves" and ns.shelves_command == "counts"):
             payload = lookup_command(ns)
             status = emit(payload, text_mode)
