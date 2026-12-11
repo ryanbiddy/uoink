@@ -4024,7 +4024,8 @@ def _permanent_video_refusal(diagnostic: str) -> str | None:
             "geo-restricted", "geoblocked")):
         return "blocked"
     if any(phrase in lower for phrase in (
-            "has been removed", "deleted", "video unavailable", "video is unavailable",
+            "has been removed", "has been deleted", "was deleted", "video deleted", "video unavailable",
+            "video is unavailable", "video is not available", "video isn't available",
             "video is no longer available", "http error 404", "http error 410")):
         return "not_found"
     return None
@@ -4064,11 +4065,22 @@ def _bot_check_message(diagnostic: str) -> bool:
                           diagnostic, re.IGNORECASE))
 
 
+def _refusal_diagnostic(e: subprocess.CalledProcessError) -> str:
+    """What yt-dlp said about why it stopped: stderr, plus ERROR lines from stdout.
+
+    The rest of stdout is the page's own data (titles, descriptions, JSON) and
+    must never be read as a refusal.
+    """
+    stderr = e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes) else (e.stderr or "")
+    stdout = e.output.decode("utf-8", errors="ignore") if isinstance(e.output, bytes) else (e.output or "")
+    return "\n".join(part for part in (stderr.strip(), *_error_lines(stdout)) if part)
+
+
 def _is_youtube_bot_check(e: BaseException) -> bool:
     """True when yt-dlp stderr is YouTube's "confirm you're not a bot" wall."""
     if not isinstance(e, subprocess.CalledProcessError):
         return False
-    diagnostic = _error_lines_or_text(_subprocess_output(e))
+    diagnostic = _error_lines_or_text(_refusal_diagnostic(e))
     return (_source_name_from_error(diagnostic + "\n" + str(e.cmd)) == "YouTube"
             and _bot_check_message(diagnostic))
 
@@ -4077,7 +4089,7 @@ def _caption_failure_reason(e: BaseException, prefix: str = "captions") -> str:
     if isinstance(e, subprocess.TimeoutExpired):
         return f"{prefix}_timeout" if prefix == "captions" else f"{prefix}_failed"
     if isinstance(e, subprocess.CalledProcessError):
-        text = _error_lines_or_text(_subprocess_output(e)).lower()
+        text = _error_lines_or_text(_refusal_diagnostic(e)).lower()
         if _is_youtube_captions_refusal(e) or _is_youtube_rate_limit(e) or re.search(r"\b429\b", text):
             return f"{prefix}_rate_limited"
         if _is_youtube_bot_check(e):
@@ -10658,10 +10670,7 @@ def _youtube_429_endpoints(e: BaseException) -> set[str]:
     """Classify each diagnostic so caption warnings cannot hide media 429s."""
     if not isinstance(e, subprocess.CalledProcessError):
         return set()
-    stderr = (e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes) else (e.stderr or ""))
-    stdout = (e.output.decode("utf-8", errors="ignore") if isinstance(e.output, bytes) else (e.output or ""))
-    # stdout carries the page's own data (titles, JSON); only its ERROR lines are diagnostics.
-    diagnostic = _error_lines_or_text("\n".join([stderr, *_error_lines(stdout)]))
+    diagnostic = _error_lines_or_text(_refusal_diagnostic(e))
     if re.search(r"\[twitter(?:\]|:)|https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/",
                  diagnostic + "\n" + str(e.cmd), re.IGNORECASE):
         return set()
@@ -10773,7 +10782,7 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         code = "bot_check"
     else:
         # yt-dlp gives us only its diagnostic for these access restrictions.
-        output = _subprocess_output(e)
+        output = _refusal_diagnostic(e)
         permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
         return {"code": permanent} if permanent else {}
     facts = {"code": code}

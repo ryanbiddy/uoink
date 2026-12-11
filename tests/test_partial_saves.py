@@ -195,6 +195,7 @@ BOT_WARNING = "WARNING: [youtube] Sign in to confirm you're not a bot"
     (BOT_WARNING, "Private video", "blocked"),
     (BOT_WARNING, "Members-only", "blocked"),
     (BOT_WARNING, "Sign in to confirm your age", "blocked"),
+    (BOT_WARNING, "This video is not available", "not_found"),
     (CAPTION_WARNING, "", "rate_limited"),
     ("", "Unable to fetch captions: HTTP Error 429", "rate_limited"),
     # A generic last ERROR does not explain the stop; the warning before it does.
@@ -461,3 +462,12 @@ def test_status_pause_drops_unchecked_keys(monkeypatch):
                         lambda: {"ok": True, "payload": {"ok": True, "youtube_bot_check": pause}})
     assert server._resident_youtube_pause() == {
         "active": True, "until": "2026-01-01T10:00:00+00:00", "seconds_left": 10, "hits": 3}
+
+
+@pytest.mark.parametrize("stdout", ['{"title": "The captcha", "description": "confirm you\'re not a bot"}',
+                                    '{"title": "I deleted my channel"}', '{"title": "withheld in review"}'])
+def test_page_data_on_stdout_is_never_a_refusal(stdout):
+    exc = subprocess.CalledProcessError(1, ["yt-dlp", YT], output=stdout,
+                                        stderr="ERROR: [youtube] abcdefghijk: Requested format is not available")
+    assert not server._is_youtube_bot_check(exc) and server._video_refusal_facts(exc) == {}
+    assert server._video_refusal_facts(subprocess.CalledProcessError(1, ["yt-dlp", YT], output=stdout, stderr="")) == {}

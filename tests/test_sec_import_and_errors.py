@@ -79,7 +79,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "_ERROR_SANITIZE_INPUT_LIMIT", "_CREDENTIAL_FLAG_PATTERN",
         "_fetch_video_subtitles", "_comments_worker", "PlaylistJobCancelled",
         "_caption_failure_reason", "_is_youtube_bot_check", "_video_refusal_facts",
-        "_error_lines_or_text", "_error_lines", "_permanent_video_refusal", "_temporary_refusal_signal", "_bot_check_message", "YOUTUBE_BOT_CHECK_COOLDOWN_SEC",
+        "_error_lines_or_text", "_refusal_diagnostic", "_error_lines", "_permanent_video_refusal", "_temporary_refusal_signal", "_bot_check_message", "YOUTUBE_BOT_CHECK_COOLDOWN_SEC",
         "_is_youtube_captions_refusal", "_youtube_429_endpoints",
         "_youtube_bot_check_status", "_youtube_bot_check_cooldown_active",
         "_youtube_bot_check_lock", "_youtube_bot_check_hits",
