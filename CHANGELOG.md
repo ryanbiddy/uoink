@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
+- `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It saves nothing. A YouTube video costs one request, and YouTube lookups wait out a bot-check pause instead of sending anything.
+- An outlier score, views divided by subscribers, shows on `uoink check` results and on research candidates. `uoink research --sort outlier` lists and captures the highest first.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
 
 ### Fixed

@@ -948,6 +948,22 @@ def _number(value):
         return None
 
 
+OUTLIER_SUBSCRIBER_FLOOR = 1000
+
+
+def outlier_score(views, subscribers):
+    """Views per subscriber, with tiny channels counted as 1,000 subscribers.
+
+    One number for `uoink check` and research discovery: a video with far
+    more views than its channel has subscribers scores high. Rounded to two
+    places; None when either count is unknown.
+    """
+    views, subscribers = _number(views), _number(subscribers)
+    if views is None or subscribers is None:
+        return None
+    return round(views / max(subscribers, OUTLIER_SUBSCRIBER_FLOOR), 2)
+
+
 def _published(value):
     try:
         if isinstance(value, (float, int)) and not isinstance(value, bool):
@@ -1023,10 +1039,14 @@ def parse_ytsearch(payload: Any) -> list[dict]:
         title = _text(row.get("title"), 500)
         if title.casefold() in {"[private video]", "[deleted video]"}:
             continue
+        # yt-dlp's search rows carry views; a subscriber count rides along only
+        # when the row has one. No extra request is made for either.
+        subscribers = _number(row.get("channel_follower_count"))
         out.append(_candidate("yt:" + ident, "youtube", list_imports.watch_url(ident),
                               title, row.get("channel") or row.get("uploader"), row.get("duration"),
                               row.get("upload_date") or row.get("timestamp"), row.get("description"),
-                              signals={"view_count": _number(row.get("view_count"))}))
+                              signals={"view_count": _number(row.get("view_count")),
+                                       **({"subscribers": subscribers} if subscribers is not None else {})}))
     return out
 
 
@@ -1211,6 +1231,8 @@ def _rank_pool(candidates: list[dict], queries: list[str], scope: dict, *, now) 
             "captions" if candidate["in_library"] or candidate["has_captions"] is True else
             f"asr ~{estimated_asr_minutes(candidate)} min" if duration is not None and duration > 0 else
             "unknown")
+        # Shown beside the score, never part of it: views per subscriber.
+        candidate["outlier_score"] = outlier_score(signals.get("view_count"), signals.get("subscribers"))
     pool.sort(key=lambda c: (-c["score"], c["key"]))
     return pool
 

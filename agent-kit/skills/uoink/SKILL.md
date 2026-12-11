@@ -31,6 +31,8 @@ uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
 Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
+To see whether links are real and worth a save before saving them, run `uoink check` (CLI only). It saves nothing,
+reports views, subscribers and `outlier_score`, and caps YouTube lookups with `--max` (default 50).
 CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
 3 means a lookup found a missing link, and 4 means a save is queued or retryable.
 Exit 5 means the post text saved and the video failed. Read `video.code` for the cause.
