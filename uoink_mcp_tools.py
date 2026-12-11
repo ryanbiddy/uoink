@@ -7053,6 +7053,8 @@ def _single_save_result(name, args, raw):
         video_code = _save_failure_code(video)
         retryable = video.get("retryable", video_code in RETRYABLE_SAVE_CODES) is True
         result["video"] = dict(video, code=video_code, retryable=retryable)
+        if "error" in video:
+            result["video"]["error"] = _redact_error_paths(video["error"])
         result["partial_reason"] = "The post text saved, but the video did not."
         if "retry_after_seconds" in video:
             result["retry_after_seconds"] = video["retry_after_seconds"]
@@ -7177,6 +7179,14 @@ _PATH_IN_ERROR = re.compile(
 def _redact_paths(text: str) -> str:
     # Bound handler errors too; not every caller uses _scrub_error_text.
     return _PATH_IN_ERROR.sub("<path>", text[:4000])
+
+
+def _redact_error_paths(value):
+    if isinstance(value, dict):
+        return {key: _redact_error_paths(field) for key, field in value.items()}
+    if isinstance(value, list):
+        return [_redact_error_paths(field) for field in value]
+    return _redact_paths(value) if isinstance(value, str) else value
 
 
 def _scrub_error_text(value: Any) -> str:

@@ -273,6 +273,20 @@ def test_cooldown_state_is_per_process_and_never_touches_disk():
         assert word not in block
 
 
+def test_non_youtube_and_superseded_warnings_never_start_cooldown(monkeypatch):
+    monkeypatch.setattr(server, "_youtube_network_slot", lambda _cancel: nullcontext())
+    monkeypatch.setattr(server, "SUBPROCESS_KW", {})
+    for url, diagnostic in (
+        ("https://example.test/video", "ERROR: [generic] Confirm you're not a bot"),
+        (URL, "WARNING: [youtube] not a bot\nERROR: [youtube] Private video"),
+    ):
+        monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc(diagnostic.encode(), 1))
+        for _ in range(server.YOUTUBE_BOT_CHECK_HIT_LIMIT):
+            with pytest.raises(subprocess.CalledProcessError):
+                server._run_subprocess([*server.YTDLP_CMD, url], check=True, stderr=subprocess.PIPE)
+        assert not status()["active"] and status()["hits"] == 0
+
+
 # ---- dashboard ----------------------------------------------------------------
 
 

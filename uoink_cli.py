@@ -706,7 +706,8 @@ def error_text(payload):
         details = error.get("details")
         reason = details.get("reason") if isinstance(details, dict) else None
         extra = f" ({str(reason).replace('_', ' ')})" if reason else ""
-        return f"{error.get('code', 'error')}: {error.get('message', error)}{extra}"
+        message = error.get("message")
+        return f"{error.get('code', 'error')}: {message if isinstance(message, str) else 'operation failed'}{extra}"
     if str(error) == "tool not found":
         return "No tool has that name. Run 'uoink tools --text' to see the names."
     return str(error)
@@ -1062,7 +1063,9 @@ def human(payload, *, index=None):
     def label(value):
         return terminal_label(value)[:240]
     if payload.get("partial") is True and payload.get("code") == "video_failed":
-        return f"{payload['partial_reason']} {label(payload['video'].get('error') or payload['video']['code'])}"
+        video = payload["video"]
+        cause = error_text(video) if video.get("error") else video["code"]
+        return f"{payload['partial_reason']} {label(cause)}"
     def capture_limits(value):
         evidence = value.get("x_capture") if isinstance(value, dict) else None
         if not isinstance(evidence, dict):
@@ -1417,8 +1420,9 @@ def main(argv=None):
                            "data_dir": str(server.DATA_ROOT.resolve()),
                            "helper_running": runtime.helper_running(server),
                            "tool_counts": {mode: len(registry.stdio_tool_names(mode)) for mode in ("full", "core")}}
-                if payload["helper_running"]:
-                    pause = server._resident_youtube_pause()
+                read_pause = getattr(server, "_resident_youtube_pause", None)
+                if payload["helper_running"] and read_pause:
+                    pause = read_pause()
                     if pause.get("until"):
                         payload["youtube_bot_check"] = pause
                 if sys.platform == "darwin" or sys.platform.startswith("linux"):

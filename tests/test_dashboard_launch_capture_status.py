@@ -266,9 +266,9 @@ def test_failure_drawer_leads_with_reason_and_discloses_raw_error():
 @pytest.fixture(scope="module")
 def plain_error_from_text():
     # Load just the error translators, without importing server startup state.
-    names = {"_source_name_from_error", "_plain_error_from_text"}
+    names = {"_source_name_from_error", "_plain_error_from_text", "_error_lines_or_text", "_bot_check_message"}
     tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
-    scope = {}
+    scope = {"re": re}
     exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
                                   and n.name in names], type_ignores=[]), "server.py", "exec"), scope)
     return scope["_plain_error_from_text"]

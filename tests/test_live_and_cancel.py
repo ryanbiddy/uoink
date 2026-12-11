@@ -303,7 +303,7 @@ def test_cancel_after_metadata_429_backoff_survives_reopen(retry, monkeypatch):
     # so a mock cannot hide a missing or rejected cancellation argument.
     _load(ROOT / "server.py", {
         "_fetch_metadata", "_is_youtube_rate_limit", "_youtube_429_endpoints",
-        "_youtube_rate_limit_detail", "_subprocess_output",
+        "_youtube_rate_limit_detail", "_subprocess_output", "_error_lines_or_text",
     }, retry.scope, constants={"COMMENTS_TIMEOUT_SEC", "_RATE_LIMIT_INITIAL_BACKOFF_SEC"})
     events = []
 

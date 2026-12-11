@@ -4013,26 +4013,34 @@ def _caption_track_candidates(metadata: dict, lang: str | None) -> list[dict]:
     return out
 
 
+def _error_lines_or_text(text: str) -> str:
+    errors = [line.strip() for line in text.splitlines() if line.lstrip().upper().startswith("ERROR:")]
+    return "\n".join(errors) if errors else text
+
+
+def _bot_check_message(diagnostic: str) -> bool:
+    return bool(re.search(r"\b(?:not a bot|bot check|captcha|confirm you(?: are|'re|’re) (?:a )?human)\b",
+                          diagnostic, re.IGNORECASE))
+
+
 def _is_youtube_bot_check(e: BaseException) -> bool:
     """True when yt-dlp stderr is YouTube's "confirm you're not a bot" wall."""
     if not isinstance(e, subprocess.CalledProcessError):
         return False
-    text = _subprocess_output(e).lower()
-    if _source_name_from_error(text + "\n" + str(e.cmd)) == "X":
-        return False
-    return "not a bot" in text or bool(re.search(r"confirm you(?: are|'re|’re) (?:a )?human", text))
+    diagnostic = _error_lines_or_text(_subprocess_output(e))
+    return (_source_name_from_error(diagnostic + "\n" + str(e.cmd)) == "YouTube"
+            and _bot_check_message(diagnostic))
 
 
 def _caption_failure_reason(e: BaseException, prefix: str = "captions") -> str:
     if isinstance(e, subprocess.TimeoutExpired):
         return f"{prefix}_timeout" if prefix == "captions" else f"{prefix}_failed"
     if isinstance(e, subprocess.CalledProcessError):
-        if _is_youtube_captions_refusal(e) or _is_youtube_rate_limit(e) or (
-                re.search(r"\b429\b", _subprocess_output(e))):
+        text = _error_lines_or_text(_subprocess_output(e)).lower()
+        if _is_youtube_captions_refusal(e) or _is_youtube_rate_limit(e) or re.search(r"\b429\b", text):
             return f"{prefix}_rate_limited"
         if _is_youtube_bot_check(e):
             return f"{prefix}_bot_check"
-        text = _subprocess_output(e).lower()
         if prefix == "captions" and ("sign in" in text or "login" in text
                                      or "members-only" in text or "private video" in text):
             return "captions_login_required"
@@ -7111,7 +7119,10 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
             # but before Popen returns is not that evidence; the intent stays
             # unresolved and the probe stays unknown.
             if isinstance(exc, FileNotFoundError) and not exc.filename:
-                exc.filename = cmd[0]
+                # Name the program only. cmd[0] can be a full path with the user's name in it.
+                program = Path(str(cmd[0])).name.lower().removesuffix(".exe")
+                if program in ("yt-dlp", "ffmpeg", "ffprobe"):
+                    exc.filename = program
             if capture is not None and isinstance(
                     exc, (FileNotFoundError, NotADirectoryError, ValueError)):
                 try:
@@ -8913,10 +8924,8 @@ def _transcript_block_error(reason: str) -> subprocess.CalledProcessError:
         line = "ERROR: HTTP Error 429: Too Many Requests"
     else:
         line = "ERROR: [youtube] Sign in to confirm you're not a bot"
-    error = subprocess.CalledProcessError(
+    return subprocess.CalledProcessError(
         1, ["yt-dlp", "--skip-download"], output=b"", stderr=line.encode("utf-8"))
-    error.caption_reason = reason
-    return error
 
 
 def _transcript_only_entries(url: str, asset_folder: Path, mode: str,
@@ -10608,13 +10617,12 @@ def _youtube_429_endpoints(e: BaseException) -> set[str]:
     """Classify each diagnostic so caption warnings cannot hide media 429s."""
     if not isinstance(e, subprocess.CalledProcessError):
         return set()
-    stderr = (e.stderr.decode("utf-8", errors="ignore")
-              if isinstance(e.stderr, bytes) else (e.stderr or ""))
+    diagnostic = _error_lines_or_text(_subprocess_output(e))
     if re.search(r"\[twitter(?:\]|:)|https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/",
-                 stderr + "\n" + str(e.cmd), re.IGNORECASE):
+                 diagnostic + "\n" + str(e.cmd), re.IGNORECASE):
         return set()
     endpoints = set()
-    for line in stderr.splitlines():
+    for line in diagnostic.splitlines():
         if not re.search(r"\b429\b", line):
             continue
         if re.search(r"\b(?:subtitles?|captions?|timedtext)\b", line, re.IGNORECASE):
@@ -10715,30 +10723,29 @@ def _is_youtube_block(e: BaseException) -> bool:
 
 
 def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
-    reason = getattr(e, "caption_reason", None)
-    if reason == CAPTIONS_RATE_LIMITED or _is_youtube_rate_limit(e) or _is_youtube_captions_refusal(e):
+    if _is_youtube_rate_limit(e) or _is_youtube_captions_refusal(e):
         code = "rate_limited"
-    elif reason in (CAPTIONS_BOT_CHECK, CAPTIONS_BOT_CHECK_COOLDOWN) or _is_youtube_bot_check(e):
+    elif _is_youtube_bot_check(e):
         code = "bot_check"
     else:
         # yt-dlp gives us only its diagnostic for these access restrictions.
-        diagnostic = _subprocess_output(e).lower()
+        diagnostic = _error_lines_or_text(_subprocess_output(e)).lower()
         if any(s in diagnostic for s in ("this video is private", "private video", "members-only",
-                                         "members only", "confirm your age", "age-restricted", "age-gated")):
+                                         "members only", "confirm your age", "age-restricted", "age-gated",
+                                         "age restricted", "age verification", "not available in your country",
+                                         "unavailable in your country", "not made this video available in your country",
+                                         "not available in your region", "unavailable in your region",
+                                         "blocked in your region", "withheld in", "geo-restricted", "geoblocked")):
             return {"code": "blocked"}
-        if any(s in diagnostic for s in ("video has been removed", "video is no longer available", "http error 404", "http error 410")):
+        if any(s in diagnostic for s in ("has been removed", "deleted", "video unavailable", "video is unavailable",
+                                         "video is no longer available", "http error 404", "http error 410")):
             return {"code": "not_found"}
         return {}
-    pause = _youtube_bot_check_status()
-    if not pause["active"] and not _TOKEN_OWNED:
-        # Agent processes have their own clock. The resident helper may
-        # already have reached its cooldown before this process started.
-        import uoink_agent_runtime
-        if uoink_agent_runtime.helper_running(sys.modules[__name__]):
-            pause = _resident_youtube_pause()
     facts = {"code": code}
-    if pause.get("active") and type(pause.get("seconds_left")) is int:
-        facts["retry_after_seconds"] = max(0, pause["seconds_left"])
+    with _youtube_bot_check_lock:
+        now = _youtube_bot_check_clock()
+        if _youtube_bot_check_until is not None and _youtube_bot_check_until > now:
+            facts["retry_after_seconds"] = int(min(_youtube_bot_check_until - now, YOUTUBE_BOT_CHECK_COOLDOWN_SEC))
     return facts
 
 
@@ -10828,7 +10835,7 @@ def _source_name_from_error(text: str) -> str:
     if any(marker in lower for marker in ("[twitter]", "[twitter:", "//x.com/", "//www.x.com/", "//mobile.x.com/",
                                           "//twitter.com/", "//www.twitter.com/", "//mobile.twitter.com/")):
         return "X"
-    if "youtube" in lower or "youtu.be" in lower:
+    if re.search(r"\[youtube(?:\]|:)|https?://(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)(?:[/:?#]|$)", lower):
         return "YouTube"
     if "tiktok" in lower:
         return "TikTok"
@@ -10841,10 +10848,9 @@ def _source_name_from_error(text: str) -> str:
 
 def _plain_error_from_text(text: str) -> str:
     # Command flags describe the request, not why the source refused it.
-    errors = [line.strip() for line in text.splitlines()
-              if line.strip().upper().startswith("ERROR:")]
-    lower = (errors[-1] if errors else text).lower()
-    source = _source_name_from_error(text)
+    lower = _error_lines_or_text(text).lower()
+    command = next((line for line in text.splitlines() if line.lower().startswith(("command", "yt-dlp "))), "")
+    source = _source_name_from_error(lower + "\n" + command)
     if source == "X":
         for signals, message in (
             (("tweet was deleted", "post was deleted", "tweet has been deleted", "post has been deleted", "deleted this tweet", "deleted this post"),
@@ -10870,8 +10876,7 @@ def _plain_error_from_text(text: str) -> str:
                 "minutes, then retry this one.")
     if "confirm your age" in lower:
         return f"{source} restricts this video by age."
-    if ("not a bot" in lower or "confirm you" in lower or "bot check" in lower
-            or "captcha" in lower):
+    if source == "YouTube" and _bot_check_message(lower):
         # Uoink never signs in or uses cookies; a bot check clears with time.
         return (f"{source} asked this network for a bot check. That usually "
                 "clears within an hour, then retry this one.")
@@ -29901,37 +29906,52 @@ def _podcast_corpus_reconciliation_status(*, repair: bool = False) -> dict:
 
 def _resident_youtube_pause() -> dict:
     health = _helper_health_status()
-    pause = (health.get("payload") or {}).get("youtube_bot_check")
-    return pause if health.get("ok") and isinstance(pause, dict) and pause.get("active") else {}
+    if not health.get("ok") or not isinstance(health.get("payload"), dict):
+        return {}
+    pause = health["payload"].get("youtube_bot_check")
+    if not isinstance(pause, dict) or pause.get("active") is not True:
+        return {}
+    if type(pause.get("seconds_left")) is not int:
+        return {}
+    if "hits" in pause and (type(pause["hits"]) is not int or pause["hits"] < 0):
+        return {}
+    try:
+        if datetime.fromisoformat(pause["until"]).tzinfo is None:
+            return {}
+    except (KeyError, TypeError, ValueError):
+        return {}
+    return {**pause, "seconds_left": max(0, min(pause["seconds_left"], YOUTUBE_BOT_CHECK_COOLDOWN_SEC))}
 
 
 def _helper_health_status() -> dict:
     """Probe the resident helper instead of assuming this CLI is the helper."""
     url = f"http://{HOST}:{PORT}/health"
-    try:
-        with urllib.request.urlopen(url, timeout=1.0) as response:
-            status = int(response.status)
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        return {
-            "ok": False,
-            "url": url,
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+    deadline = time.monotonic() + 1.0
+    result = {"ok": False, "url": url}
 
-    if not isinstance(payload, dict):
-        return {
-            "ok": False,
-            "url": url,
-            "status": status,
-            "error": "health response was not a JSON object",
-        }
-    return {
-        "ok": status == 200 and payload.get("ok") is True,
-        "url": url,
-        "status": status,
-        "payload": payload,
-    }
+    def probe():
+        try:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RelayNoRedirect)
+            with opener.open(url, timeout=1.0) as response:
+                result["status"] = response.status
+                # bounded_http_chunks reads one extra byte to detect overflow.
+                data = b"".join(source_subscriptions.bounded_http_chunks(
+                    response, max_bytes=64 * 1024 - 1, deadline=deadline))
+                payload = json.loads(data.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("health response was not a JSON object")
+                result.update(ok=response.status == 200 and payload.get("ok") is True, payload=payload)
+        except Exception as exc:
+            result["error"] = f"{type(exc).__name__}: {exc}"
+
+    # A socket timeout bounds one read. Even trickling response headers must
+    # not keep the CLI waiting beyond the whole probe's deadline.
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    if worker.is_alive():
+        return {"ok": False, "url": url, "error": "helper health check timed out"}
+    return result
 
 
 def _call_http_registry_tool(name: str, arguments: dict,

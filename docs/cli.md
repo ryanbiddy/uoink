@@ -101,9 +101,11 @@ Uoink records the shelf in the library index. X and Hacker News text files stay 
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
 | `partial` | True when the post text landed and the video failed. False for complete, queued and wholly failed saves. |
-| `retryable` | True for a bot check, a rate limit, a network error or a busy capture. A partial save uses the video failure's value. |
+| `retryable` | True when a save fails with a bot check, rate limit, network error or busy capture. A partial save uses the video failure's value. |
 
-On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those two refusals include `retry_after_seconds` when Uoink knows the cooldown. On partial saves the wait appears in both the top-level and video results.
+On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals include `retry_after_seconds` only when the process handling the save knows its own cooldown. On partial saves the wait appears in both the top-level and video results.
+
+When YouTube asks for a bot check on a video, Uoink can queue the link (`ok: true`, `queued: true`, `reason: youtube_bot_check`) or refuse the save (`code: bot_check`). Both exit 4. Wait, then run the save again, or let Uoink retry a queued link. To see when the running helper's pause ends, use `uoink status`.
 
 A post with saved text and a queued video has a top-level item ID, exit 0 and `video.queued` set to true. Earlier tool-specific fields such as `video_id`, `slug`, `metadata` and `pending_id` remain available.
 

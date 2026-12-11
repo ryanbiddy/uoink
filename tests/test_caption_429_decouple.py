@@ -856,11 +856,16 @@ def test_youtube_429_classification_by_endpoint(
     OSError(CAPTION_429),
     subprocess.TimeoutExpired(["yt-dlp"], 30, stderr=CAPTION_429),
     subprocess.CalledProcessError(1, ["yt-dlp"]),
-    subprocess.CalledProcessError(1, ["yt-dlp"], output=MEDIA_429),
-], ids=["runtime", "os-error", "timeout", "no-stderr", "stdout-only"])
-def test_youtube_429_classification_requires_subprocess_stderr(error):
+], ids=["runtime", "os-error", "timeout", "no-output"])
+def test_youtube_429_classification_requires_subprocess_output(error):
     assert server._is_youtube_rate_limit(error) is False
     assert server._is_youtube_captions_refusal(error) is False
+
+
+def test_stdout_media_error_classifies_its_endpoint():
+    error = subprocess.CalledProcessError(1, ["yt-dlp"], output=MEDIA_429)
+    assert server._is_youtube_rate_limit(error)
+    assert not server._is_youtube_captions_refusal(error)
 
 
 @pytest.mark.parametrize("mode", ["full", "chunked"])
