@@ -216,10 +216,10 @@ def _route(settings_allow=("news.example.org",)):
 
 @pytest.mark.parametrize("image, expected, saved", [
     ("https://news.example.org/lead.png", ["https://news.example.org/lead.png"], True),
-    ("https://cdn.example.org/lead.png", ["https://cdn.example.org/lead.png"], True),
+    ("https://cdn.example.org/lead.png", [], False),
     ("https://notexample.org/lead.png", [], False),
     ("https://news.example.org.other.test/lead.png", [], False),
-    ("https://news.example.org/moved", ["https://news.example.org/moved", "https://cdn.example.org/lead.png"], True),
+    ("https://news.example.org/moved", ["https://news.example.org/moved"], False),
     ("https://news.example.org/redirect", ["https://news.example.org/redirect"], False),
 ])
 def test_dom_thumbnail_stays_on_the_page_site(thumbnail_transport, image, expected, saved):
@@ -261,7 +261,10 @@ def test_route_saves_readable_reddit_tab_as_web_page():
         assert BODY.strip() in Path(row["corpus_path"]).read_text(encoding="utf-8")
 
 
-def test_route_keeps_the_site_allowlist_and_body_cap():
+def test_route_keeps_the_site_allowlist_and_body_cap(monkeypatch):
+    import page_extractor
+    # 3.20: the listed-sites rule is now a setting (default: public pages).
+    monkeypatch.setattr(page_extractor, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     with _route(settings_allow=()) as (post, _idx, _root):
         status, res = post("/extract/page/dom", payload())
         assert status == 403 and res["code"] == "host_not_allowed"

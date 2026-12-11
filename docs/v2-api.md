@@ -52,6 +52,18 @@ Single-video `/extract` still writes the complete screenshot set to disk. The cl
 
 The setting is returned by `GET /settings` and accepted by `POST /settings`. Setting it to `0` produces a text-only clipboard corpus while keeping all screenshots on disk.
 
+## Web page sites (3.20)
+
+`GET /settings` returns and `POST /settings` accepts three page capture settings:
+
+| Field | Values | Default |
+|---|---|---|
+| `page_capture_sites` | For the user's own saves. `public`: any public http or https page saves. `listed`: only sites under Settings > Capture > Sites Uoink works on (`/extract/page/allowlist`). | `public` |
+| `agent_page_capture` | For agents: MCP, CLI, `/tools`, `/mcp/v1`, the phone inbox, other local apps, and any token holder whose request does not carry the dashboard or extension `Origin`. `listed`: agents use the list. `public`: agents follow `page_capture_sites`. A stored `same` reads as `public`. | `listed` |
+| `page_blocked_sites` | A list of up to 500 hostname rules, matched like the site list. Refused with `host_blocked` in both modes. | `[]` |
+
+Invalid values return HTTP 400. `GET /settings` returns the effective policy and `page_site_settings_unreadable`. An unreadable policy suspends page capture. The page and DOM routes return 403 for `host_not_allowed` or `host_blocked`, and 400 for `port_not_allowed` or `unsupported_source`. An authenticated `GET /detect?url=...` or `POST /detect?url=...` returns the refusal code when known. The dashboard posts an empty JSON object so the preview carries its browser Origin. Site-list edits and writes to the three page settings require the dashboard or configured extension Origin. A native HTTP client with the token can imitate those headers. See [security](security.md).
+
 ## Background model calls (D-17)
 
 The helper performs no model reasoning on the user's behalf except through

@@ -37,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
 - With the FxTwitter switch on, saving any post of an X thread also saves the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
 - An X post save says how complete it is: `posts_saved`, `cut_off_reason`, `later_posts_checked` and a plain `notice` that says what is missing and how to get it.
+- Web pages you save from the dashboard or the extension now come from any public site without adding the site first. Your site list stays. Agents (MCP, the CLI, the phone inbox, other apps) still save only from listed sites; to let them save any public page, set `agent_page_capture` to `public` in settings. To keep your own saves to the list too, set `page_capture_sites` to `listed`.
+- Block sites from page capture with `page_blocked_sites` in settings. A blocked site is refused (`host_blocked`), also when a page redirects to it, for its preview image, and for Hacker News links.
 
 ### Fixed
 
@@ -44,6 +46,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
 - Saving a video from another site again keeps its stored words and comments when the site's captions have none.
+
+- Unlisted pages use the usual web ports. Uoink refuses DNS answers that point to a private address, this computer or its public IPv6 /64. The static fetch checks redirects and preview images. Use the extension for pages that need JavaScript.
+- IPv6 site-local addresses (fec0::/10), the PCP and TURN anycast addresses and the old 6to4 relay range are refused like other private addresses, and so is a DNS answer that is not an address.
+- A page save stops after 45 seconds and its preview image after 20, however slowly the site answers, and a redirect's body is never downloaded. Agents can run at most 4 page saves at once; the next one is told to try again (`busy`).
+- If Uoink cannot read the saved site rules, page capture pauses until the file is repaired. Agents cannot change the owner's settings or site list through the capture tools.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.

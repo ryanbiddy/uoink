@@ -53,6 +53,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -466,12 +467,20 @@ def _new_token() -> str:
 # operator chose, so that whole block is refused.
 _NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
 _NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
+# Anycast service addresses Python reports as global: PCP (RFC 7723), TURN
+# (RFC 8155) and the deprecated 6to4 relay prefix (RFC 7526). No web page
+# lives there.
+_ANYCAST_SERVICE_NETS = (ipaddress.IPv4Network("192.0.0.9/32"), ipaddress.IPv4Network("192.0.0.10/32"),
+                         ipaddress.IPv4Network("192.88.99.0/24"))
 
 
 def _is_nonpublic_address(address) -> bool:
+    # IPv6 site-local fec0::/10 is deprecated but Python reports it as global.
     return (not address.is_global or address.is_loopback
             or address.is_link_local or address.is_private
-            or address.is_multicast or address.is_reserved or address.is_unspecified)
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+            or (address.version == 6 and address.is_site_local)
+            or (address.version == 4 and any(address in net for net in _ANYCAST_SERVICE_NETS)))
 
 
 def _embedded_ipv4(address) -> list:
@@ -669,15 +678,20 @@ class FetchResponse:
 class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate every redirect target: http(s) only, no private addresses."""
 
-    def __init__(self, follow_redirects=True, redirect_allowed=None, check_public_redirect=None):
+    def __init__(self, follow_redirects=True, redirect_allowed=None, check_public_redirect=None,
+                 check_addresses=None):
         self.follow_redirects = follow_redirects
         self.redirect_allowed = redirect_allowed
         self.check_public_redirect = check_public_redirect
+        self.check_addresses = check_addresses
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.follow_redirects:
             return None
         try:
+            deadline = getattr(req, "_uoink_deadline", None)
+            if deadline is not None and _monotonic() >= deadline:
+                raise TimeoutError("The request ran past its time limit before the next redirect.")
             if self.redirect_allowed is not None and not self.redirect_allowed(newurl):
                 return None
             newurl = newurl.partition("#")[0]
@@ -687,15 +701,83 @@ class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
                 newurl = newurl.strip()
                 _check_host_name(_connection_host(newurl, _parse_http_url(newurl)))
                 self.check_public_redirect(newurl)
-            newurl, host, addresses = _admit_public_http_url(newurl)
+            newurl, host, addresses = _admit_hop(newurl, self.check_addresses, deadline)
             new = super().redirect_request(req, fp, code, msg, headers, newurl)
             if new is not None:
                 # The next hop dials only the addresses checked here.
                 _pin_request(new, host, addresses)
+                new._uoink_deadline = deadline
+                # urllib drains a redirect's body before the next hop. Nothing
+                # in it is used, so read none of it (no size or time cost).
+                _skip_body(fp)
             return new
         except Exception:
             fp.close()
             raise
+
+
+def _skip_body(fp) -> None:
+    fp.read = lambda *args, **kwargs: b""
+
+
+# Total deadlines: a patchable clock and timer, so tests use fake time.
+_monotonic = time.monotonic
+_DNS_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _remaining(deadline):
+    remaining = deadline - _monotonic()
+    if remaining <= 0:
+        raise TimeoutError("The request ran past its time limit.")
+    return remaining
+
+
+def _resolve_before(host, deadline):
+    # A system DNS call cannot be cancelled portably. A timed-out worker
+    # owns its slot until it exits. It can resolve but can never dial.
+    _remaining(deadline)
+    if not _DNS_SLOTS.acquire(blocking=False):
+        raise TimeoutError("The DNS resolver is busy.")
+    result = Future()
+
+    def resolve():
+        try:
+            result.set_result(_check_resolved_host(host))
+        except Exception as exc:
+            result.set_exception(exc)
+        finally:
+            _DNS_SLOTS.release()
+
+    try:
+        threading.Thread(target=resolve, daemon=True, name="uoink-page-dns").start()
+    except RuntimeError:
+        _DNS_SLOTS.release()
+        raise
+    addresses = result.result(timeout=_remaining(deadline))
+    _remaining(deadline)
+    return addresses
+
+
+def _admit_hop(url, check_addresses, deadline):
+    if deadline is not None:
+        return _admit_public_http_url(url, check_addresses, deadline=deadline)
+    if check_addresses is None:
+        return _admit_public_http_url(url)
+    return _admit_public_http_url(url, check_addresses)
+
+
+def _schedule_expiry(delay: float, callback):
+    timer = threading.Timer(delay, callback)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _shutdown_quietly(sock) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except (OSError, ValueError, AttributeError):
+        pass
 
 
 class _PinnedConnectionMixin:
@@ -707,23 +789,87 @@ class _PinnedConnectionMixin:
     a DNS answer that changes after the check cannot redirect the dial.
     """
 
-    def __init__(self, host, *args, pinned=None, **kwargs):
+    def __init__(self, host, *args, pinned=None, deadline=None, **kwargs):
         super().__init__(host, *args, **kwargs)
         pinned_host, addresses = pinned or (None, ())
         if not addresses or pinned_host != self.host:
             fail("unsupported_source", "Unchecked request targets are refused")
         self._pinned_addresses = tuple(addresses)
         self._create_connection = self._connect_pinned
+        self._uoink_deadline = deadline
+        self._uoink_live_sock = None
+        self._expiry_timer = None
+
+    def connect(self):
+        """With a total deadline, a timer shuts the socket down when it passes,
+        so a slow server cannot hold the connection past it (headers, TLS and
+        body included). urllib drops self.sock after the headers, so the
+        timer keeps the socket the response reads from."""
+        if self._uoink_deadline is not None:
+            delay = self._uoink_deadline - _monotonic()
+            if delay <= 0:
+                raise TimeoutError("The request ran past its time limit.")
+            self._expiry_timer = _schedule_expiry(delay, self._uoink_expire)
+        try:
+            super().connect()
+            self._uoink_live_sock = self.sock
+            if self._uoink_deadline is not None:
+                _remaining(self._uoink_deadline)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._expiry_timer is not None:
+            self._expiry_timer.cancel()
+            self._expiry_timer = None
+        super().close()
+
+    def getresponse(self):
+        # http.client may detach/close the connection while getting headers.
+        # Keep the timer with the response until its caller closes the body.
+        timer, self._expiry_timer = self._expiry_timer, None
+        try:
+            response = super().getresponse()
+        except BaseException:
+            if timer is not None:
+                timer.cancel()
+            raise
+        if timer is not None:
+            close = response.close
+
+            def close_response():
+                try:
+                    close()
+                finally:
+                    timer.cancel()
+
+            response.close = close_response
+        return response
+
+    def _uoink_expire(self):
+        for sock in (self.sock, self._uoink_live_sock):
+            if sock is not None:
+                _shutdown_quietly(sock)
 
     def _connect_pinned(self, address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
                         source_address=None):
         error = None
         for pinned_address in self._pinned_addresses:
+            if self._uoink_deadline is not None:
+                timeout = min(timeout, _remaining(self._uoink_deadline))
             try:
-                return socket.create_connection((pinned_address, address[1]),
-                                                timeout, source_address)
+                sock = socket.create_connection((pinned_address, address[1]), timeout, source_address)
             except OSError as exc:
                 error = exc
+                continue
+            if self._uoink_deadline is not None:
+                try:
+                    sock.settimeout(min(timeout, _remaining(self._uoink_deadline)))
+                except BaseException:
+                    sock.close()
+                    raise
+            return sock
         raise error
 
 
@@ -742,7 +888,8 @@ def _pin_request(request: urllib.request.Request, host: str, addresses) -> None:
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
         return self.do_open(_PinnedHTTPConnection, req,
-                            pinned=getattr(req, "_uoink_pinned", None))
+                            pinned=getattr(req, "_uoink_pinned", None),
+                            deadline=getattr(req, "_uoink_deadline", None))
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
@@ -750,7 +897,8 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         # self._context is urllib's default HTTPS context: certificate and
         # hostname verification against the original host stay on.
         return self.do_open(_PinnedHTTPSConnection, req, context=self._context,
-                            pinned=getattr(req, "_uoink_pinned", None))
+                            pinned=getattr(req, "_uoink_pinned", None),
+                            deadline=getattr(req, "_uoink_deadline", None))
 
 
 def _check_resolved_host(host: str) -> list[str]:
@@ -775,6 +923,11 @@ def _check_resolved_host(host: str) -> list[str]:
     addresses = []
     for info in infos:
         address = info[4][0]
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            # _reject_private_ip lets a name pass; an answer must be an address.
+            fail("unsupported_source", "Unreadable DNS answers are refused")
         _reject_private_ip(address)
         if address not in addresses:
             addresses.append(address)
@@ -815,12 +968,16 @@ def check_public_http_url(url: str) -> str:
     return _admit_public_http_url(url.partition("#")[0] if isinstance(url, str) else url)[0]
 
 
-def _admit_public_http_url(url: str) -> tuple[str, str, tuple[str, ...]]:
-    """Check a URL and return (url, dialed host, addresses to pin)."""
+def _admit_public_http_url(url: str, check_addresses=None, *, deadline=None) -> tuple[str, str, tuple[str, ...]]:
+    """Check a URL and return (url, dialed host, addresses to pin).
+
+    check_addresses(host, addresses) is an optional caller policy that may
+    raise to refuse the checked addresses. It sees exactly the addresses the
+    connection will be pinned to."""
     parsed = _parse_http_url(url)
     url = url.strip()
     host = _connection_host(url, parsed)
-    addresses = _check_resolved_host(host)
+    addresses = _check_resolved_host(host) if deadline is None else _resolve_before(host, deadline)
     if not addresses:
         # Only a test seam that replaces _check_resolved_host (the S20/S21
         # localhost harnesses) returns nothing. It may admit an exact IP
@@ -829,6 +986,8 @@ def _admit_public_http_url(url: str) -> tuple[str, str, tuple[str, ...]]:
             addresses = [str(ipaddress.ip_address(host))]
         except ValueError:
             fail("unsupported_source", "URL host has no checked address")
+    if check_addresses is not None:
+        check_addresses(host, tuple(addresses))
     return url, host, tuple(addresses)
 
 
@@ -875,7 +1034,9 @@ def public_http_open(url: str, *, headers: dict | None = None,
                      timeout: float = FEED_FETCH_TIMEOUT_SEC,
                      method: str = "GET", follow_redirects: bool = True,
                      redirect_allowed: Callable[[str], bool] | None = None,
-                     check_public_redirect: Callable[[str], None] | None = None):
+                     check_public_redirect: Callable[[str], None] | None = None,
+                     check_addresses: Callable[[str, tuple], None] | None = None,
+                     deadline: float | None = None):
     """Open HTTP(S) with the shared public-network and redirect policy.
 
     Callers own/close the response and keep their existing body budgets.
@@ -888,13 +1049,27 @@ def public_http_open(url: str, *, headers: dict | None = None,
     DNS lookup and before the target is resolved, admitted and pinned.
     Callers with a request budget may disable automatic redirects and reopen
     each Location through this function, counting and pacing every hop.
+    check_addresses(host, addresses) may raise to refuse a hop's checked DNS
+    answers; it runs for the first request and for every redirect hop, after
+    the public-address checks and before the connection is pinned to them.
+    deadline (a _monotonic() time) bounds the whole request: no hop starts
+    after it. System DNS workers may finish later but cannot open connections.
     """
-    url, host, addresses = _admit_public_http_url(url)
+    if deadline is not None:
+        remaining = deadline - _monotonic()
+        if remaining <= 0:
+            raise TimeoutError("The request ran past its time limit.")
+        timeout = min(timeout, remaining)
+    url, host, addresses = _admit_hop(url, check_addresses, deadline)
+    if deadline is not None:
+        timeout = min(timeout, _remaining(deadline))
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler(),
-        _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect))
+        _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect,
+                                check_addresses))
     request = urllib.request.Request(url, headers=headers or {}, method=method)
     _pin_request(request, host, addresses)
+    request._uoink_deadline = deadline
     return opener.open(request, timeout=timeout)
 
 

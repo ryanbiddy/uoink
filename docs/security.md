@@ -360,7 +360,9 @@ Capture API validation is separate from the dashboard's link-opening policy:
   reserved, unspecified and multicast targets are refused. An IPv6 answer
   that carries an IPv4 address (IPv4-mapped `::ffff:0:0/96`, NAT64
   `64:ff9b::/96` or 6to4 `2002::/16`) must also pass the IPv4 check, and the
-  NAT64 local-use prefix `64:ff9b:1::/48` is refused. A hostname that cannot
+  NAT64 local-use prefix `64:ff9b:1::/48` is refused. The PCP and TURN anycast addresses `192.0.0.9` and
+  `192.0.0.10`, the 6to4 relay prefix `192.88.99.0/24` and IPv6 site-local
+  `fec0::/10` are refused too, and so is a DNS answer that is not an IP address. A hostname that cannot
   be IDNA-encoded, such as one with an empty or over-long label, is refused
   before any lookup. Name and IP-literal checks use the IDNA form, so
   fullwidth spellings of `localhost` or an IP address count as those.
@@ -386,11 +388,93 @@ Capture API validation is separate from the dashboard's link-opening policy:
   on those hosts, such as a `/live/status` probe that falls back to the
   relaxed validator, takes the checked GET. YouTube
   metadata requests keep their original URL and shared rate limiter.
-- Crawl4AI page capture checks the initial URL and its DNS answers against
-  the same public-network policy before starting the renderer, including
-  Writing Studio requests that bypass the site allowlist. A refusal stops
-  capture without falling back to another engine. If the renderer fails
-  after admission, the stdlib fallback checks its own requests and redirects.
+- Page capture reads the HTML once through the pinned HTTP client. A page that
+  needs JavaScript can be saved from its open tab with the extension. Uoink
+  does not navigate to the page again in Crawl4AI.
+- Web page sites (3.20). Settings decide which sites page capture may open
+  (`uoink_page`, `uoink capture`, the dashboard paste box, the extension's
+  Uoink this page, and the lead image a page save fetches for its thumbnail):
+  - `page_capture_sites`: `public` (the default, including for upgrades) opens
+    any public http or https page for the user's own captures; `listed` keeps
+    the pre-3.20 rule, where only sites under Settings > Capture > Sites Uoink
+    works on are opened and a redirect to an unlisted site is refused with
+    `page_redirect`. The list is kept in both modes.
+  - `agent_page_capture`: `listed` (the default, including for upgrades) or
+    `public`. Captures from MCP clients, the CLI, `/tools` and `/mcp/v1`, the
+    phone inbox and other local apps count as agents. With `listed` they keep
+    to the list even while the user's own captures are open, and a refused
+    agent capture says which setting lets agents save any public page. A
+    stored `same` (an earlier 3.20 build's spelling) is read as `public`;
+    `POST /settings` accepts only `public` and `listed`.
+  - Suite capture (`uoink.capture/1`) requires a listed site before it starts,
+    and keeps the capture on the list for every redirect hop and for the lead
+    image, in every mode.
+  - `page_blocked_sites`: hostname rules matched like the list (a plain name
+    includes its subdomains, `*.` wildcards, at most 500). A blocked site is
+    refused with `host_blocked` in both modes, on the first request, on every
+    redirect hop and for the lead image and its redirects, before its name is
+    looked up, even when it is also on the list. It is checked before a link
+    goes to a special extractor: a blocked Hacker News link, or a block on
+    `hn.algolia.com`, stops a Hacker News capture before Uoink contacts it.
+    Rules that name a public suffix are refused. That suffix table is a short
+    hand-kept list (`co.uk`, `github.io` and similar), not the full public
+    suffix list. Ships empty.
+  - A missing settings file uses the defaults. Malformed JSON, unreadable files,
+    invalid rules and wrong field types suspend page and lead-image capture,
+    including listed sites, one-off grants and Hacker News. Fix the file to
+    resume. Unrelated settings writes preserve the owner's most recent site
+    choices under the file lock. Unreadable files stay untouched.
+  - Dashboard and extension captures require the normal helper token, a valid
+    loopback Host, and either the exact dashboard Origin or a pinned or configured
+    extension Origin. The dashboard uses an authenticated POST for its paste
+    preview so browsers send Origin. A missing Origin gets agent permissions.
+    The same check protects site-list edits and the three page security settings.
+    MCP, CLI and internal tool dispatch run as agents. A native process with
+    the owner's token can forge browser headers. This convention distinguishes
+    the supported clients and does not authenticate a human click.
+  - A listed site retains its port and own-address exceptions. A site opened only because
+    public pages are open also must use the usual web port (80 for http, 443
+    for https; otherwise `port_not_allowed`), must not be named like a home or
+    office network host (`.lan`, `.home`, `.corp`, `.intranet`,
+    `.localdomain`, `.private`, on top of the localhost, `.local`,
+    `.internal`, `.home.arpa` and one-label names refused everywhere), and
+    must not resolve to an address of this computer (also when carried
+    inside an IPv6 answer) or, for IPv6, to the same /64 network as one of
+    this computer's global addresses (`unsupported_source`). These rules
+    apply to every redirect hop of the static fetcher.
+  - Uoink reads unicast addresses from all adapters with GetAdaptersAddresses
+    on Windows or getifaddrs on macOS and Linux. Unlisted destinations need
+    a complete inventory for each hop. A probe gets up to two seconds within
+    the remaining download budget. An unavailable inventory closes unlisted
+    capture for five seconds. Listed sites retain their existing port and
+    local-public-address exceptions. Private DNS answers are refused in both modes.
+  - A listed capture can fetch a lead image from the exact page host or another
+    listed host. DOM saves require the exact page host even in public mode.
+    Static public saves may use a different public image host. Each image
+    redirect goes through the same policy and an HTTPS downgrade is refused.
+  - A static page capture gets 45 seconds for outbound requests. The optional
+    image gets at most 20 seconds within the time left. Resolution, connection
+    attempts, redirects and reads all spend the same budget.
+    A timed-out system DNS worker can finish later but cannot dial. At most
+    eight deadline-bound lookups can run at once. Redirect bodies are discarded.
+    Agents share four fetch slots across HTML, Hacker News and preview images.
+    At capacity, a new agent page gets `busy` and an optional image is skipped.
+    The fixed Hacker News provider gets eight seconds per item request, including
+    pacing. A comment can require a second request for its parent story.
+  - `/extract/page/dom` saves text the user's browser already read. The helper
+    checks the page's address against these rules but does not look the name
+    up, so a public name that points at a private address in the user's own
+    browser can still be saved from the extension.
+  - What this does not stop: Uoink cannot see the router's public IPv4 address,
+    so a public name that points at it can reach port forwards on the user's
+    router through NAT loopback. A NAT64 gateway on another prefix than
+    `64:ff9b::/96` or `64:ff9b:1::/48` can translate a public-looking IPv6
+    address to a private IPv4 one. Company or VPN names that resolve to
+    public addresses reachable only from the user's network are opened like
+    any public site; block them with `page_blocked_sites`. With
+    `agent_page_capture: public`, an agent can make Uoink request any public
+    page, which can carry text from the library out in the address. Any
+    public page's text can be saved and later read by agents.
 - Local and intranet sources that previously worked through these fetchers
   now fail, including saved feeds polled by the scheduler. Refused thumbnails
   are omitted; previously downloaded podcast audio remains usable. Localhost
@@ -407,11 +491,10 @@ Capture API validation is separate from the dashboard's link-opening policy:
   and certificate hostname verification still use the original host name.
   These fetches connect directly and do not use system or environment proxy
   settings, because a proxy would resolve the name again.
-- Requests made inside the Crawl4AI browser renderer and by yt-dlp after
-  admission are not covered: those engines resolve names themselves, so they
-  are not pinned and remain exposed to DNS rebinding. For these engine-owned
-  requests, redirect targets are not revalidated by Uoink, nor are subresource
-  requests. Those engines are not network-sandboxed by these checks.
+  When a redirect is followed, its response body is not read.
+- yt-dlp resolves its own requests after admission. During those requests,
+  redirect targets are not revalidated by Uoink. The same limit applies to
+  subresources loaded by yt-dlp.
 - Playlist IDs must match ASCII `^[A-Za-z0-9_-]{2,}$`; playlist processing is capped at 10 videos.
 - Session IDs must match `^[A-Za-z0-9_-]{1,64}$`.
 - Job IDs must match `^job_[A-Za-z0-9_-]{1,96}$`.

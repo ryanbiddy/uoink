@@ -164,6 +164,9 @@ def dialer(network, monkeypatch):
         def setsockopt(self, *args):
             pass
 
+        def settimeout(self, timeout):
+            self.timeout = timeout
+
         def sendall(self, data):
             self.sent += data
 
@@ -277,6 +280,15 @@ def consumers(network, monkeypatch, tmp_path, request):
                 _is_x_login_wall=lambda *args: False,
                 _extract_crawl4ai=Mock(return_value={"ok": True, "markdown": "Synthetic article body with enough text to read. " * 10}))
     import article_extractor
+    import page_extractor as real_page_extractor
+    # 3.20: extract_page builds its site rules here; the Mock above stays the list.
+    page.update(page_site_policy=real_page_extractor.page_site_policy)
+    # 3.20 review round: the helpers extract_page and the fetch now call, and
+    # agents opted in to public pages, the rule these renderer cases were written for.
+    page.update({name: getattr(real_page_extractor, name) for name in (
+        "_agent_fetch_slot", "busy_result", "_page_deadline", "_PAGE_TOTAL_SEC",
+        "_read_limited", "_deadline_passed", "_timeout_result", "page_state", "PAGE_STATE_COPY")})
+    monkeypatch.setattr(real_page_extractor, "_settings_reader", lambda: {"agent_page_capture": "public"})
     page.update(article_extractor=article_extractor, ENGINE_READABILITY=article_extractor.ENGINE,
                 ENGINE_CRAWL4AI="crawl4ai", _X_HOSTS={"x.com"}, _engine_version=lambda engine: "test")
     load_functions("page_extractor.py", ("_legacy_page", "_extract_stdlib", "extract_page",
@@ -647,10 +659,11 @@ def test_crawl4ai_checks_public_target_before_rendering(network, consumers):
         return {"ok": True, "markdown": "Synthetic article body with enough text to read. " * 10}
 
     consumers.page["_extract_crawl4ai"].side_effect = render
-    assert consumers.page["extract_page"](None, PUBLIC)["ok"]
-    assert len(at_render) == 1 and at_render[0][0] == PUBLIC
-    assert at_render[0][1] and all(host == "public.example" for host in at_render[0][1])
-    assert [request.full_url for request in at_render[0][2]] == [PUBLIC]
+    result = consumers.page["extract_page"](None, PUBLIC)
+    assert not result["ok"] and result["code"] == "article_body_not_found"
+    assert not at_render
+    assert network.lookups and all(host == "public.example" for host in network.lookups)
+    assert [request.full_url for request in network.requests] == [PUBLIC]
 
 
 def test_crawl4ai_local_fixture_requires_explicit_injection(network, consumers):
@@ -658,10 +671,10 @@ def test_crawl4ai_local_fixture_requires_explicit_injection(network, consumers):
     check = Mock(side_effect=lambda url: url)
     body = io.BytesIO(b"<html><body>Short fixture</body></html>")
     body.status = 200
-    assert consumers.page["extract_page"](None, local, check_url=check,
-                                         http_open=lambda *a, **k: body)["ok"]
-    check.assert_called_once_with(local)
-    assert consumers.page["_extract_crawl4ai"].call_args.args == (local,)
+    result = consumers.page["extract_page"](None, local, check_url=check, http_open=lambda *a, **k: body)
+    assert not result["ok"] and result["code"] == "article_body_not_found"
+    check.assert_not_called()
+    consumers.page["_extract_crawl4ai"].assert_not_called()
     assert network.requests == network.lookups == []
 
 

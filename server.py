@@ -149,17 +149,25 @@ import media_handoff  # noqa: E402  -- authenticated kept-media boundary
 import suite_service  # noqa: E402  -- suite discovery/health/runtime lease
 
 
-def _extract_page_to_prose(url: str, *, enforce_allowlist: bool = True) -> str | None:
+def _extract_page_to_prose(url: str, *, enforce_allowlist: bool = True,
+                           actor: str = page_extractor.ACTOR_AGENT) -> str | None:
     """Fetch a style reference. Only an explicit dashboard save grants one-off access."""
     try:
+        if page_extractor.dispatch_refusal(url):
+            return None
         if hn_extractor.item_id(url):
-            return hn_extractor.extract_hn_thread(url).get("markdown")
+            policy = page_extractor.page_site_policy(_get_index(), actor=actor, enforce_allowlist=enforce_allowlist)
+            if policy.admit(url):
+                return None
+            with page_extractor._agent_fetch_slot(actor) as available:
+                return hn_extractor.extract_hn_thread(url).get("markdown") if available else None
         result = page_extractor.extract_page(
             _get_index(), url,
             render_mode=page_extractor.RENDER_MODE_STATIC,
             include_screenshot=False,
             follow_links_depth=0,
-            enforce_allowlist=enforce_allowlist)
+            enforce_allowlist=enforce_allowlist,
+            actor=actor)
     except Exception as e:
         log.warning("style anchor URL extraction failed: %s", e)
         return None
@@ -1391,6 +1399,25 @@ def _read_settings() -> dict:
     return _normalize_settings(_read_stored_settings())
 
 
+def _read_page_site_settings() -> dict:
+    """The stored settings object for page capture's site rules. A missing
+    file is a new install ({}). A file that exists but cannot be read as a JSON
+    object raises, so page capture pauses."""
+    with _settings_lock:
+        try:
+            text = _settings_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("settings.json is not a JSON object")
+    return raw
+
+
+# Page capture reads its site rules (open or listed, agents, block list) here.
+page_extractor.configure_settings(lambda: _read_page_site_settings())
+
+
 @contextlib.contextmanager
 def _settings_file_lock(path: Path | None = None):
     """Serialize settings writers and consent sync across helper/stdio processes.
@@ -1418,12 +1445,29 @@ def _settings_file_lock(path: Path | None = None):
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def _write_settings(data: dict, *, usage_choice: bool | None = None) -> None:
+def _write_settings(data: dict, *, usage_choice: bool | None = None, page_choices=None) -> None:
     with _settings_lock, _settings_file_lock():
         settings_file = _settings_path()
         settings_file.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            previous = _read_page_site_settings()
+        except (OSError, ValueError) as exc:
+            raise OSError("Uoink cannot read the settings file. Repair it before saving changes.") from exc
         clean = _normalize_settings(data)
-        previous = _read_stored_settings()
+        # Read under the cross-process file lock. A stale MCP settings snapshot
+        # must never restore an older owner choice or erase a newly blocked site.
+        page_choices = page_choices or {}
+        for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"):
+            if key in page_choices:
+                clean[key] = page_choices[key]
+            elif key in previous:
+                clean[key] = previous[key]
+            else:
+                clean.pop(key, None)
+        try:
+            page_extractor.read_page_site_settings(clean)
+        except ValueError as exc:
+            raise OSError("Repair the saved page site rules before saving settings.") from exc
         # Only an explicit /settings choice can change consent. All other
         # writers preserve the value read here, including stale stdio snapshots.
         if usage_choice is not None:
@@ -2149,6 +2193,7 @@ def _public_settings(data: dict | None = None) -> dict:
     data = data or _read_settings()
     key = _get_saved_anthropic_key()
     normalized = _normalize_settings(data)
+    site_settings = page_extractor.page_site_settings()
     configured_output_dir = str(
         Path(data.get("output_dir") or DESKTOP_ROOT).expanduser()
     )
@@ -2190,6 +2235,10 @@ def _public_settings(data: dict | None = None) -> dict:
         "scrapecreators_agent_calls_enabled": data.get("scrapecreators_agent_calls_enabled") is True,
         "scrapecreators_daily_credit_cap": normalized["scrapecreators_daily_credit_cap"],
         "research_network_sources": normalized["research_network_sources"],
+        # Report one consistent snapshot of the effective page policy.
+        **{key: value for key, value in site_settings.items()
+           if key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites")},
+        "page_site_settings_unreadable": site_settings["settings_unreadable"],
         "scrapecreators_key_set": bool(_get_saved_scrapecreators_key()),
         "scrapecreators_key_invalid": data.get("scrapecreators_key_invalid") is True,
         # Tier 2 dashboard Settings tab additions:
@@ -11918,7 +11967,9 @@ def _suite_capture_tool_error(result) -> str:
 
 def _suite_capture_run_tool(name: str, key: str, canonical: str) -> dict:
     try:
-        result = _mcp_tools_module().call_tool(name, _helper_capture_args(name, key, canonical))
+        # Sibling apps keep to the listed sites on every hop and for the lead image.
+        with page_extractor.minimum_listed():
+            result = _mcp_tools_module().call_tool(name, _helper_capture_args(name, key, canonical))
     except Exception as exc:
         log.warning("suite capture: %s raised %s", name, type(exc).__name__)
         return {"ok": False, "error": "Uoink could not save this link."}
@@ -20050,12 +20101,21 @@ def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
     return status, {**_x_note_fields(text.get("video_id")), **text}
 
 
-def _capture_hn_thread(body):
+def _capture_hn_thread(body, *, actor=page_extractor.ACTOR_AGENT):
     url = body["url"]
+    refusal = page_extractor.dispatch_refusal(url)
+    if refusal:
+        return 403, refusal
     shelf, error = _shelf_from_body(body)
     if error:
         return 400, {"ok": False, "error": error}
-    result = hn_extractor.extract_hn_thread(url)
+    refusal = page_extractor.page_site_policy(_get_index(), actor=actor).admit(url)
+    if refusal:
+        return 403, refusal
+    with page_extractor._agent_fetch_slot(actor) as available:
+        if not available:
+            return 429, page_extractor.busy_result(url)
+        result = hn_extractor.extract_hn_thread(url)
     if not result.get("ok"):
         return 400, result
     try:
@@ -21798,6 +21858,21 @@ class Handler(BaseHTTPRequestHandler):
                     and bool(self.headers.get("Host")) and self._host_allowed())
         return self._is_allowed_extension_origin(origin)
 
+    def _page_capture_actor(self) -> str:
+        """Classify browser requests. Native token holders can forge HTTP headers."""
+        headers = getattr(self, "headers", None) or {}
+        host = headers.get("Host", "")
+        origin = headers.get("Origin", "")
+        if not host or not origin or not self._host_allowed():
+            return page_extractor.ACTOR_AGENT
+        if self._is_allowed_extension_origin(origin):
+            return page_extractor.ACTOR_USER
+        site = headers.get("Sec-Fetch-Site", "").lower()
+        if (site in ("", "same-origin") and origin.lower() == "http://" + host.lower()
+                and self._is_dashboard_origin()):
+            return page_extractor.ACTOR_USER
+        return page_extractor.ACTOR_AGENT
+
     def _is_local_diagnose_request(self) -> bool:
         """Preserve the splash's existing key-readiness classification only.
 
@@ -22674,9 +22749,15 @@ class Handler(BaseHTTPRequestHandler):
         Always 200: an unsupported URL is a valid answer, not an error."""
         raw = (parse_qs(urlparse(self.path).query).get("url") or [""])[0]
         result = _classify_capture_url(raw)
-        if result.get("source") in _SUITE_CAPTURE_PAGE_SOURCES:
-            result["needs_allow"] = not page_extractor.host_is_allowed(
-                _get_index(), result["canonical"])
+        if result.get("source") in _SUITE_CAPTURE_PAGE_SOURCES or result.get("source") == "hn_thread":
+            refusal = (page_extractor.dispatch_refusal(result["canonical"])
+                       or page_extractor.page_site_policy(
+                           _get_index(), actor=self._page_capture_actor()).admit(result["canonical"]))
+            # Adding the site fixes these two; a blocked or private address it does not.
+            result["needs_allow"] = bool(refusal and not refusal.get("settings_unreadable")
+                                         and refusal["code"] in ("host_not_allowed", "port_not_allowed"))
+            if refusal:
+                result["refusal"] = refusal["code"]
         self._send_json(200, result)
 
     def _handle_suite_capture(self, body):
@@ -24689,8 +24770,11 @@ class Handler(BaseHTTPRequestHandler):
     #   POST /writing/style-anchors/<id>/remove  -> delete
 
     def _writing_url_fetcher(self):
-        """A dashboard save authorizes this one style reference."""
-        return lambda url: _extract_page_to_prose(url, enforce_allowlist=False)
+        """A dashboard save authorizes this one style reference. Any other
+        token holder gets the agent rules."""
+        user = self._page_capture_actor() == page_extractor.ACTOR_USER
+        actor = page_extractor.ACTOR_USER if user else page_extractor.ACTOR_AGENT
+        return lambda url: _extract_page_to_prose(url, enforce_allowlist=not user, actor=actor)
 
     def _handle_writing_style_anchors_list(self):
         if not self._require_token():
@@ -25127,6 +25211,9 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._send_json(400, {"ok": False,
                                           "error": "json object required"})
+        if self._page_capture_actor() != page_extractor.ACTOR_USER:
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Change the list of sites in the dashboard."})
         action = body.get("action")
         action = action.strip().lower() if isinstance(action, str) else ""
         pattern = body.get("url_pattern")
@@ -25160,8 +25247,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False,
                                           "error": "json object required"})
         url = (body.get("url") or "").strip()
+        refusal = page_extractor.dispatch_refusal(url)
+        if refusal:
+            return self._send_json(403, refusal)
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
+        actor = self._page_capture_actor()
         render_mode = (body.get("render_mode")
                          or page_extractor.RENDER_MODE_JS).strip().lower()
         include_screenshot = bool(body.get("include_screenshot", True))
@@ -25176,19 +25267,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
         try:
+            idx = _get_index()
+            policy = page_extractor.page_site_policy(idx, actor=actor)
             result = page_extractor.extract_page(
-                _get_index(), url,
+                idx, url,
                 render_mode=render_mode,
                 include_screenshot=include_screenshot,
                 follow_links_depth=follow_depth,
-                enforce_allowlist=True)
+                enforce_allowlist=True,
+                actor=actor, policy=policy)
         except Exception as e:
             log.exception("/extract/page failed")
-            return self._send_json(500, {"ok": False, "error": str(e)})
+            return self._send_json(500, {"ok": False, "error": "Uoink could not fetch this page."})
 
         if not result.get("ok"):
-            # Allowlist denial returns 403; other validation errors 400.
-            if result.get("code") == "host_not_allowed":
+            # Allowlist or block-list denial returns 403; other validation errors 400.
+            if result.get("code") in ("host_not_allowed", "host_blocked"):
                 return self._send_json(403, result)
             return self._send_json(400, result)
 
@@ -25208,8 +25302,8 @@ class Handler(BaseHTTPRequestHandler):
         # of a split with %LOCALAPPDATA%.
         try:
             video_id = page_extractor.persist_page_yoink(
-                _get_index(), result, topic=shelf, data_root=DESKTOP_ROOT,
-                topic_classifier=_route_topic)
+                idx, result, topic=shelf, data_root=DESKTOP_ROOT,
+                topic_classifier=_route_topic, actor=actor, policy=policy)
             result["video_id"] = video_id
         except Exception as e:
             log.warning("/extract/page persist failed: %s", e)
@@ -25228,16 +25322,29 @@ class Handler(BaseHTTPRequestHandler):
         /extract/page. The tab supplies the text. The helper can fetch a
         same-site lead image for the Library thumbnail."""
         url = page_extractor.normalize_page_url(str((body or {}).get("url") or ""))
+        refusal = page_extractor.dispatch_refusal(url) if url else None
+        if refusal:
+            return self._send_json(403, refusal)
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
-        if url and not page_extractor.host_is_allowed(_get_index(), url):
-            return self._send_json(403, page_extractor.host_not_allowed_result(url))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
+        actor = self._page_capture_actor()
+        idx = _get_index()
+        policy = page_extractor.page_site_policy(idx, actor=actor)
+        if url:
+            # Same site rules as /extract/page. The tab supplied the text, so
+            # nothing is fetched here, but refused addresses are never saved.
+            # The helper does not look the name up: a public name that
+            # resolves to a private address is the browser's page, not a fetch.
+            refusal = policy.admit(url)
+            if refusal:
+                status = 403 if refusal["code"] in ("host_not_allowed", "host_blocked") else 400
+                return self._send_json(status, refusal)
         result = page_dom_capture.build_extract_result(body)
         if not result.get("ok"):
             return self._send_json(400, result)
         try:
             video_id = page_extractor.persist_page_yoink(
-                _get_index(), result, data_root=DESKTOP_ROOT, topic_classifier=_route_topic)
+                idx, result, data_root=DESKTOP_ROOT, topic_classifier=_route_topic, actor=actor, policy=policy)
         except Exception as e:
             log.warning("/extract/page/dom persist failed: %s", e)
             video_id = None
@@ -25390,6 +25497,10 @@ class Handler(BaseHTTPRequestHandler):
         """Validate, save any secrets, then apply the rest under _settings_lock.
         The lock is never held while saving a secret: a credential call can
         wait on an OS prompt, and every settings read (/health too) takes it."""
+        if (any(key in body for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"))
+                and self._page_capture_actor() != page_extractor.ACTOR_USER):
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Only the owner can change the page capture rules."})
         if "youtube_pace_seconds" in body and (type(body["youtube_pace_seconds"]) is not int
                                                or not 0 <= body["youtube_pace_seconds"] <= 900):
             return self._send_json(400, {"ok": False, "error": "YouTube pace must be 0 to 900 seconds."})
@@ -25453,7 +25564,10 @@ class Handler(BaseHTTPRequestHandler):
                          "card_image",            # Settings > Library > Card image
                          "relay_url",             # Settings > Capture > Phone inbox
                          "library_mirror_enabled",
-                         "library_mirror_consent")
+                         "library_mirror_consent",
+                         "page_capture_sites",    # 3.20 public|listed
+                         "agent_page_capture",    # 3.20 public|listed
+                         "page_blocked_sites")    # 3.20 block list
         if (
             not any(f in body for f in boolean_fields)
             and not any(f in body for f in integer_fields)
@@ -25498,6 +25612,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if "research_network_sources" in body and not isinstance(body["research_network_sources"], list):
             return self._send_json(400, {"ok": False, "error": "research_network_sources must be a list"})
+        for field, choices in (("page_capture_sites", (page_extractor.SITES_PUBLIC, page_extractor.SITES_LISTED)),
+                               ("agent_page_capture", (page_extractor.AGENT_PUBLIC, page_extractor.AGENT_LISTED))):
+            if field in body and body[field] not in choices:
+                return self._send_json(400, {
+                    "ok": False, "error": f"{field} must be one of: {', '.join(choices)}"})
+        if "page_blocked_sites" in body:
+            try:
+                body = {**body, "page_blocked_sites": page_extractor.validate_blocked_sites(body["page_blocked_sites"])}
+            except ValueError as e:
+                return self._send_json(400, {"ok": False, "error": f"page_blocked_sites: {e}"})
         if "scrapecreators_daily_credit_cap" in body:
             cap = body["scrapecreators_daily_credit_cap"]
             if type(cap) is not int or not 1 <= cap <= 500:
@@ -25576,6 +25700,9 @@ class Handler(BaseHTTPRequestHandler):
         data = _read_settings()
         if "research_network_sources" in body:
             data["research_network_sources"] = research.normalize_consent(body["research_network_sources"])
+        for field in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"):
+            if field in body:
+                data[field] = body[field]
         if "scrapecreators_daily_credit_cap" in body:
             data["scrapecreators_daily_credit_cap"] = body["scrapecreators_daily_credit_cap"]
         if "scrapecreators_key" in body:
@@ -25779,10 +25906,14 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": False, "error": "topics write failed"})
         data["updated_at"] = _now_iso()
         try:
+            choices = {}
             if "usage_sharing" in body:
-                _write_settings(data, usage_choice=body["usage_sharing"])
-            else:
-                _write_settings(data)
+                choices["usage_choice"] = body["usage_sharing"]
+            page_choices = {key: body[key] for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites")
+                            if key in body}
+            if page_choices:
+                choices["page_choices"] = page_choices
+            _write_settings(data, **choices)
         except OSError as e:
             log.warning("settings write failed: %s", e)
             return self._send_json(200, {"ok": False, "error": "settings write failed"})
@@ -27285,7 +27416,7 @@ class Handler(BaseHTTPRequestHandler):
                           "Grab it again from the original page.")})
         body = {"url": url}
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
         if isinstance(interval, int) and interval > 0:
             body["interval"] = interval
         log.info("POST /yoinks/%s/reyoink -> re-extract %s", video_id, url)
@@ -28067,6 +28198,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_writing_style_anchor_modify(bare, body)
         if bare == "/extract/page":
             return self._handle_extract_page(body)
+        if bare == "/detect":
+            return self._handle_detect()
         if bare == "/extract/page/dom":
             return self._handle_extract_page_dom(body)
         if bare == "/extract/page/allowlist":
@@ -28723,7 +28856,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = (body.get("url") or "").strip()
         canonical, platform = _normalize_any_url(raw)
         if platform == "hn" and hn_extractor.item_id(raw):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
         if not canonical:
             return self._send_json(400, {
                 "ok": False,

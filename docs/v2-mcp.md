@@ -1671,7 +1671,7 @@ Arguments: `url`. The registry schema in `tools/list` defines required fields an
 
 ### uoink_page
 
-Capture an allowed page as a yoink. Crawl4AI renders the page locally when available. The static fallback saves Markdown without a screenshot. The user approves additional hosts in the dashboard. The defaults are youtube.com, youtu.be, x.com and twitter.com. The saved item has `source_type='page'`.
+Capture a web page as a yoink. Agents save only from the sites listed in the dashboard by default (`host_not_allowed`, whose message names the setting). When the user sets `agent_page_capture` to `public`, any public http or https page on the usual web port saves. The user can also block sites (`host_blocked`), and agents may run at most 4 page saves at once (`busy`). A site that is not listed must use port 80 or 443 (`port_not_allowed`). Private DNS answers are refused. Unlisted hosts also face own-address checks (`unsupported_source`). The helper saves static Markdown. Use the extension on the open tab when the page needs JavaScript. The list defaults are youtube.com, youtu.be, x.com and twitter.com. The saved item has `source_type='page'`.
 
 Arguments: `url`, `render_mode`, `include_screenshot`, `follow_links_depth`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1726,7 +1726,7 @@ already-saved posts, and repeat imports leave queued posts waiting once.
 
 ### list_allowed_sites
 
-List the user's allowed hostnames. Default seeds (youtube.com, youtu.be, x.com, twitter.com) are pre-added by migration 0015 and removable like any other entry.
+List the user's listed hostnames. The user's own saves from the dashboard and extension may also come from other public sites; agents keep to this list unless the user sets `agent_page_capture` to `public`. Default seeds (youtube.com, youtu.be, x.com, twitter.com) are pre-added by migration 0015 and removable like any other entry.
 
 Arguments: `active_only`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1738,7 +1738,7 @@ Arguments: `url_pattern`. The registry schema in `tools/list` defines required f
 
 ### remove_allowed_site
 
-Remove a hostname or wildcard pattern from the allowlist.
+Returns `consent_required`. The owner removes the rule in dashboard Settings.
 
 Arguments: `url_pattern`. The registry schema in `tools/list` defines required fields and bounds.
 

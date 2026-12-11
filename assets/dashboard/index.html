@@ -3538,6 +3538,7 @@
     @media (max-width: 600px) {
       .activity-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
       .activity-row-actions .button:focus-visible { outline-offset: -2px !important; }
+      #pageCaptureSites:focus-visible, #agentPageCapture:focus-visible { outline-offset: -2px !important; }
       .activity-drawer { padding: 20px; }
     }
 
@@ -6960,6 +6961,24 @@
 
             <div class="setting-block">
               <h2>Sites Uoink works on</h2>
+              <div class="field-group">
+                <label for="pageCaptureSites">Pages you save</label>
+                <select class="field" id="pageCaptureSites" aria-describedby="pageCaptureSitesHelp pageCaptureSitesSaveStatus">
+                  <option value="public">Any public site</option>
+                  <option value="listed">Listed sites only</option>
+                </select>
+                <p class="setting-copy" id="pageCaptureSitesHelp">Applies to dashboard and extension saves. Choosing listed sites only also limits agents.</p>
+                <div class="setting-feedback"><span class="setting-status" id="pageCaptureSitesSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="pageCaptureSitesSaveRetry" type="button" data-setting-retry="pageCaptureSites">Retry save</button></div>
+              </div>
+              <div class="field-group">
+                <label for="agentPageCapture">Pages agents save</label>
+                <select class="field" id="agentPageCapture" aria-describedby="agentPageCaptureHelp agentPageCaptureSaveStatus">
+                  <option value="listed">Listed sites only</option>
+                  <option value="public">Any public site</option>
+                </select>
+                <p class="setting-copy" id="agentPageCaptureHelp">Applies to AI tools, the CLI, phone inbox and other apps. The restriction above always applies.</p>
+                <div class="setting-feedback"><span class="setting-status" id="agentPageCaptureSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="agentPageCaptureSaveRetry" type="button" data-setting-retry="agentPageCapture">Retry save</button></div>
+              </div>
               <p class="setting-copy" id="allowedSitesStatus">Checking site permissions...</p>
               <div class="badge-row" id="defaultSitesList"></div>
               <div class="site-list" id="allowedSitesList" aria-describedby="allowedSitesListSaveStatus"></div>
@@ -6969,7 +6988,7 @@
               <div class="setting-feedback"><span class="setting-status" id="allowedSitePatternSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="allowedSitePatternSaveRetry" type="button" data-setting-retry="allowedSitePattern">Retry save</button></div>
                 <button class="button" type="button" id="addAllowedSite">Add</button>
               </div>
-              <p class="setting-copy">Uoink only works on sites you've enabled. Right-click any page and choose "Uoink this page"; if the site needs permission, the extension asks first.</p>
+              <p class="setting-copy">For pages that need JavaScript or a sign-in, right-click the open page and choose "Uoink this page". The extension asks for permission when needed.</p>
             </div>
 
             <div class="setting-block">
@@ -13234,7 +13253,9 @@
     async function detectCaptureUrl(url) {
       const token = await getToken();
       const res = await fetch(`/detect?url=${encodeURIComponent(url)}`, {
-        headers: { "X-Uoink-Token": token },
+        method: "POST",
+        headers: { "X-Uoink-Token": token, "Content-Type": "application/json" },
+        body: "{}",
       });
       return res.json();
     }
@@ -20675,7 +20696,7 @@
             </div>
           `;
         }).join("")
-        : emptyPanelRow("No extra sites yet.", "Defaults are already listed above. Add a domain when page capture is ready.");
+        : emptyPanelRow("No extra sites yet.", "Add a site to allow page saves when using this list.");
     }
 
     // The pattern to save from what was typed or pasted. The allowlist
@@ -21133,6 +21154,8 @@
       autoUoinkToggle: ["auto_uoink_enabled", false],
       sourceAvailabilityToggle: ["source_availability_check_enabled", true],
       fxtwitterToggle: ["fxtwitter_enrichment_enabled", false],
+      pageCaptureSites: ["page_capture_sites", "public"],
+      agentPageCapture: ["agent_page_capture", "listed"],
       rediscoverShelvesToggle: ["rediscover_shelves_enabled", true],
       outputFolder: ["output_dir", ""],
       defaultEvidenceSources: ["default_evidence_sources", []],
