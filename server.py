@@ -4013,9 +4013,50 @@ def _caption_track_candidates(metadata: dict, lang: str | None) -> list[dict]:
     return out
 
 
+def _permanent_video_refusal(diagnostic: str) -> str | None:
+    """``blocked`` or ``not_found`` when the text says the video will never be served to this caller."""
+    lower = diagnostic.lower()
+    if any(phrase in lower for phrase in (
+            "this video is private", "private video", "members-only", "members only", "confirm your age",
+            "age-restricted", "age-gated", "age restricted", "age verification", "not available in your country",
+            "unavailable in your country", "not made this video available in your country",
+            "not available in your region", "unavailable in your region", "blocked in your region", "withheld in",
+            "geo-restricted", "geoblocked")):
+        return "blocked"
+    if any(phrase in lower for phrase in (
+            "has been removed", "deleted", "video unavailable", "video is unavailable",
+            "video is no longer available", "http error 404", "http error 410")):
+        return "not_found"
+    return None
+
+
+def _temporary_refusal_signal(line: str) -> bool:
+    return _bot_check_message(line) or bool(re.search(r"\b429\b", line))
+
+
+def _error_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.lstrip().upper().startswith("ERROR:")]
+
+
 def _error_lines_or_text(text: str) -> str:
-    errors = [line.strip() for line in text.splitlines() if line.lstrip().upper().startswith("ERROR:")]
-    return "\n".join(errors) if errors else text
+    """The part of yt-dlp's output that says why it stopped.
+
+    yt-dlp tries several player clients and prints each one's trouble as a
+    WARNING before the ERROR it ends on. A final ERROR that is a permanent
+    refusal (private, age gate, removed) decides alone, so a bot-check warning
+    from an earlier client cannot make a private video look retryable. ERROR
+    lines that name a bot check or a 429 decide next. Otherwise the last ERROR
+    is generic ("Requested format is not available", "Giving up after 3
+    retries") and the warnings are the real reason, so the whole text counts.
+    """
+    errors = _error_lines(text)
+    if not errors:
+        return text
+    if _permanent_video_refusal(errors[-1]):
+        return errors[-1]
+    if any(_temporary_refusal_signal(line) for line in errors):
+        return "\n".join(errors)
+    return text
 
 
 def _bot_check_message(diagnostic: str) -> bool:
@@ -10617,7 +10658,10 @@ def _youtube_429_endpoints(e: BaseException) -> set[str]:
     """Classify each diagnostic so caption warnings cannot hide media 429s."""
     if not isinstance(e, subprocess.CalledProcessError):
         return set()
-    diagnostic = _error_lines_or_text(_subprocess_output(e))
+    stderr = (e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes) else (e.stderr or ""))
+    stdout = (e.output.decode("utf-8", errors="ignore") if isinstance(e.output, bytes) else (e.output or ""))
+    # stdout carries the page's own data (titles, JSON); only its ERROR lines are diagnostics.
+    diagnostic = _error_lines_or_text("\n".join([stderr, *_error_lines(stdout)]))
     if re.search(r"\[twitter(?:\]|:)|https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/",
                  diagnostic + "\n" + str(e.cmd), re.IGNORECASE):
         return set()
@@ -10729,18 +10773,9 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         code = "bot_check"
     else:
         # yt-dlp gives us only its diagnostic for these access restrictions.
-        diagnostic = _error_lines_or_text(_subprocess_output(e)).lower()
-        if any(s in diagnostic for s in ("this video is private", "private video", "members-only",
-                                         "members only", "confirm your age", "age-restricted", "age-gated",
-                                         "age restricted", "age verification", "not available in your country",
-                                         "unavailable in your country", "not made this video available in your country",
-                                         "not available in your region", "unavailable in your region",
-                                         "blocked in your region", "withheld in", "geo-restricted", "geoblocked")):
-            return {"code": "blocked"}
-        if any(s in diagnostic for s in ("has been removed", "deleted", "video unavailable", "video is unavailable",
-                                         "video is no longer available", "http error 404", "http error 410")):
-            return {"code": "not_found"}
-        return {}
+        output = _subprocess_output(e)
+        permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
+        return {"code": permanent} if permanent else {}
     facts = {"code": code}
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
@@ -10848,7 +10883,8 @@ def _source_name_from_error(text: str) -> str:
 
 def _plain_error_from_text(text: str) -> str:
     # Command flags describe the request, not why the source refused it.
-    lower = _error_lines_or_text(text).lower()
+    errors = _error_lines(text)
+    lower = (errors[-1] if errors else text).lower()
     command = next((line for line in text.splitlines() if line.lower().startswith(("command", "yt-dlp "))), "")
     source = _source_name_from_error(lower + "\n" + command)
     if source == "X":
@@ -29920,7 +29956,10 @@ def _resident_youtube_pause() -> dict:
             return {}
     except (KeyError, TypeError, ValueError):
         return {}
-    return {**pause, "seconds_left": max(0, min(pause["seconds_left"], YOUTUBE_BOT_CHECK_COOLDOWN_SEC))}
+    # Only the checked keys travel on: status prints this, and a stray value must not break it.
+    return {"active": True, "until": pause["until"],
+            "seconds_left": max(0, min(pause["seconds_left"], YOUTUBE_BOT_CHECK_COOLDOWN_SEC)),
+            **({"hits": pause["hits"]} if "hits" in pause else {})}
 
 
 def _helper_health_status() -> dict:
@@ -29947,7 +29986,10 @@ def _helper_health_status() -> dict:
     # A socket timeout bounds one read. Even trickling response headers must
     # not keep the CLI waiting beyond the whole probe's deadline.
     worker = threading.Thread(target=probe, daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError as exc:
+        return {"ok": False, "url": url, "error": f"{type(exc).__name__}: {exc}"}
     worker.join(max(0, deadline - time.monotonic()))
     if worker.is_alive():
         return {"ok": False, "url": url, "error": "helper health check timed out"}

@@ -197,6 +197,10 @@ BOT_WARNING = "WARNING: [youtube] Sign in to confirm you're not a bot"
     (BOT_WARNING, "Sign in to confirm your age", "blocked"),
     (CAPTION_WARNING, "", "rate_limited"),
     ("", "Unable to fetch captions: HTTP Error 429", "rate_limited"),
+    # A generic last ERROR does not explain the stop; the warning before it does.
+    (BOT_WARNING, "Requested format is not available. Use --list-formats", "bot_check"),
+    (BOT_WARNING, "Unable to extract player response", "bot_check"),
+    (CAPTION_WARNING, "Giving up after 3 retries", "rate_limited"),
 ])
 def test_terminal_video_refusal(warning, error, code, monkeypatch):
     exc = subprocess.CalledProcessError(1, ["yt-dlp", YT], stderr=warning,
@@ -427,3 +431,33 @@ def test_missing_launcher_path_is_never_copied_into_the_error(monkeypatch):
             server._run_subprocess(cmd, check=True, stderr=subprocess.PIPE)
         assert caught.value.filename == expected
         assert "fixture-user" not in str(caught.value)
+
+
+def test_two_error_lines_end_on_the_permanent_refusal():
+    for first in ("Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests",
+                  "Sign in to confirm you're not a bot"):
+        exc = subprocess.CalledProcessError(
+            1, ["yt-dlp", YT], stderr=f"ERROR: [youtube] {first}\nERROR: [youtube] abcdefghijk: This video is private")
+        assert server._video_refusal_facts(exc) == {"code": "blocked"}
+        assert not server._is_youtube_bot_check(exc) and not server._is_youtube_block(exc)
+        assert "private" in server._plain_error_from_text(exc.stderr).lower()
+
+
+def test_page_data_on_stdout_is_not_a_rate_limit():
+    exc = subprocess.CalledProcessError(1, ["yt-dlp", YT], output='{"title": "HTTP Error 429 explainer"}', stderr="")
+    assert not server._is_youtube_rate_limit(exc) and server._video_refusal_facts(exc) == {}
+
+
+def test_warning_only_bot_check_still_starts_the_cooldown_path():
+    exc = subprocess.CalledProcessError(
+        1, ["yt-dlp", YT], stderr=BOT_WARNING + "\nERROR: [youtube] abcdefghijk: Requested format is not available")
+    assert server._is_youtube_bot_check(exc) and server._is_youtube_block(exc)
+
+
+def test_status_pause_drops_unchecked_keys(monkeypatch):
+    pause = {"active": True, "until": "2026-01-01T10:00:00+00:00", "seconds_left": 10, "hits": 3,
+             "extra": float("nan")}
+    monkeypatch.setattr(server, "_helper_health_status",
+                        lambda: {"ok": True, "payload": {"ok": True, "youtube_bot_check": pause}})
+    assert server._resident_youtube_pause() == {
+        "active": True, "until": "2026-01-01T10:00:00+00:00", "seconds_left": 10, "hits": 3}
