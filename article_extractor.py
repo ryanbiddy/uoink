@@ -22,7 +22,8 @@ from urllib.parse import quote, urljoin, urlsplit
 ENGINE = "readability_stdlib"
 # 2 (3.18): code languages, images, figure and table captions, footnotes, math,
 # layout tables, Q&A pages, robot checks and paywall teasers.
-VERSION = "2"
+# 3 (3.20): preserve visible main landmarks inside page-layout wrappers.
+VERSION = "3"
 MAX_INPUT = 8 * 1024 * 1024
 MAX_NODES = 40000
 MAX_DEPTH = 80
@@ -287,14 +288,27 @@ def _prepare(doc):
         a = node.attrs
         hidden = ("hidden" in a or a.get("aria-hidden") == "true" or
                   re.search(r"display\s*:\s*none|visibility\s*:\s*hidden", a.get("style", ""), re.I))
-        # Root classes carry skin and feature flags ("main-menu-pinned-disabled"),
-        # not a content role. Readability never strips <body> as unlikely either.
         noise = (node.tag in _NOISE or a.get("role") in {"navigation", "complementary", "menu", "contentinfo"}
-                 or (node.tag not in {"html", "body"} and _UNLIKELY.search(node.hint))
                  # Line numbers beside highlighted code are not part of the code.
                  or _GUTTER.search(a.get("class", "")) is not None
                  or (node.tag == "td" and "gutter" in a.get("class", "").split()))
         node.excluded = bool((node.parent and node.parent.excluded) or hidden or noise or node.tag in _HIDDEN or node.tag == "head")
+
+    # Layout wrappers can mention "footer" or "sidebars" while containing the
+    # whole page. Preserve a visible main landmark and its ancestors from the
+    # class-name heuristic. Hidden content and semantic chrome still win.
+    main_containers = set()
+    for node in reversed(doc.nodes):
+        if not node.excluded and (node.tag == "main" or node.attrs.get("role") == "main" or node in main_containers):
+            main_containers.add(node)
+            if node.parent is not None:
+                main_containers.add(node.parent)
+    for node in doc.nodes:
+        # Root classes carry skin and feature flags ("main-menu-pinned-disabled"),
+        # not a content role. Readability never strips <body> as unlikely either.
+        unlikely = (node.tag not in {"html", "body"} and node not in main_containers
+                    and _UNLIKELY.search(node.hint))
+        node.excluded = bool(node.excluded or (node.parent and node.parent.excluded) or unlikely)
     for node in reversed(doc.nodes):
         if node.excluded:
             continue

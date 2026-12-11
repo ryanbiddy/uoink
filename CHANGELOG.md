@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Page saves keep the article when a site uses footer or sidebar names for its page layout, including arXiv and MDN. Hidden text and navigation are still excluded.
+
 - Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
 - Saving a video from another site again keeps its stored words and comments when the site's captions have none.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
