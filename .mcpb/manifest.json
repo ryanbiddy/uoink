@@ -60,7 +60,7 @@
   "tools": [
     {
       "name": "uoink_video",
-      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata."
+      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches."
     },
     {
       "name": "uoink_playlist",

@@ -6,10 +6,10 @@ Use `has` before a batch to find the links you still need to save. A single save
 
 | Command | What it does |
 |---|---|
-| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf` and `--text`. |
+| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete` and `--text`. |
 | `shelves counts` | Counts live items on each shelf, largest first. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
-| `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save. |
+| `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save or `--light` for a video without screenshots. |
 | `note TEXT` | Saves a note with an optional `--title`. |
 | `call TOOL` | Invokes a registry tool with typed arguments. |
 | `tools` | Lists the tools. Add `--json` for their input schemas or `--toolset` to select an inventory. |
@@ -38,7 +38,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
 | 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
-| 3 | Missing link | At least one input to `has` is missing. The lookup itself succeeded. |
+| 3 | Missing link | At least one input to `has` is missing. With `--complete`, at least one input lacks a complete save. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
@@ -53,7 +53,7 @@ uoink has https://example.test/tides --shelf Research
 ```
 
 ```json
-{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "items": []}], "summary": {"checked": 1, "saved": 0, "missing": 1, "items": 0, "by_shelf": {}}}
+{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "complete": false, "items": []}], "summary": {"checked": 1, "saved": 0, "partial": 0, "missing": 1, "items": 0, "by_shelf": {}}}
 ```
 
 With `https://example.test/tides` in `links.txt`:
@@ -71,7 +71,11 @@ saved | Research | Story 4999 [4999]
 not saved | https://example.test/missing
 ```
 
-JSON lists all matching items, including separate X text and video saves. Each item has `item_id`, `title`, `shelf`, `source_type` and `saved_at`. Text prints the first match per input. The format of `saved_at` follows the save type. The summary counts input links under `checked`, `saved` and `missing`. `items` counts distinct saved items. `by_shelf` counts each matched item once on its shelf, even when several input links match it. An unrecognizable link has a null key and a note.
+JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item and `complete: true` when at least one match is complete. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it.
+
+For example, suppose the only match for `https://youtu.be/abcdefghijk` is a saved video with screenshots and no spoken words. Its item reports `"completeness": "partial"` and `"missing": ["transcript"]`. Running `uoink has https://youtu.be/abcdefghijk` exits 0. Adding `--complete` exits 3 and moves the link from `saved` to `missing` in the summary. The link itself still has `saved: true`, so the runner can distinguish a retry from a first save. Pass `complete_only: true` to `uoink_has` for the same counts.
+
+The summary's `partial` count includes every saved link without a complete match, including links whose only matches are empty or unknown. `items` counts distinct matched items. `by_shelf` counts each matched item once on its shelf, even when several input links match it. An unrecognizable link has a null key and a note.
 
 YouTube, X, Reddit and Hacker News links match by source ID. Web links match across HTTP and HTTPS, default ports, a leading www, trailing slashes, fragments and tracking parameters. Other query parameters and path capitalization matter. A redirected page can match either the pasted or final URL.
 
@@ -81,6 +85,12 @@ uoink shelves counts
 ```
 
 Counts include unshelved items under the library's fallback name, usually Uncategorized.
+
+## Save a video for research
+
+Use `uoink capture https://youtu.be/abcdefghijk --light` for the metadata and full transcript. When comments are available, Uoink writes up to 20 to `top-comments.json`. Uoink tries captions first and uses the local transcription fallback allowed by your settings. Light saves skip screenshots, contact sheets and the raw comments dump. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
+
+With `uoink call` or MCP, pass `detail=light` to `uoink_video` or `uoink_url`. The video save result reports `detail` as `light` or `full`. To make light saves the default for agents and the CLI, set `"agent_default_detail": "light"` in `settings.json`. The default is `"full"`. An explicit `detail` wins for that call.
 
 ## Single-save results
 
@@ -101,7 +111,11 @@ Uoink records the shelf in the library index. X and Hacker News text files stay 
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
 | `partial` | True when the post text landed and the video failed. False for complete, queued and wholly failed saves. |
+| `completeness` | `complete` when the item has its expected content, `partial` when some usable content landed, or `empty` when nothing usable landed. |
+| `missing` | List of gaps in the saved content. A complete item has `[]`. |
 | `retryable` | True when a save fails with a bot check, rate limit, network error or busy capture. A partial save uses the video failure's value. |
+
+`missing` can include `transcript` for a video or podcast with zero spoken words, `thread` for a cut-off X post or incomplete chain, `video` for a post whose video failed, and `body` for a page or thread with no text. A light video save with its transcript can be complete without screenshots or comments.
 
 On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals include `retry_after_seconds` only when the process handling the save knows its own cooldown. On partial saves the wait appears in both the top-level and video results.
 
@@ -120,7 +134,7 @@ uoink call uoink_note --args '{"text":"Keep the tide tables","title":"Harbor not
 ```
 
 ```json
-{"ok": true, "video_id": "note_05db097b9cb", "slug": "harbor-notes-05db097b", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_05db097b9cb", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_05db097b9cb", "slug": "harbor-notes-05db097b", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_05db097b9cb", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null, "completeness": "complete", "missing": []}
 ```
 
 **Windows PowerShell 5.1** can strip inner double quotes when invoking native commands. Use pairs for simple values and a file for nested JSON.
@@ -130,7 +144,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_1a84d4cccac", "slug": "harbor-notes-1a84d4cc", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_1a84d4cccac", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_1a84d4cccac", "slug": "harbor-notes-1a84d4cc", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_1a84d4cccac", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null, "completeness": "complete", "missing": []}
 ```
 
 **cmd.exe** also accepts an arguments file. This invocation ran from the folder containing `uoink.cmd`. This example used a UTF-8 file named `arguments.json` containing `{"text":"Read the tide tables","title":"Harbor notes"}`.
@@ -140,7 +154,7 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 ```
 
 ```json
-{"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null}
+{"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null, "completeness": "complete", "missing": []}
 ```
 
 Inline JSON and files must contain an object. Files may include a UTF-8 BOM. Duplicate keys at any nesting level, repeated argument names, NaN, Infinity, -Infinity and numbers that overflow to infinity are usage errors. Malformed JSON supplied to `--args` is also a usage error.
@@ -152,7 +166,7 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 ```
 
 ```json
-{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "partial": false, "retryable": false}
+{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "partial": false, "retryable": false, "completeness": "empty", "missing": []}
 ```
 
 ## Codes by save tool

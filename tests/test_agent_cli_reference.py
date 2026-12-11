@@ -41,3 +41,21 @@ def test_reference_lists_common_save_fields():
     fields = set(re.findall(r"^\| `([a-z_]+)` \|", section, re.M))
     assert "partial" in fields
     assert fields == set(tools.OUTPUT_SCHEMAS["uoink_note"]["allOf"][0]["then"]["required"]) | {"ok"}
+
+
+def test_reference_explains_light_saves_and_complete_lookups():
+    root = Path(__file__).resolve().parents[1]
+    reference = (root / "docs/cli.md").read_text(encoding="utf-8")
+    for term in ("--light", "--complete", "agent_default_detail", "completeness",
+                 "complete_only", "transcript", "thread", "video", "body", "unknown"):
+        assert term in reference
+    mcp_doc = (root / "docs/v2-mcp.md").read_text(encoding="utf-8")
+    for tool in ("uoink_video", "uoink_url"):
+        section = mcp_doc.split(f"### {tool}\n", 1)[1].split("\n### ", 1)[0]
+        assert "detail=light" in section
+        assert "detail=light" in tools.TOOL_REGISTRY[tool].description
+        schema = tools.client_input_schema(tools.TOOL_REGISTRY[tool].input_schema, tool)
+        assert "agent_default_detail" in schema["properties"]["detail"]["description"]
+    for path in ("skills/uoink", "agent-kit/skills/uoink", "agent-kit/plugins/uoink/skills/uoink"):
+        skill = (root / path / "SKILL.md").read_text(encoding="utf-8")
+        assert "detail=light" in skill and "complete_only" in skill

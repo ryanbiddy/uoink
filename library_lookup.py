@@ -79,28 +79,124 @@ def _shelf_match_key(name):
     return shelf_router.shelf_key(" ".join(str(name or "").split()))
 
 
+def _object(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def video_capture_facts(sidecar):
+    """Small facts for the index. A caption timestamp alone isn't speech."""
+    if "transcript" not in sidecar and sidecar.get("source_type") not in (None, "video", "short_video", "episode"):
+        return {}
+    return {
+        "has_transcript_words": any(isinstance(entry, dict) and str(entry.get("text") or "").strip()
+                                    for entry in sidecar.get("transcript") or []),
+        "has_supporting_content": bool(sidecar.get("description") or sidecar.get("screenshots")
+                                       or sidecar.get("media_file") or sidecar.get("comments")),
+        **({"x_text": sidecar["x_text"]} if sidecar.get("x_text") else {}),
+        **({"long_video_mode": "agent_light"} if sidecar.get("long_video_mode") == "agent_light" else {}),
+    }
+
+
+def is_light_capture(row):
+    return bool(row) and _object(row.get("metadata_json")).get("long_video_mode") == "agent_light"
+
+
+_INDEXED_WORDS = """EXISTS (SELECT 1 FROM citations c WHERE c.video_id=y.video_id
+    AND c.kind='transcript_chunk' AND trim(c.text, char(9,10,11,12,13,32,160)) <> '')"""
+
+
+def saved_item_completeness(row, get_index):
+    """For an old row, use the same positive citation evidence as a batch lookup."""
+    meta = _object(row.get("metadata_json"))
+    words = False
+    if ("metadata_json" in row and "has_transcript_words" not in meta and "has_body" not in meta
+            and row.get("source_type") not in ("note", "image")):
+        try:
+            with get_index().read_snapshot() as conn:
+                evidence = conn.execute(f"SELECT {_INDEXED_WORDS} FROM yoinks y WHERE y.video_id=?",
+                                        (row["video_id"],)).fetchone()
+                words = bool(evidence and evidence[0])
+        except (OSError, sqlite3.Error):
+            pass
+    return item_completeness(row, meta, indexed_words=words)
+
+
+def item_completeness(row, metadata=None, *, indexed_words=False):
+    """Assess the indexed evidence, using the same rules after a save and on lookup."""
+    if not row:
+        return {"completeness": "empty", "missing": []}
+    meta = _object(row.get("metadata_json")) if metadata is None else metadata
+    kind = row["source_type"] or "video"
+    posts = _object(meta.get("x_capture")).get("posts")
+    posts = [post for post in posts if isinstance(post, dict)] if isinstance(posts, list) else []
+    media = kind in ("video", "short_video", "episode", "podcast") or "has_transcript_words" in meta or indexed_words
+    missing = []
+    health = _object(row["health_score_json"]) if "health_score_json" in row.keys() else {}
+    usable = (meta.get("has_supporting_content") is True or health.get("screenshots") == "ok"
+              or str(health.get("comments") or "").startswith("ok"))
+    if media:
+        body = True if indexed_words else meta.get("has_transcript_words")
+        if body is None and health.get("transcript") in ("missing", "no audio", "no speech"):
+            body = False
+        if body is False:
+            missing.append("transcript")
+    elif kind in ("page", "x_article", "x_thread", "reddit_thread", "hn_thread"):
+        body = meta.get("has_body")
+        if posts:
+            body = any(str(post.get("text") or "").strip() or str(_object(post.get("quote")).get("text") or "").strip()
+                       for post in posts)
+            usable |= any(post.get("media") for post in posts)
+        elif body is None and type(meta.get("article_text_length")) is int:
+            body = meta["article_text_length"] > 0
+        elif body is None and type(meta.get("comments_captured")) is int and meta["comments_captured"] > 0:
+            body = True
+        if body is False:
+            missing.append("body")
+    else:
+        # Note and image writers validate their contents before indexing.
+        body = True if kind in ("note", "image") else None
+    cut = meta.get("text_cut_off")
+    marker = _object(meta.get("x_text"))
+    if ((cut and not _object(cut).get("saved_as"))
+            or marker.get("text_completeness") == "truncated" or marker.get("quote_complete") is False
+            or any(post.get("text_completeness") == "truncated"
+                   or _object(post.get("quote")).get("text_completeness") == "truncated"
+                   or (post.get("missing_parent") and
+                       _object(post["missing_parent"]).get("reason") != "outside same-author scope")
+                   for post in posts)):
+        missing.append("thread")
+    if meta.get("video_failed") is True:
+        missing.append("video")
+    if missing:
+        status = "empty" if body is False and not usable else "partial"
+    else:
+        status = "complete" if body is True else "unknown"
+    return {"completeness": status, "missing": missing}
+
+
 def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
     from uoink_core.storage import read_checked_json
     matches = {key: [] for key in wanted if key}
     roots = None
-    want_web = any(key.startswith("url:") for key in matches)
+    wanted_web = {key for key in matches if key.startswith("url:")}
     for row in rows:
         if shelf is not None and _shelf_match_key(row["shelf"]) != _shelf_match_key(shelf):
             continue
-        try:
-            meta = json.loads(row["metadata_json"] or "{}")
-        except (ValueError, TypeError):
-            meta = {}
-        meta = meta if isinstance(meta, dict) else {}
+        meta = _object(row["metadata_json"])
         links = _stored_links(meta)
         if (row["source_type"] in ("video", "short_video")
                 and (row["platform"] == "youtube" or (not links and not row["platform"]))
                 and re.fullmatch(r"[A-Za-z0-9_-]{11}", row["item_id"])):
             links.append(row["item_id"])
         keys = {shelf_router.lookup_key(link) for link in links}
-        needs_sidecar = (not links or (row["source_type"] == "page" and not meta.get("final_url")
-                                       and not meta.get("fetched_url")))
-        if (want_web and needs_sidecar and row["source_type"] != "note" and row["sidecar_path"]
+        needs_sidecar = (not links or (row["source_type"] == "page" and "has_body" not in meta
+                                       and not meta.get("final_url") and not meta.get("fetched_url")))
+        if (wanted_web - keys and needs_sidecar and row["source_type"] != "note" and row["sidecar_path"]
                 and not any(key and not key.startswith("url:") for key in keys)):
             path = Path(row["sidecar_path"])
             if path.is_absolute() and path.suffix.lower() == ".json":
@@ -119,11 +215,12 @@ def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
                             pass
                         break
         for key in keys & matches.keys():
-            matches[key].append({field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")})
+            item = {field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")}
+            matches[key].append({**item, **item_completeness(row, meta, indexed_words=bool(row["indexed_words"]))})
     return matches
 
 
-def lookup_library(urls=None, *, shelf=None, resolve_sidecar_roots=sidecar_roots):
+def lookup_library(urls=None, *, shelf=None, complete_only=False, resolve_sidecar_roots=sidecar_roots):
     """Look up links in input order, or count items per shelf when urls is None."""
     root = isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
@@ -134,7 +231,11 @@ def lookup_library(urls=None, *, shelf=None, resolve_sidecar_roots=sidecar_roots
     else:
         query = (f"SELECT {select}, video_id AS item_id, title, COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
                  "platform, yoinked_at AS saved_at, "
-                 "metadata_json, sidecar_path FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
+                 "metadata_json, health_score_json, sidecar_path, CASE WHEN source_type IN ('note','image') THEN 0 "
+                 "WHEN json_valid(metadata_json) AND "
+                 "coalesce(json_type(metadata_json, '$.has_transcript_words'), json_type(metadata_json, '$.has_body')) "
+                 f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words "
+                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
     try:
         rows = _lookup_rows(root / "index.db", query, (fallback,))
     except (sqlite3.Error, OSError) as exc:
@@ -147,8 +248,11 @@ def lookup_library(urls=None, *, shelf=None, resolve_sidecar_roots=sidecar_roots
     distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
         items = matches.get(key, [])
-        results.append({"url": url, "key": key, "saved": bool(items), "items": items,
+        complete = any(item["completeness"] == "complete" for item in items)
+        results.append({"url": url, "key": key, "saved": bool(items), "complete": complete, "items": items,
                         **({} if key else {"note": "No lookup key for this link."})})
-    saved = sum(r["saved"] for r in results)
+    saved = sum(r["complete" if complete_only else "saved"] for r in results)
+    partial = sum(r["saved"] and not r["complete"] for r in results)
     return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
-            "missing": len(urls) - saved, "items": len(distinct), "by_shelf": dict(Counter(distinct.values()))}}
+            "missing": len(urls) - saved, "partial": partial, "items": len(distinct),
+            "by_shelf": dict(Counter(distinct.values()))}}

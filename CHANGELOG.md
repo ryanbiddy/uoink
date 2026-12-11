@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
+- Set `agent_default_detail` to `light` to use light video saves by default in the CLI and MCP.
+- Single saves report whether the item is complete and which content is missing.
+- Use `uoink has --complete` or pass `complete_only: true` to `uoink_has` to find links without a complete save.
 - MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
@@ -19,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Videos with an empty caption segment and no spoken words now qualify for transcription backfill.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.

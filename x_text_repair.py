@@ -340,8 +340,15 @@ def rewrite_video(row: dict, record: dict, *, index=None, lock=None) -> dict:
         if verdict == "longer":
             text = text[:start] + new_body + text[end:]
             write_text_atomic(corpus, text, newline)
+        marker = text_marker(record)
         if index is not None:
             index.update_corpus_text(row["video_id"], content=text)
+            with index.write_transaction() as conn:
+                # The sidecar's marker ends this repair on restart. Update the
+                # indexed copy first, without replacing concurrent metadata.
+                conn.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json, '$.x_text', json(?)) "
+                             "WHERE video_id=? AND deleted_at IS NULL AND json_valid(metadata_json)",
+                             (json.dumps(marker), row["video_id"]))
         meta_path = Path(row.get("sidecar_path") or corpus).parent / "metadata.json"
         metadata = _read_json(meta_path)
         if isinstance(metadata, dict):
@@ -356,13 +363,13 @@ def rewrite_video(row: dict, record: dict, *, index=None, lock=None) -> dict:
                 metadata["description"] = new_body
                 outcome = "fixed"
             # Any other description (longer, or edited by hand) stays as it is.
-            metadata["x_text"] = text_marker(record)
+            metadata["x_text"] = marker
             _write_json(meta_path, metadata)
         sidecar_path = Path(row.get("sidecar_path") or meta_path)
         if sidecar_path != meta_path:  # the reader's copy of the marker
             sidecar = _read_json(sidecar_path)
             if isinstance(sidecar, dict):
-                sidecar["x_text"] = text_marker(record)
+                sidecar["x_text"] = marker
                 _write_json(sidecar_path, sidecar)
     if index is not None:
         _heal_bindings(index, row["video_id"])

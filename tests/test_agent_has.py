@@ -89,7 +89,7 @@ def test_has_file_filter_counts_and_read_only(library, capsys, tmp_path):
     assert cli.main(["has", "--file", str(links)]) == 0
     result = json.loads(capsys.readouterr().out)
     assert [r["url"] for r in result["results"]] == urls
-    assert result["summary"] == {"checked": 7, "saved": 7, "missing": 0, "items": 7,
+    assert result["summary"] == {"checked": 7, "saved": 7, "partial": 7, "missing": 0, "items": 7,
                                  "by_shelf": {"Research": 4, "Media": 2, "Uncategorized": 1}}
     assert {i["item_id"] for i in result["results"][1]["items"]} == {"123", "x_text"}
     assert cli.main(["has", X, WEB, "not a url", "--shelf", "Media"]) == 3
@@ -234,7 +234,7 @@ def test_has_counts_distinct_items_across_url_spellings(library, capsys):
         db.execute("UPDATE yoinks SET topic='Media' WHERE video_id='x_text'")
     assert cli.main(["has", X, "https://twitter.com/i/status/123", YT, YT]) == 0
     assert json.loads(capsys.readouterr().out)["summary"] == {
-        "checked": 4, "saved": 4, "missing": 0, "items": 3, "by_shelf": {"Media": 2, "Research": 1}}
+        "checked": 4, "saved": 4, "partial": 4, "missing": 0, "items": 3, "by_shelf": {"Media": 2, "Research": 1}}
 
 
 def test_has_resolves_configured_sidecar_root(library, tmp_path, monkeypatch, capsys):

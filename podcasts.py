@@ -1868,6 +1868,7 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
         "metadata_json": json.dumps({
             "url": source_url, "platform": "podcast",
             "content_type": "episode",
+            "has_transcript_words": bool(segments),
             "duration_seconds": row.get("duration_seconds"),
             "upload_date": row.get("published_at"),
             "podcast_title": podcast_title,
