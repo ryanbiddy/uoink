@@ -6783,7 +6783,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description=DESCRIPTIONS["uoink_has"],
         input_schema=_schema({
             "urls": {"type": "array", "description": "Links to check, in input order.",
-                     "minItems": 1, "maxItems": 200,
+                     "minItems": 1, "maxItems": 100,
                      "items": {"type": "string", "minLength": 1, "maxLength": 2048}},
             "shelf": {"type": "string", "description": "Limit matches to this shelf (case-insensitive)."},
         }, ["urls"]),

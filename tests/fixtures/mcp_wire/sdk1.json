@@ -5362,7 +5362,7 @@
             "type": "array",
             "description": "Links to check, in input order.",
             "minItems": 1,
-            "maxItems": 200,
+            "maxItems": 100,
             "items": {
               "type": "string",
               "minLength": 1,

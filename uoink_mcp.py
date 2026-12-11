@@ -208,12 +208,13 @@ class RegistryMCP(Server):
             # time, exactly as the v3.9.1 FastMCP tools ran.
             envelope = _call_stdio_registry(name, arguments)
         # Every registry reply leaves through here, so the cap lives here.
-        envelope = uoink_mcp_tools.cap_tool_result(envelope, MCP_RESULT_TEXT_CAP)
-        if name == "uoink_has" and "reply_trimmed" in envelope:
-            # Every input needs its own answer, including misses.
+        if name == "uoink_has" and uoink_mcp_tools._json_len(envelope) > MCP_RESULT_TEXT_CAP:
+            # Every input needs its own answer, including misses, so never trim this one.
             envelope = {"ok": False, "code": "result_too_large",
                         "error": "The complete lookup exceeds the stdio reply limit. "
                                  "Check fewer links, filter by shelf, or use the local CLI."}
+        else:
+            envelope = uoink_mcp_tools.cap_tool_result(envelope, MCP_RESULT_TEXT_CAP)
         return mcp_types.CallToolResult(
             content=[mcp_types.TextContent(type="text", text=json.dumps(
                 envelope, ensure_ascii=False, allow_nan=False))],

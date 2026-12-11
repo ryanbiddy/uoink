@@ -1948,7 +1948,9 @@ Check which links are already saved before capturing a batch. YouTube, X, Reddit
 and Hacker News links match by ID. Web links ignore tracking parameters. The
 lookup reads the local library and never fetches a link.
 
-Pass 1 to 200 strings in `urls`, each 1 to 2048 characters long. Add `shelf` to
+Pass 1 to 100 strings in `urls`, each 1 to 2048 characters long. One request
+must also fit the 64 KiB request limit both transports apply, so very long links
+need smaller batches. For a long list, use `uoink has --file`. Add `shelf` to
 limit matches to one shelf. For example, call `uoink_has` with these arguments.
 
 ```json

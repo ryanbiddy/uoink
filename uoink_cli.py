@@ -1383,7 +1383,9 @@ def main(argv=None):
         call_args = arguments(ns) if ns.command == "call" else None
         if ns.command == "call" and ns.tool == "uoink_has":
             # Importing the backend opens server.log next to the index.
-            return emit(registry.call_tool(ns.tool, call_args), text_mode)
+            with redirect_stdout(sys.stderr):
+                payload = registry.call_tool(ns.tool, call_args)
+            return emit(payload, text_mode)
         if ns.command == "research":
             research_action(ns)
         shelves_check(ns)

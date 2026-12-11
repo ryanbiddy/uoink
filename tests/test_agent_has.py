@@ -252,3 +252,18 @@ def test_has_resolves_configured_sidecar_root(library, tmp_path, monkeypatch, ca
     monkeypatch.setenv("UOINK_OUTPUT_DIR", folder.name)
     assert cli.main(["has", "https://example.test/old-final"]) == 0
     assert json.loads(capsys.readouterr().out)["results"][0]["items"][0]["item_id"] == "web_id"
+
+
+def test_has_shelf_filter_ignores_repeated_spaces(library, capsys):
+    """A shelf name typed or stored with a doubled space is still the same shelf."""
+    with index.Index.open(library) as db:
+        for vid, shelf in [("spaced_one", "Side Hustle Ideas"), ("spaced_two", "Micro  Business")]:
+            db.upsert_yoink({"video_id": vid, "slug": vid, "title": vid, "source_type": "page",
+                             "topic": shelf, "yoinked_at": "2026-01-01", "corpus_path": "x.md",
+                             "sidecar_path": "x.json",
+                             "metadata_json": json.dumps({"url": f"https://example.test/{vid}"})}, content="")
+    for url, typed in [("https://example.test/spaced_one", "side  hustle   ideas"),
+                       ("https://example.test/spaced_two", "Micro Business")]:
+        assert cli.main(["has", url, "--shelf", typed]) == 0, typed
+        assert json.loads(capsys.readouterr().out)["summary"]["saved"] == 1
+    assert cli.main(["has", "https://example.test/spaced_one", "--shelf", "Side Hustle"]) == 3

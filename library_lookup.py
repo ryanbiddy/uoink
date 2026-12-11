@@ -74,13 +74,18 @@ def _stored_links(record):
             if isinstance(record.get(k), str) and record[k]]
 
 
+def _shelf_match_key(name):
+    """Saves collapse repeated spaces in a shelf name, so the filter does too."""
+    return shelf_router.shelf_key(" ".join(str(name or "").split()))
+
+
 def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
     from uoink_core.storage import read_checked_json
     matches = {key: [] for key in wanted if key}
     roots = None
     want_web = any(key.startswith("url:") for key in matches)
     for row in rows:
-        if shelf is not None and shelf_router.shelf_key(row["shelf"]) != shelf_router.shelf_key(shelf):
+        if shelf is not None and _shelf_match_key(row["shelf"]) != _shelf_match_key(shelf):
             continue
         try:
             meta = json.loads(row["metadata_json"] or "{}")
