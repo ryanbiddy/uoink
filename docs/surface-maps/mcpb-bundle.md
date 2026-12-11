@@ -59,4 +59,4 @@ instead of hand-editing `claude_desktop_config.json`.
 
 The Claude Desktop bundle sets `UOINK_MCP_TOOLSET=core` and lists its 36 tools.
 The inventory checker verifies the bundle against that set, and verifies the
-full 99-tool registry against the API reference and install receipt.
+full 100-tool registry against the API reference and install receipt.

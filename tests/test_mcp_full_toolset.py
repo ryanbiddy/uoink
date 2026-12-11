@@ -36,7 +36,7 @@ def call(name, args):
     return body
 
 
-@pytest.mark.parametrize("mode,count", [("default", 99), ("full", 99), ("core", 36), ("unknown", 99)])
+@pytest.mark.parametrize("mode,count", [("default", 100), ("full", 100), ("core", 36), ("unknown", 100)])
 def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
     env = _isolated_env(str(tmp_path))
     if mode == "default":
@@ -188,10 +188,10 @@ def test_registry_handlers_run_on_the_event_loop_like_v391(monkeypatch, helper):
 
 
 def test_public_manifest_advertises_full_default():
-    manifest = openapi_bridge.build_well_known("http://example.invalid", version="3.10.0", tool_count=99)
+    manifest = openapi_bridge.build_well_known("http://example.invalid", version="3.10.0", tool_count=100)
     assert manifest["transports"] == ["stdio", "http"]
-    assert manifest["stdio_tool_count"] == 99
-    assert manifest["stdio_toolsets"] == {"full": 99, "core": 36, "search": 9, "research": 7}
+    assert manifest["stdio_tool_count"] == 100
+    assert manifest["stdio_toolsets"] == {"full": 100, "core": 36, "search": 9, "research": 7}
 
 
 def test_inventory_checker_fails_closed_on_missing_tool(monkeypatch):
@@ -278,7 +278,7 @@ def test_http_and_stdio_list_identical_client_schemas(local_backend, monkeypatch
     fields = ("name", "description", "inputSchema")
     assert [{k: t[k] for k in fields} for t in listed] == [
         {k: t[k] for k in fields} for t in stdio]
-    assert len(listed) == len(tools.TOOL_REGISTRY) == 99
+    assert len(listed) == len(tools.TOOL_REGISTRY) == 100
     changed = set()
     for tool in listed:
         schema = tool["inputSchema"]

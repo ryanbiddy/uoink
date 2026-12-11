@@ -253,6 +253,7 @@ Source: "staging\show_capture.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\timed_cues.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\moments.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\shelf_router.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\library_lookup.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\local_embed.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\research.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\research_verify.py"; DestDir: "{app}"; Flags: ignoreversion

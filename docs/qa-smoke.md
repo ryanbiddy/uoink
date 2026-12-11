@@ -30,8 +30,8 @@ python scripts/qa_smoke.py        # anywhere (set PLAYWRIGHT_BROWSERS_PATH yours
    helper fetch only the local fixture page. Every other web fetch fails.
 3. Runs the suites:
    - **api**: health, list, search with timestamp, item details, corpus read,
-     MCP HTTP tool list (99) and a `search_library` call.
-   - **cli**: `uoink status`, `tools` (99/36/9/7 for full/core/search/research),
+     MCP HTTP tool list (100) and a `search_library` call.
+   - **cli**: `uoink status`, `tools` (100/36/9/7 for full/core/search/research),
      `recent`, `search`, `get`.
    - **dashboard**: loads with no console errors, lists every item and kind,
      search finds a spoken phrase and opens the reader at its timestamp, items

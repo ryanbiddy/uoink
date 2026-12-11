@@ -887,7 +887,7 @@ def test_bc2_export_adapter_admits_once_binds_existing_storage_and_bounds_the_lo
     assert spec.input_schema["additionalProperties"] is False
     assert set(spec.input_schema["properties"]) == {"video_id", "start", "end", "excerpt_id", "source_revision",
                                                     "media_revision"}
-    assert len(uoink_mcp_tools.TOOL_REGISTRY) == 99
+    assert len(uoink_mcp_tools.TOOL_REGISTRY) == 100
     previous = uoink_mcp_tools._backend
     uoink_mcp_tools.bind_backend(backend)
     try:
@@ -927,13 +927,13 @@ def test_bc2_export_is_on_stdio_with_the_registry_schema_and_wrapped_response_ch
     from mcp import types as mcp_types
     from tests.test_phase4_stdio import _complete_local_call
     tools = {t.name: t for t in _complete_local_call(uoink_mcp.mcp.list_tools())}
-    assert "export_cited_range" in tools and len(tools) == 99
+    assert "export_cited_range" in tools and len(tools) == 100
     spec = uoink_mcp_tools.TOOL_REGISTRY["export_cited_range"]
     handlers = uoink_mcp.mcp
     listed = _complete_local_call(handler_for(handlers, "tools/list")(
         mcp_types.ListToolsRequest(method="tools/list"))).tools
     wire = {t.name: t for t in listed}
-    assert len(wire) == 99
+    assert len(wire) == 100
     assert wire["export_cited_range"].input_schema == uoink_mcp_tools.client_input_schema(spec.input_schema, spec.name)
     assert wire["export_cited_range"].description == spec.description
     assert wire["export_cited_range"].annotations.read_only_hint is True
@@ -941,8 +941,8 @@ def test_bc2_export_is_on_stdio_with_the_registry_schema_and_wrapped_response_ch
     assert "export_cited_range" in {t["name"] for t in manifest["tools"]}
     assert [t["name"] for t in manifest["tools"]] == list(uoink_mcp_tools.CORE_STDIO_TOOLS)
     doc = (ROOT / "docs" / "v2-mcp.md").read_text(encoding="utf-8")
-    assert "### export_cited_range" in doc and "**36 tools**" in doc and "**99 tools**" in doc
-    assert "99 tools" in (ROOT / "docs" / "v2-api.md").read_text(encoding="utf-8")
+    assert "### export_cited_range" in doc and "**36 tools**" in doc and "**100 tools**" in doc
+    assert "100 tools" in (ROOT / "docs" / "v2-api.md").read_text(encoding="utf-8")
 
     handler = handler_for(handlers, "tools/call")
     previous = uoink_mcp_tools._backend

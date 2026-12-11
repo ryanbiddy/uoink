@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-EXPECTED_TOOL_COUNTS = {"full": 99, "core": 36, "search": 9, "research": 7}
+EXPECTED_TOOL_COUNTS = {"full": 100, "core": 36, "search": 9, "research": 7}
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -124,7 +124,7 @@ def api_checks(client: Client, expect: dict, state: str) -> list[dict]:
         status, data = client.call("/mcp/v1", method="POST", body={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         assert status == 200 and "result" in data, f"tools/list answered {status}: {data}"
         count = len(data["result"].get("tools") or [])
-        assert count == EXPECTED_TOOL_COUNTS["full"], f"MCP HTTP lists {count} tools, expected 99"
+        assert count == EXPECTED_TOOL_COUNTS["full"], f"MCP HTTP lists {count} tools, expected 100"
         status, data = client.call("/mcp/v1", method="POST", body={
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "search_library", "arguments": {"query": phrase, "limit": 3}}})
@@ -169,7 +169,7 @@ def cli_checks(repo: Path, env: dict, expect: dict, state: str) -> list[dict]:
             counts[toolset] = len(data.get("tools") or [])
         assert counts == EXPECTED_TOOL_COUNTS, f"tool counts {counts}, expected {EXPECTED_TOOL_COUNTS}"
         return " / ".join(str(counts[k]) for k in EXPECTED_TOOL_COUNTS)
-    rows.append(_check("cli tools 99/36/9/7", tools))
+    rows.append(_check("cli tools 100/36/9/7", tools))
 
     def recent():
         data = run("recent", "--limit", "5")

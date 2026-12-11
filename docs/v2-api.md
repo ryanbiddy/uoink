@@ -1668,7 +1668,7 @@ Tools currently exposed:
 - `get_transcript_reliability`
 
 The full HTTP/OpenAPI registry is generated from `TOOL_REGISTRY` and contains
-99 tools, including `research_start`, `research_discover`, `research_capture`
+100 tools, including `research_start`, `research_discover`, `research_capture`
 `research_status`, `research_evidence` and `research_publish`. The two Phase 4
 brief tools, `get_library_brief_input` and the
 local-write `publish_library_brief`, joined it on 2026-09-08, run AV-2; the
@@ -1697,7 +1697,7 @@ to `[]`; settings keep only known network kinds and remove duplicates.
 Research tools cannot change it. Reddit search remains deferred even with consent.
 `UOINK_MCP_TOOLSET=research` serves the six research tools plus `uoink_url`.
 
-All 99 registry tools are also available over stdio by default since 3.13.0, with
+All 100 registry tools are also available over stdio by default since 3.13.0, with
 the same handlers and client schemas. Both MCP transports flatten the three
 top-level `oneOf` schemas for client compatibility; the server still validates
 the exact frozen schemas. `UOINK_MCP_TOOLSET=core` keeps 36 core tools.

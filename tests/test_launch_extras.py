@@ -504,7 +504,7 @@ def test_library_paste_opens_sources_for_the_first_podcast_episode():
 def test_extension_suggests_nasa_without_hardcoded_capture():
     script = (ROOT / "extension/setup.js").read_text(encoding="utf-8")
     markup = (ROOT / "extension/setup.html").read_text(encoding="utf-8")
-    assert "all 99 tools" in script
+    assert "all 100 tools" in script
     assert "91" not in script + markup
     assert "NASA" in markup and "public-domain" in markup
     assert "8rABwKRsec4" not in script + markup

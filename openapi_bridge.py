@@ -97,11 +97,17 @@ def _validate_value(value: Any, schema: dict, field: str) -> str | None:
             return f"{field} must be at most {maximum}"
 
     if isinstance(value, str):
+        min_length = schema.get("minLength")
+        if isinstance(min_length, int) and len(value) < min_length:
+            return f"{field} must be at least {min_length} characters"
         max_length = schema.get("maxLength")
         if isinstance(max_length, int) and len(value) > max_length:
             return f"{field} must be at most {max_length} characters"
 
     if isinstance(value, list):
+        min_items = schema.get("minItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            return f"{field} must contain at least {min_items} items"
         max_items = schema.get("maxItems")
         if isinstance(max_items, int) and len(value) > max_items:
             return f"{field} must contain at most {max_items} items"

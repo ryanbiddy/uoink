@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import redirect_stdout
 import json
 import math
 import os
@@ -191,7 +190,7 @@ def parser():
     connect.add_argument("--manifest", type=Path, help="unpacked Uoink MCPB manifest for windows-odr")
     connect.add_argument("--deeplink", action="store_true", help="print a Cursor or VS Code install link")
     connect.add_argument("--toolset", choices=TOOLSETS, default=None,
-                         help="tools to serve: full (99), core (36), search (9) or research (7); default full, core for Cursor")
+                         help="tools to serve: full (100), core (36), search (9) or research (7); default full, core for Cursor")
     skill = command("skill", help="find or install the Uoink agent skill")
     skill_sub = skill.add_subparsers(dest="skill_command", required=True)
     skill_sub.add_parser("path", help="print where the skill files are")
@@ -481,155 +480,29 @@ def cues_text(payload):
     return "\n".join(head + rows)
 
 
-def _lookup_rows(path, query, params):
-    """Read a committed snapshot without creating WAL files on an idle library."""
-    wal = path.with_name(path.name + "-wal")
-    uri = path.resolve().as_uri() + "?mode=ro"
-    shm = path.with_name(path.name + "-shm")
-    journal = path.with_name(path.name + "-journal")
-
-    def select(options):
-        with closing(sqlite3.connect(uri + options, uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            return db.execute(query, params).fetchall()
-    def version():
-        stat = path.stat()
-        return stat.st_mtime_ns, stat.st_size, stat.st_ino
-
-    for attempt in range(2):
-        if wal.exists() and shm.exists():
-            return select("")
-        if wal.exists() or journal.exists():
-            continue  # A detached journal may hold changes missing from the main file.
-        before = version()
-        try:
-            rows = select("&immutable=1")
-        except sqlite3.DatabaseError:
-            if attempt:
-                raise
-            continue
-        if before == version() and not wal.exists() and not journal.exists():
-            return rows
-    if wal.exists() and shm.exists():
-        return select("")
-    raise sqlite3.OperationalError("Cannot read a stable library snapshot. Retry the lookup.")
-
-
-def _json_object(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def _lookup_sidecar_roots(data_root):
-    import _platform
-    binding = isolation.current_binding()
-    if binding:
-        return (binding.output_dir, data_root / "Podcasts")
-    desktop = _platform.desktop_dir()
-    roots = [data_root / "output", data_root / "Podcasts", desktop / "Uoink", desktop / "Yoink"]
-    for configured in (os.getenv("UOINK_OUTPUT_DIR") or os.getenv("YOINK_OUTPUT_DIR"),
-                       _json_object(data_root / "settings.json").get("output_dir")):
-        if isinstance(configured, str) and configured:
-            roots.append(Path(configured).expanduser())
-    return roots
-
-
-def _stored_links(record):
-    return [record.get(k) for k in ("url", "source_url", "original_url", "webpage_url", "final_url", "fetched_url")
-            if isinstance(record.get(k), str) and record[k]]
-
-
-def _lookup_items(rows, wanted, shelf, data_root):
-    import shelf_router
-    from uoink_core.storage import read_checked_json
-    matches = {key: [] for key in wanted if key}
-    roots = None
-    want_web = any(key.startswith("url:") for key in matches)
-    for row in rows:
-        if shelf is not None and shelf_router.shelf_key(row["shelf"]) != shelf_router.shelf_key(shelf):
-            continue
-        try:
-            meta = json.loads(row["metadata_json"] or "{}")
-        except (ValueError, TypeError):
-            meta = {}
-        meta = meta if isinstance(meta, dict) else {}
-        links = _stored_links(meta)
-        if (row["source_type"] in ("video", "short_video")
-                and (row["platform"] == "youtube" or (not links and not row["platform"]))
-                and re.fullmatch(r"[A-Za-z0-9_-]{11}", row["item_id"])):
-            links.append(row["item_id"])
-        keys = {shelf_router.lookup_key(link) for link in links}
-        needs_sidecar = (not links or (row["source_type"] == "page" and not meta.get("final_url")
-                                       and not meta.get("fetched_url")))
-        if (want_web and needs_sidecar and row["source_type"] != "note" and row["sidecar_path"]
-                and not any(key and not key.startswith("url:") for key in keys)):
-            path = Path(row["sidecar_path"])
-            if path.is_absolute() and path.suffix.lower() == ".json":
-                if roots is None:
-                    # A sidecar path is stored as the folder was configured, which
-                    # can be a link to the resolved folder. Accept either spelling.
-                    roots = list(dict.fromkeys(form for root in _lookup_sidecar_roots(data_root)
-                                               for form in (root.absolute(), root.resolve())))
-                for root in roots:
-                    if path.is_relative_to(root):
-                        try:
-                            sidecar = read_checked_json(root, path)
-                            if isinstance(sidecar, dict):
-                                keys.update(shelf_router.lookup_key(link) for link in _stored_links(sidecar))
-                        except (ValueError, OSError):
-                            pass
-                        break
-        for key in keys & matches.keys():
-            matches[key].append({field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")})
-    return matches
+    from library_lookup import sidecar_roots
+    return sidecar_roots(data_root)
 
 
 def lookup_command(ns):
-    import _platform
+    from library_lookup import lookup_library
     import shelf_router
-    counts = ns.command == "shelves"
-    if not counts:
-        urls = list(ns.urls)
-        if ns.file:
-            try:
-                lines = ns.file.read_text(encoding="utf-8-sig").splitlines()
-            except (OSError, UnicodeError) as exc:
-                raise UsageError(f"cannot read link file: {exc}") from exc
-            urls.extend(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
-        if not urls:
-            raise UsageError("provide at least one URL or a file containing links")
-        if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
-            raise UsageError("--shelf must be a valid shelf name")
-    root = isolation.data_root(_platform.user_data_dir())
-    topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
-    fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
-    select = "coalesce(nullif(trim(topic), ''), ?) AS shelf"
-    if counts:
-        query = f"SELECT {select}, count(*) AS count FROM yoinks WHERE deleted_at IS NULL GROUP BY 1 ORDER BY 2 DESC, 1"
-    else:
-        query = (f"SELECT {select}, video_id AS item_id, title, COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
-                 "platform, yoinked_at AS saved_at, "
-                 "metadata_json, sidecar_path FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
-    try:
-        rows = _lookup_rows(root / "index.db", query, (fallback,))
-    except (sqlite3.Error, OSError) as exc:
-        return {"ok": False, "code": "library_unreadable", "error": f"Cannot read the library index: {exc}"}
-    if counts:
-        return {"ok": True, "total": sum(row["count"] for row in rows), "shelves": [dict(row) for row in rows]}
-    keys = [shelf_router.lookup_key(url) for url in urls]
-    matches = _lookup_items(rows, keys, ns.shelf, root)
-    results = []
-    distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
-    for url, key in zip(urls, keys):
-        items = matches.get(key, [])
-        results.append({"url": url, "key": key, "saved": bool(items), "items": items,
-                        **({} if key else {"note": "No lookup key for this link."})})
-    saved = sum(r["saved"] for r in results)
-    return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
-            "missing": len(urls) - saved, "items": len(distinct), "by_shelf": dict(Counter(distinct.values()))}}
+
+    if ns.command == "shelves":
+        return lookup_library()
+    urls = list(ns.urls)
+    if ns.file:
+        try:
+            lines = ns.file.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise UsageError(f"cannot read link file: {exc}") from exc
+        urls.extend(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
+    if not urls:
+        raise UsageError("provide at least one URL or a file containing links")
+    if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
+        raise UsageError("--shelf must be a valid shelf name")
+    return lookup_library(urls, shelf=ns.shelf, resolve_sidecar_roots=_lookup_sidecar_roots)
 
 
 def shelves_check(ns):
@@ -1508,6 +1381,11 @@ def main(argv=None):
             return emit({"ok": True, "tools": items}, text_mode)
         # Parse generic inputs before importing the backend or touching storage.
         call_args = arguments(ns) if ns.command == "call" else None
+        if ns.command == "call" and ns.tool == "uoink_has":
+            # Importing the backend opens server.log next to the index.
+            with redirect_stdout(sys.stderr):
+                payload = registry.call_tool(ns.tool, call_args)
+            return emit(payload, text_mode)
         if ns.command == "research":
             research_action(ns)
         shelves_check(ns)

@@ -5347,6 +5347,41 @@
       },
       "name": "research_publish",
       "title": "Publish research report"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Check whether links are already in the library before saving a batch. Links match by what they point to: YouTube, X, Reddit and Hacker News IDs. Web links ignore tracking parameters. This tool never fetches anything.",
+      "inputSchema": {
+        "properties": {
+          "urls": {
+            "type": "array",
+            "description": "Links to check, in input order.",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            }
+          },
+          "shelf": {
+            "type": "string",
+            "description": "Limit matches to this shelf (case-insensitive)."
+          }
+        },
+        "required": [
+          "urls"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "uoink_has",
+      "title": "Check saved links"
     }
   ],
   "stdio_initialize": {
