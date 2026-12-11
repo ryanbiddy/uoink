@@ -240,8 +240,7 @@ def test_an_equal_resave_never_lowers_later_posts_checked(net, helper):  # noqa:
     assert sidecar["metadata"]["later_posts_checked"] is True
 
 
-def test_saves_of_one_post_hold_the_cross_process_identity_lock(net, helper, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(server, "_X_SAVE_LOCK_WAIT_SEC", 0.3)
+def test_saves_of_one_post_hold_the_cross_process_identity_lock(net, helper):  # noqa: F811
     held = source_subscriptions.CaptureLock.try_acquire(server.DATA_ROOT, server._x_save_lock_key(SHORT["tweet_id"]))
     assert held is not None
     try:
@@ -347,8 +346,9 @@ def test_js_video_rule_reads_statuses_and_any_case():
     meta = {"has_video": True, "x_capture": {"posts": [
         {"id": "11", "url": "https://x.com/e/status/11", "media": []},
         {"id": "12", "url": "https://x.com/e/status/12", "media": [{"type": "video"}]}]}}
-    urls = ["https://x.com/e/statuses/11", "https://x.com/e/STATUS/11"]
-    assert [x_extractor.video_post_url(meta, u) for u in urls] == ["", ""]
+    urls = ["https://x.com/e/statuses/11", "https://x.com/e/STATUS/11", "https://x.com/e/status/10"]
+    expected = ["" for _ in urls]
+    assert [x_extractor.video_post_url(meta, u) for u in urls] == expected
     root = Path(__file__).resolve().parent.parent
     script = r"""
         const fs = require('node:fs'); const vm = require('node:vm');
@@ -364,7 +364,7 @@ def test_js_video_rule_reads_statuses_and_any_case():
     done = subprocess.run(["node", "-e", script, json.dumps([[meta, u] for u in urls])], cwd=root,
                           text=True, capture_output=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == [["", ""], ["", ""]]
+    assert json.loads(done.stdout) == [["", ""] for _ in urls]
 
 
 def test_cli_docs_name_time_limit_only_under_cut_off_reason():

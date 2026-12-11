@@ -123,7 +123,9 @@ An X post saved with `uoink_x`, `uoink_url` or `uoink capture` says how complete
 
 X's public copy cuts long posts short and lists only the posts before the saved one. The FxTwitter switch (Settings, Capture, off by default) fills in long posts and adds the author's later posts. Without it, open the post on X and click Uoink this post in the extension, or save the link to the thread's last post, which brings the earlier posts with it. An X Article link answers `x_login_wall` from `uoink_x`, `uoink_url` and `uoink_page`. Open it on X and click Uoink this article.
 
-Saving a link again updates the same item, found by the post ID. A post keeps its saved text when that continues the new copy. When the words differ, the new copy wins, so an edit is saved. Earlier posts stay when X was slow or failed this time. Later posts stay only when this save did not check for later posts, so a deleted post does not come back. When X is slow or rate-limiting, the save answers `network` or `rate_limited` and can be retried. A post X says is gone answers `fetch_failed`.
+Saving a link again updates the same item. If X cut the text short, Uoink keeps a fuller saved copy that starts with those words. A short edit such as “Ok” replaces the old text. If X returns 404 for a parent, earlier saved posts stay. An explicit tombstone from X ends the chain. Later saved posts stay when Uoink could not check for them this time.
+
+A timeout returns `network`. Temporary server errors and a second save of the same post return `busy`. A rate limit returns `rate_limited` with `retry_after_seconds` when X supplies a wait. All three codes allow a retry. A 404 or tombstone for the shared post returns `fetch_failed`.
 
 ```json
 {"ok": true, "item_id": "x_0123456789a", "posts_saved": 1, "text_cut_off": {"reason": "long_post", "open_url": "https://x.com/harborfixture/status/123"}, "cut_off_reason": "long_post", "later_posts_checked": false, "notice": "X sent a shortened copy of a post, so only the start of its text was saved. ..."}

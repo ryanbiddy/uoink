@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+from contextlib import nullcontext
 import threading
 import time
 import uuid
@@ -411,12 +412,21 @@ def _repaired_post(old: dict, fresh: dict) -> dict:
     return merged
 
 
+def _repair_longer(post: dict, full: str) -> bool:
+    # A resumed journal can predate the latest save. Apply the same short-edit
+    # rule as thread re-saves, unless X explicitly marked this copy truncated.
+    saved = post.get("text") or ""
+    if post.get("text_completeness") != "truncated" and len(x_fulltext.normalize(saved)) < 20:
+        return False
+    return _longer(saved, full)
+
+
 def _quote_longer(old: dict, record: dict) -> bool:
     old_quote = old.get("quote") if isinstance(old.get("quote"), dict) else {}
     new_quote = (record.get("evidence") or {}).get("quote") or {}
     return bool(old_quote.get("text") and new_quote.get("text") and record.get("quote_complete")
                 and str(old_quote.get("id") or "") == str(new_quote.get("id") or "")
-                and _longer(old_quote["text"], new_quote["text"]))
+                and _repair_longer(old_quote, new_quote["text"]))
 
 
 def rewrite_thread(row: dict, records: dict, *, index=None, lock=None) -> dict:
@@ -439,11 +449,24 @@ def rewrite_thread(row: dict, records: dict, *, index=None, lock=None) -> dict:
             record = records.get(str(post.get("id") or "")) if isinstance(post, dict) else None
             if not record:
                 continue
-            main = _longer(post.get("text") or "", record["text"])
+            main = _repair_longer(post, record["text"])
             quoted = _quote_longer(post, record)
             if not (main or quoted):
                 continue
             fresh = _repaired_post(post, record["evidence"])
+            # A quote-only repair must not merge stale main text into the
+            # sidecar, nor may a main repair replace a newer complete quote.
+            if not main:
+                for key in ("text", "raw_text", "text_completeness", "text_completeness_reason",
+                            "capture_provider", "expanded_links", "entities"):
+                    if key in post:
+                        fresh[key] = post[key]
+                    else:
+                        fresh.pop(key, None)
+            if not quoted:
+                fresh["quote"] = post.get("quote")
+                fresh["quote_status"] = post.get("quote_status", "unknown")
+                fresh["text_repair"].pop("original_quote_text", None)
             if main:
                 text = _swap_body(text, x_evidence.expanded_text(post), x_evidence.expanded_text(fresh),
                                   fresh["text_completeness"], fresh["capture_provider"])
@@ -539,12 +562,13 @@ class RepairJob:
     injectable so tests run offline and fast."""
 
     def __init__(self, *, data_root: Path, index_getter, fxtwitter_getter=lambda: False,
-                 corpus_lock=None, fetch=None, fetch_article=None, persist_article=None,
+                 corpus_lock=None, identity_lock=None, fetch=None, fetch_article=None, persist_article=None,
                  sleep=None, clock=time.time, pace=PACE_SEC):
         self.state_path = Path(data_root) / STATE_NAME
         self._index_getter = index_getter
         self._fxtwitter = fxtwitter_getter
         self._corpus_lock = corpus_lock or threading.Lock()
+        self._identity_lock = identity_lock
         self._fetch = fetch
         self._fetch_article = fetch_article
         self._persist_article = persist_article
@@ -1001,11 +1025,15 @@ class RepairJob:
         if row is None:
             return {"outcome": "skipped", "note": "The save was removed."}
         try:
-            if journal.get("kind") == "article":
-                return finish_article(row, journal["saved_as"], index=self._index_getter(), lock=self._corpus_lock)
             if journal.get("kind") == "video":
                 return rewrite_video(row, journal["record"], index=self._index_getter(), lock=self._corpus_lock)
-            return rewrite_thread(row, journal["records"], index=self._index_getter(), lock=self._corpus_lock)
+            with self._identity_lock(row) if self._identity_lock else nullcontext():
+                row = self._row(item["video_id"])
+                if row is None:
+                    return {"outcome": "skipped", "note": "The save was removed."}
+                if journal.get("kind") == "article":
+                    return finish_article(row, journal["saved_as"], index=self._index_getter(), lock=self._corpus_lock)
+                return rewrite_thread(row, journal["records"], index=self._index_getter(), lock=self._corpus_lock)
         except RewriteSkipped as skipped:
             return {"outcome": skipped.outcome, "note": skipped.note}
         except Exception as exc:  # disk, index or an odd file: this save only

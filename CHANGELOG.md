@@ -32,7 +32,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
 - `uoink_x` now uses your FxTwitter setting like the dashboard does, so an agent gets the same full text.
 - Saving an X post again updates the same item, even if the handle is spelled another way. Text X cut short this time never replaces fuller saved text, and an edited post takes its new words.
-- A rate limit or timeout from X now answers `rate_limited` or `network`, so agents know they can try again.
+- Re-saving an X thread keeps earlier posts if X returns 404 for a parent. A confirmed removal ends the chain.
+- X thread saves check the author and clean third-party text and quotes before writing the Markdown.
+- A second save of the same X post returns `busy` before fetching. Video downloads can run alongside text saves.
+- A temporary X server error, timeout or rate limit can be retried. When X gives a wait time, the CLI and agents include it.
+- If a thread omits the pasted post, Uoink can still capture an earlier post's video and skips videos from later posts.
 - An X Article link sent to `uoink_x` or `uoink_url` says right away to open it on X and click Uoink this article.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
 - Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.

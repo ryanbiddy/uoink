@@ -2005,7 +2005,6 @@ def uoink_image(args: dict[str, Any]) -> dict[str, Any]:
 def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     """Capture an X post through the same extractor as POST /extract/x."""
     server = _b()
-    import x_extractor as _x  # noqa: WPS433
     from uoink_core import x_evidence as _x_evidence  # noqa: WPS433
 
     if not (server._read_settings() or {}).get("x_text_capture_enabled"):
@@ -2026,7 +2025,11 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     # 3.20: the same FxTwitter opt-in as POST /extract/x (off by default), so
     # an agent's save gets the full text and the later posts of a thread
     # exactly when the dashboard's would. The call stays bare when it is off.
-    result = _x.extract_x_thread(raw_url.strip(), **server._x_fxtwitter_kwargs(server._read_settings() or {}))
+    try:
+        result, video_id = server._extract_and_save_x_thread(
+            raw_url.strip(), server._x_fxtwitter_kwargs(server._read_settings() or {}))
+    except Exception as exc:
+        return _save_exception(f"uoink_x failed: {exc}", exc)
     if not result.get("ok"):
         return result
     import x_article_extractor as _articles  # noqa: WPS433
@@ -2042,12 +2045,6 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
                    metadata=_slim_x_metadata(result.get("metadata"), _x_evidence),
                    text_cut_off=None, cut_off_reason=None, posts_saved=1,
                    later_posts_checked=False, notice=None)
-    try:
-        # A link saved before keeps its longer text (x_extractor.keep_fuller).
-        video_id = server._persist_x_thread(result)
-    except Exception as exc:
-        # Another process saving the same post answers busy (retryable).
-        return _save_exception(f"uoink_x failed: {exc}", exc)
     if not video_id:
         return _err("couldn't save the X post", code="save_failed")
     server._save_x_video_poster(video_id, result)

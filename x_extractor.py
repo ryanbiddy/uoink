@@ -216,12 +216,13 @@ def fetch_syndication_json(tweet_id: str, *, timeout: int = 20) -> dict:
             raise XFetchError(
                 "X returned 404 for this post. That can mean deleted, "
                 "protected account, or X refusing the public endpoint "
-                "right now. Nothing was saved.", "gone")
+                "right now. Nothing was saved.", "unavailable")
         if e.code == 429:
             raise XFetchError("X is rate-limiting (429). Wait a minute and "
                               "try again.", "rate_limited",
                               x_fulltext._retry_after(e.headers))
-        raise XFetchError(f"X returned HTTP {e.code}.", "unavailable")
+        kind = {408: "network", 500: "busy", 502: "busy", 503: "busy", 504: "busy"}.get(e.code, "unavailable")
+        raise XFetchError(f"X returned HTTP {e.code}.", kind)
     except urllib.error.URLError as e:
         raise XFetchError(f"Couldn't reach X: {e.reason}", "network")
     except (TimeoutError, OSError) as e:
@@ -272,6 +273,8 @@ def complete_payload(data: dict, tweet_id: str, *, timeout: int = 20,
         except XFetchError as exc:
             data = _merge_full_text(data, None, "FxTwitter", failure=_fxtwitter_failure(exc))
         else:
+            if not _same_account(status, *_x_author(data)):
+                status = None
             data = _merge_full_text(data, status, "FxTwitter")
     return data
 
@@ -473,10 +476,13 @@ def fetch_fxtwitter_status(tweet_id: str, *, timeout: int = 20, thread: bool = F
             _fx_state["strikes"] = 0
             _fx_cache_put(key, posts)
         return copy.deepcopy(posts)
+    clean = _clean_thread_entry(status)
+    if clean is None or clean["id"] != tweet_id:
+        raise XFetchError("FxTwitter has no readable copy of this post.", "unavailable")
     with _fx_lock:
         _fx_state["strikes"] = 0
-        _fx_cache_put(tweet_id, status)
-    return status
+        _fx_cache_put(tweet_id, clean)
+    return clean
 
 
 def _fx_cache_put(key: str, value) -> None:
@@ -504,38 +510,206 @@ def _clean_post_id(value) -> str | None:
     return str(int(text)) if is_post_id(text) and 1 <= len(str(int(text))) <= 20 else None
 
 
-def _clean_thread_entry(entry) -> dict | None:
-    """A copy of one FxTwitter thread entry when its shape is sane, else
-    None: a real post id (also in id_str, when given), an author handle X
-    could have issued, text that is a string within the post size cap, and
-    a reply link that is empty or names a post id and a handle."""
+_BODY_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
+
+
+def _thread_body(value):
+    if isinstance(value, str) and len(value) <= MAX_POST_TEXT_CHARS:
+        return _BODY_CONTROLS.sub("", value)
+    return None
+
+
+def _thread_label(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return _BODY_CONTROLS.sub("", x_evidence._one_line(value[:limit]))
+
+
+def _thread_url(value):
+    url = x_evidence.safe_url(value)
+    return url if url and not _BODY_CONTROLS.search(url) else None
+
+
+def _thread_media(media):
+    """Keep the bounded descriptors used to render photos and select videos."""
+    clean = {}
+    for group in ("photos", "videos", "all"):
+        values = media.get(group)
+        if not isinstance(values, list):
+            continue
+        items = []
+        for item in values[:16]:
+            if not isinstance(item, dict):
+                continue
+            out = {}
+            if item.get("type") in ("photo", "video", "gif", "animated_gif"):
+                out["type"] = item["type"]
+            for key in ("url", "thumbnail_url", "poster", "media_url_https"):
+                url = _thread_url(item.get(key))
+                if url:
+                    out[key] = url
+            for key in ("alt_text", "altText", "alt"):
+                if isinstance(item.get(key), str):
+                    out["alt_text"] = _thread_label(item[key], 1000)
+                    break
+            variants = item.get("variants") or item.get("formats")
+            if isinstance(variants, list):
+                out["variants"] = [{"url": url} for v in variants[:32] if isinstance(v, dict)
+                                   and (url := _thread_url(v.get("url") or v.get("src")))]
+            if out:
+                items.append(out)
+        if items:
+            clean[group] = items
+    return clean
+
+
+def _thread_article(article):
+    """Keep just the Draft.js fields used by the Article renderer."""
+    if not isinstance(article, dict) or not isinstance(article.get("content"), dict):
+        return None
+    content = article["content"]
+    blocks = content.get("blocks")
+    if not isinstance(blocks, list) or len(blocks) > 4096:
+        return None
+    clean_blocks = []
+    for block in blocks:
+        if not isinstance(block, dict) or (text := _thread_body(block.get("text"))) is None:
+            return None  # an incomplete Article must not be saved as whole
+        ranges = block.get("entityRanges")
+        clean_ranges = []
+        if isinstance(ranges, list):
+            for span in ranges[:256]:
+                if not isinstance(span, dict) or _clean_post_id(span.get("key")) is None:
+                    continue
+                if all(type(span.get(k)) is int and 0 <= span[k] <= 65536 for k in ("offset", "length")):
+                    clean_ranges.append({"key": _clean_post_id(span["key"]), "offset": span["offset"],
+                                         "length": span["length"]})
+        clean_blocks.append({"type": _thread_label(block.get("type"), 32), "text": text, "entityRanges": clean_ranges})
+    entities = {}
+    raw = content.get("entityMap")
+    if isinstance(raw, list):
+        raw = {str(e["key"]): e.get("value") for e in raw if isinstance(e, dict)
+               and _clean_post_id(e.get("key")) is not None}
+    for key, value in raw.items() if isinstance(raw, dict) else ():
+        key = _clean_post_id(key)
+        if key is None or not isinstance(value, dict):
+            continue
+        kind = value.get("type")
+        data = value.get("data")
+        data = data if isinstance(data, dict) else {}
+        if kind == "LINK" and (url := _thread_url(data.get("url"))):
+            fields = {"url": url}
+        elif kind == "TWEET" and (post_id := _clean_post_id(data.get("tweetId"))):
+            fields = {"tweetId": post_id}
+        elif kind == "MEDIA" and isinstance(data.get("mediaItems"), list):
+            fields = {"mediaItems": [{"mediaId": ident} for item in data["mediaItems"][:32]
+                                     if isinstance(item, dict) and (ident := _clean_post_id(item.get("mediaId")))]}
+        elif kind == "DIVIDER":
+            fields = {}
+        else:
+            continue
+        entities[key] = {"type": kind, "data": fields}
+    media = []
+    source = article.get("media_entities")
+    for item in source[:256] if isinstance(source, list) else ():
+        if not isinstance(item, dict) or not (ident := _clean_post_id(item.get("media_id"))):
+            continue
+        info = item.get("media_info")
+        if not isinstance(info, dict):
+            continue
+        photo = _thread_url(info.get("original_img_url"))
+        preview = info.get("preview_image")
+        if not photo and isinstance(preview, dict):
+            photo = _thread_url(preview.get("original_img_url"))
+        descriptor = {"__typename": "ApiVideo" if info.get("__typename") == "ApiVideo" else "ApiImage",
+                      "original_img_url": photo}
+        variants = info.get("variants")
+        if isinstance(variants, list):
+            descriptor["variants"] = []
+            for variant in variants[:32]:
+                if not isinstance(variant, dict) or variant.get("content_type") != "video/mp4":
+                    continue
+                url = _thread_url(variant.get("url"))
+                if url:
+                    rate = variant.get("bit_rate") or variant.get("bitrate")
+                    descriptor["variants"].append({"url": url, "content_type": "video/mp4",
+                                                   "bit_rate": rate if type(rate) is int and 0 <= rate < 2**63 else 0})
+        media.append({"media_id": ident, "media_info": descriptor})
+    return {"rest_id": _clean_post_id(article.get("rest_id") or article.get("id")),
+            "title": _thread_label(article.get("title"), 200), "created_at": _thread_label(article.get("created_at"), 64),
+            "preview_text": _thread_label(article.get("preview_text"), 1000),
+            "content": {"blocks": clean_blocks, "entityMap": entities}, "media_entities": media}
+
+
+def _clean_thread_entry(entry, *, include_quote=True) -> dict | None:
+    """Build one status from validated fields. Nested records never pass through."""
     if not isinstance(entry, dict) or entry.get("type") not in (None, "status"):
         return None
     post_id = _clean_post_id(entry.get("id"))
-    if post_id is None or ("id_str" in entry and _clean_post_id(entry.get("id_str")) != post_id):
+    if post_id is None or ("id_str" in entry and _clean_post_id(entry["id_str"]) != post_id):
         return None
     author = entry.get("author")
-    if not isinstance(author, dict) or not _HANDLE_RE.match(str(author.get("screen_name") or "")):
+    if not isinstance(author, dict):
         return None
-    if author.get("id") is not None and _clean_post_id(author.get("id")) is None:
+    handle = author.get("screen_name")
+    if not isinstance(handle, str) or not _HANDLE_RE.fullmatch(handle):
         return None
-    text = entry.get("text")
-    if not isinstance(text, str) or len(text) > MAX_POST_TEXT_CHARS:
+    identity = {"screen_name": handle, "name": _thread_label(author.get("name"), 200)}
+    if author.get("id") is not None:
+        account_id = _clean_post_id(author["id"])
+        if account_id is None:
+            return None
+        identity["id"] = account_id
+    text = _thread_body(entry.get("text"))
+    if text is None:
         return None
-    raw = entry.get("raw_text")
-    if raw is not None and (not isinstance(raw, dict) or not isinstance(raw.get("text", ""), str)
-                            or len(raw.get("text", "")) > MAX_POST_TEXT_CHARS):
-        return None
+    clean = {"id": post_id, "id_str": post_id, "text": text, "author": identity,
+             "url": f"https://x.com/{handle}/status/{post_id}", "replying_to": None}
     replying = entry.get("replying_to")
     if replying is not None:
         if not isinstance(replying, dict):
             return None
         parent = _clean_post_id(replying.get("status"))
-        handle = str(replying.get("screen_name") or "")
-        if parent is None or (handle and not _HANDLE_RE.match(handle)):
+        parent_handle = replying.get("screen_name", "")
+        if parent is None or not isinstance(parent_handle, str) or (parent_handle and not _HANDLE_RE.fullmatch(parent_handle)):
             return None
-        replying = dict(replying, status=parent)
-    return dict(copy.deepcopy(entry), id=post_id, id_str=post_id, replying_to=copy.deepcopy(replying))
+        clean["replying_to"] = {"status": parent, "screen_name": parent_handle}
+    for key in ("raw_text", "note_tweet"):
+        value = entry.get(key)
+        body = _thread_body(value.get("text")) if isinstance(value, dict) else None
+        if body is not None:
+            clean[key] = {"text": body}
+        elif key == "raw_text" and value is not None:
+            return None
+    raw = entry.get("raw_text") or {}
+    if isinstance(raw.get("facets"), list):
+        facets = []
+        for facet in raw["facets"][:100]:
+            if not isinstance(facet, dict):
+                continue
+            original = _thread_url(facet.get("original"))
+            replacement = _thread_url(facet.get("replacement"))
+            if original and replacement:
+                facets.append({"original": original, "replacement": replacement})
+        if facets:
+            clean["raw_text"]["facets"] = facets
+    if entry.get("truncated") is True:
+        clean["truncated"] = True
+    if created := _thread_label(entry.get("created_at"), 64):
+        clean["created_at"] = created
+    for key in x_evidence.METRICS:
+        count = entry.get(key)
+        if type(count) is int and 0 <= count < 2**63:
+            clean[key] = count
+    if isinstance(entry.get("media"), dict):
+        clean["media"] = _thread_media(entry["media"])
+    if article := _thread_article(entry.get("article")):
+        clean["article"] = article
+    if include_quote:
+        quote = _clean_thread_entry(entry.get("quote") or entry.get("quoted_tweet"), include_quote=False)
+        if quote:
+            clean["quote"] = quote
+    return clean
 
 
 def _thread_posts(payload: dict, tweet_id: str) -> list[dict]:
@@ -543,10 +717,11 @@ def _thread_posts(payload: dict, tweet_id: str) -> list[dict]:
     answer's own status first (so no entry can stand in for it)."""
     entries = payload.get("thread") if isinstance(payload.get("thread"), list) else []
     focal = _clean_thread_entry(payload.get("status"))
-    posts, seen = [], set()
-    for entry in [focal if focal and focal["id"] == tweet_id else None,
-                  *entries[:MAX_THREAD_ENTRIES]]:
-        clean = entry if entry is focal else _clean_thread_entry(entry)
+    if not focal or focal["id"] != tweet_id:
+        return []
+    posts, seen = [focal], {tweet_id}
+    for entry in entries[:MAX_THREAD_ENTRIES]:
+        clean = _clean_thread_entry(entry)
         if clean is None or clean["id"] in seen:
             continue
         seen.add(clean["id"])
@@ -661,17 +836,17 @@ EMBEDDED_CUT_MIN_WEIGHT = 268
 def _x_author(payload: dict) -> tuple[str, str]:
     """(handle, account id) exactly as X's own copy names the author."""
     user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
-    return str(user.get("screen_name") or ""), str(user.get("id_str") or "")
+    return str(user.get("screen_name") or ""), str(user.get("id_str") or user.get("id") or "")
 
 
 def _same_account(post: dict, handle: str, account_id: str) -> bool:
     """A thread entry is by the author X named: the same handle, spelled the
-    same way, and the same account id when both copies give one."""
-    author = post.get("author") if isinstance(post.get("author"), dict) else {}
-    if not handle or str(author.get("screen_name") or "") != handle:
+    same way, and the same account id when X gives one."""
+    author = post.get("author") if isinstance(post, dict) else None
+    if not isinstance(author, dict) or not handle or author.get("screen_name") != handle:
         return False
     other = _clean_post_id(author.get("id")) if author.get("id") is not None else None
-    return not (account_id and other and other != _clean_post_id(account_id))
+    return not account_id or (other is not None and other == _clean_post_id(account_id))
 
 
 def _embedded_parent_may_be_cut(payload: dict) -> bool:
@@ -734,7 +909,10 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         if not any(post["id"] == str(tweet_id) for post in mine):
             thread["status"] = "unavailable or invalid response"
             return
-        _seed_status_cache(mine)
+        # A text-only focal record must not shadow a separate Article lookup.
+        needs_article = linked_article(shared)
+        _seed_status_cache([post for post in mine if post.get("article") or
+                            not (needs_article and post["id"] == str(tweet_id))])
         thread["posts"], thread["status"] = mine, "captured"
 
     if _fetch is None:
@@ -808,7 +986,9 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
             else:
                 try:
                     parent = _shape_tweet(fetcher(current["in_reply_to_id"], timeout=hop_timeout))
-                except (ValueError, OSError):
+                except (ValueError, OSError) as exc:
+                    if isinstance(exc, XFetchError) and exc.kind == "gone":
+                        raise
                     if not (embedded and str(embedded.get("id_str") or "") == parent_id):
                         raise
                     parent = _shape_tweet(complete_parent(embedded, parent_id) if complete_parent else embedded)
@@ -832,6 +1012,7 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
     chain.reverse()
     chain.extend(later)
     if report is not None:
+        report["shared_author"] = _x_author(first)
         report["later_posts_checked"] = thread["status"] == "captured"
         report["later_posts_left_out"] = fill["left_out"]
         report["fxtwitter_thread"] = thread["status"]
@@ -874,7 +1055,8 @@ def _thread_fill(chain: list[dict], seen: set, posts: list[dict], handle: str,
                 tweet["full_text_source"] = _FULL_TEXT_SOURCE["FxTwitter"]
     current = chain[-1]
     stop = (current["evidence"].get("missing_parent") or {}).get("reason")
-    while by_id and stop in _THREAD_FILLS and current["in_reply_to_id"]:
+    while (by_id and stop in _THREAD_FILLS and current["in_reply_to_id"]
+           and not (current["evidence"].get("missing_parent") or {}).get("gone")):
         parent_id = current["in_reply_to_id"]
 
         def boundary(reason):
@@ -949,6 +1131,13 @@ def video_post_url(metadata: dict, url: str) -> str:
     # pasted post and the posts before it decide the video, as before.
     at = next((i for i, post in enumerate(posts)
                if isinstance(post, dict) and str(post.get("id")) == pasted), None)
+    if pasted and posts and at is None:
+        if not is_post_id(pasted):
+            return ""
+        posts = [post for post in posts if isinstance(post, dict) and is_post_id(post.get("id"))
+                 and int(post["id"]) < int(pasted)]
+        if not posts:
+            return ""
     if at is not None:
         posts = posts[:at + 1]
     with_video = [post for post in posts if has_video(post)]
@@ -1036,7 +1225,7 @@ def linked_article(post: dict) -> dict | None:
             "preview": str(attachment.get("preview_text") or "").strip()}
 
 
-def _article_from_fxtwitter(post: dict, article: dict, fetch) -> dict | None:
+def _article_from_fxtwitter(post: dict, article: dict, fetch, identity) -> dict | None:
     """FxTwitter (opt-in) returns the Article's Draft.js body; shape it as
     an x_article extract_result. None when it has no body to offer."""
     try:
@@ -1044,6 +1233,8 @@ def _article_from_fxtwitter(post: dict, article: dict, fetch) -> dict | None:
     except (ValueError, OSError):
         payload = None
     status = payload.get("status") if isinstance(payload, dict) else None
+    if not _same_account(status, *identity):
+        return None
     return article_from_status(post, article, status)
 
 
@@ -1152,6 +1343,8 @@ def article_capture(tweet_id: str, *, timeout: int = 15) -> dict | None:
     if not article:
         raise XFetchError("The post no longer links only to an X Article.", "not_article")
     status = fetch_fxtwitter_status(tweet_id, timeout=timeout)
+    if not _same_account(status, *_x_author(data)):
+        return None
     return article_from_status(evidence, article, status)
 
 
@@ -1181,7 +1374,7 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
         tweets = collect_thread(tweet_id, timeout=timeout, _fetch=_fetch, _supplement=_supplement,
                                 fxtwitter=fxtwitter, dom_post=dom_post, report=report)
     except XFetchError as e:
-        code = {"rate_limited": "rate_limited", "network": "network"}.get(e.kind, "fetch_failed")
+        code = e.kind if e.kind in ("rate_limited", "network", "busy") else "fetch_failed"
         out = {"ok": False, "code": code, "error": str(e)}
         if code == "rate_limited" and e.retry_after:
             out["retry_after_seconds"] = max(1, int(math.ceil(e.retry_after)))
@@ -1199,7 +1392,7 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
     if article and (fxtwitter or _fx_article):
         left = max(1, min(timeout, report.get("time_left", timeout)))  # never past the 60 second budget
         fetch = _fx_article or (lambda post_id: fetch_fxtwitter_status_json(post_id, timeout=left))
-        found = _article_from_fxtwitter(shared["evidence"], article, fetch)
+        found = _article_from_fxtwitter(shared["evidence"], article, fetch, report["shared_author"])
         if found:
             return found
     if len(tweets) == 1 and not x_evidence.has_content(tweets[0]["evidence"]):
@@ -1301,6 +1494,16 @@ def _saved_post(post) -> dict | None:
         return None
     try:
         post = x_evidence.sanitize_urls(dict(post, id=post_id))
+        record = post
+        while isinstance(record, dict):
+            record.setdefault("in_reply_to_id", "")
+            record.setdefault("in_reply_to_handle", "")
+            record.setdefault("provider_status", {})
+            record.setdefault("url", None)
+            record.setdefault("text_completeness_reason", "")
+            if not isinstance(record.get("expanded_links"), list):
+                record["expanded_links"] = []
+            record = record.get("quote")
         _tweet_from_evidence(post)
         x_evidence.render_post(post)
         x_evidence.disclosures(post)
@@ -1309,9 +1512,12 @@ def _saved_post(post) -> dict | None:
     return post
 
 
-def _continues(short: str, long: str) -> bool:
-    """``long`` is the same words as ``short`` and then more."""
-    return x_fulltext.extends(short or "", long or "")
+def _continues(fresh: dict, saved: dict) -> bool:
+    """A very short edit can also be the first word of a much older post."""
+    text = fresh.get("text") or ""
+    if fresh.get("text_completeness") != "truncated" and len(x_fulltext.normalize(text)) < 20:
+        return False
+    return x_fulltext.extends(text, saved.get("text") or "")
 
 
 def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
@@ -1320,7 +1526,7 @@ def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
     same words already marked complete. None when the fresh copy stands (an
     edited post takes its new words)."""
     out, changed = copy.deepcopy(fresh), False
-    if _continues(fresh.get("text"), saved.get("text")) or (
+    if _continues(fresh, saved) or (
             x_fulltext.normalize(fresh.get("text") or "") == x_fulltext.normalize(saved.get("text") or "")
             and saved.get("text_completeness") == "complete" and fresh.get("text_completeness") != "complete"):
         for key in _TEXT_KEYS:
@@ -1330,7 +1536,7 @@ def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
         changed = True
     old_q, new_q = saved.get("quote"), out.get("quote")
     if (isinstance(old_q, dict) and isinstance(new_q, dict) and str(old_q.get("id")) == str(new_q.get("id"))
-            and _continues(new_q.get("text"), old_q.get("text"))):
+            and _continues(new_q, old_q)):
         out["quote"] = copy.deepcopy(old_q)
         out["quote_status"] = saved.get("quote_status") or out.get("quote_status")
         changed = True
