@@ -905,7 +905,9 @@ def test_library_search_ignores_unset_availability_like_index(idx, helper, value
     actual = helper._library_search(idx, q=None, filters={"availability": value}, kind=None,
                                     sort="newest", limit=10, offset=0)
     assert actual["total"] == expected["total"] == 1
-    assert actual["results"] == expected["results"]
+    # Library cards add the item's shelves (3.20); everything else matches the index.
+    assert [{k: v for k, v in r.items() if k != "shelves"} for r in actual["results"]] == expected["results"]
+    assert all(isinstance(r.get("shelves"), list) for r in actual["results"])
 
 
 def test_setting_defaults_normalizes_is_public_and_saves_as_boolean(helper, monkeypatch):

@@ -507,3 +507,29 @@ def test_a_capture_that_stays_light_cannot_requeue_forever(tmp_path):
         with db.read_snapshot() as conn:
             code = conn.execute("SELECT last_error_code FROM pending_yoinks WHERE pending_id=?", (pid,)).fetchone()[0]
         assert code == "light_only"
+
+
+def test_upsert_joins_a_caller_transaction_like_before(tmp_path):
+    """3.19 callers that write first and then upsert in one transaction keep working."""
+    import json as _json
+    import index
+    with index.Index.open(tmp_path / "index.db") as db:
+        db._conn.execute("INSERT INTO yoinks (video_id, slug, title, yoinked_at, corpus_path, sidecar_path) "
+                         "VALUES ('first', 'first', 'First', '2026-01-01', 'a.md', 'a.json')")
+        assert db._conn.in_transaction
+        db.upsert_yoink({"video_id": "second", "slug": "second", "title": "Second", "source_type": "video",
+                         "yoinked_at": "2026-01-01", "corpus_path": "b.md", "sidecar_path": "b.json",
+                         "metadata_json": _json.dumps({"url": "https://example.test/b"})}, content="words")
+        assert not db._conn.in_transaction
+        assert db.get_yoink("first") and db.get_yoink("second")
+
+
+def test_local_search_topic_filter_works_on_a_plain_connection():
+    import sqlite3
+    from index import facet_filter, _register_shelf_filter
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE yoinks (video_id TEXT, topic TEXT, metadata_json TEXT)")
+    conn.execute("INSERT INTO yoinks VALUES ('a', 'Food', '{}')")
+    _register_shelf_filter(conn)
+    rows = conn.execute(f"SELECT video_id FROM yoinks y WHERE {facet_filter('topic')}", ("Food",)).fetchall()
+    assert rows == [("a",)]

@@ -1472,6 +1472,20 @@ class Index:
             raise
 
     @contextmanager
+    def _join_or_write(self):
+        """A write unit that joins a caller's open transaction, as the legacy
+        upsert did, instead of refusing it. With nothing open it is an
+        ordinary write_transaction."""
+        with self._lock:
+            if not self._conn.in_transaction:
+                with self.write_transaction() as db:
+                    yield db
+                return
+            with self._rollback_on_error():
+                yield self._conn
+                self._conn.commit()
+
+    @contextmanager
     def read_snapshot(self):
         """Hold Index lock and an explicit read transaction across reading."""
         with self._lock:
@@ -1750,7 +1764,7 @@ class Index:
         # explicit shelf hook) may change it.
         explicit_hint = self._explicit_shelf(record)
         from shelf_router import canonical_shelf, capture_shelves, shelf_names
-        with self.write_transaction():
+        with self._join_or_write():
             pending_id = getattr(self._capture_writer, "pending_id", None)
             job_id = getattr(self._capture_writer, "job_id", None)
             self._claim_capture_publication(self._conn)

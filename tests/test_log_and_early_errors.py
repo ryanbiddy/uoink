@@ -66,7 +66,8 @@ def http(tmp_path):
         "images": SimpleNamespace(MAX_IMAGE_BYTES=1024 * 1024),
     }
     _load(ROOT / "server.py", {"_get_youtube_pacer", "_reports_live_extract", "_strict_json_route",
-                              "_reject_json_constant", "_reject_duplicate_json_keys"}, scope, constants={
+                              "_reject_json_constant", "_reject_duplicate_json_keys",
+                              "_serve_capture", "_handler_reply"}, scope, constants={
         "MAX_BODY_BYTES", "ALLOWED_HOST_NAMES", "_STRICT_JSON_ROUTE_PREFIXES",
         "LIBRARY_INTENT_ROUTE", "DISCOVERY_INTENT_ROUTE",
         "LIBRARY_MIRROR_INTENT_ROUTE", "LIBRARY_MIRROR_ROUTE", "SOURCES_INTENT_ROUTE",

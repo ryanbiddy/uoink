@@ -33,7 +33,7 @@ class TinyIndex:
         self.db.executescript("""
             CREATE TABLE yoinks(video_id TEXT PRIMARY KEY, title TEXT, deleted_at TEXT,
               channel TEXT, topic TEXT, hook_type TEXT, platform TEXT, source_type TEXT,
-              author TEXT, yoinked_at TEXT);
+              author TEXT, yoinked_at TEXT, metadata_json TEXT DEFAULT NULL);
             CREATE VIRTUAL TABLE yoinks_fts USING fts5(video_id UNINDEXED, slug,
               channel, title, topic, hook_type, content, tokenize='unicode61');
             CREATE TABLE clips(clip_id INTEGER PRIMARY KEY, video_id TEXT, seq INTEGER,
@@ -54,7 +54,7 @@ class TinyIndex:
 
     def seed(self, identity="mars", content="Mars has rusty red soil", **fields):
         with self.lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO yoinks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            self.db.execute("INSERT OR REPLACE INTO yoinks (video_id, title, deleted_at, channel, topic, hook_type, platform, source_type, author, yoinked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (identity, fields.get("title", identity), fields.get("deleted_at"),
                              fields.get("channel", "science"), fields.get("topic", "space"),
                              fields.get("hook_type", "question"), fields.get("platform", "web"),
