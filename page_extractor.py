@@ -23,6 +23,17 @@ Allowlist behaviour:
 - _host_matches normalizes case + strips port + supports leading
   wildcards. No regex escaping risk since patterns aren't regex.
 
+Page site rules (3.20, PageSitePolicy):
+- page_capture_sites 'public' (default) admits any public http(s) page;
+  'listed' keeps the pre-3.20 rule (only listed sites). agent_page_capture
+  'listed' keeps agent captures on the list while the user's own pastes
+  stay open. page_blocked_sites is refused in both modes.
+- A listed site keeps exactly its pre-3.20 rules. A site admitted only
+  because public pages are open gets stricter ones: the usual web port,
+  no home-network names, no address on this computer's own network, and
+  no Crawl4AI renderer. All of source_subscriptions' public-network checks
+  (pinned DNS, every redirect re-checked) apply to both.
+
 Module surface:
 - _CRAWL4AI_AVAILABLE        runtime probe result
 - DEFAULT_ALLOW_SEEDS        the 4 default hostnames from migration 0015
@@ -39,9 +50,12 @@ Transport (HTTP + MCP) is owned by server.py + uoink_mcp_tools.py."""
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import re
+import socket
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -474,6 +488,322 @@ def host_is_allowed(idx, url: str) -> bool:
     return any(_host_matches(host, rule["url_pattern"]) for rule in rules)
 
 
+# ---- page site rules (3.20) ---------------------------------------------
+SITES_PUBLIC = "public"
+SITES_LISTED = "listed"
+AGENT_SAME = "same"
+AGENT_LISTED = "listed"
+ACTOR_USER = "user"
+ACTOR_AGENT = "agent"
+BLOCKED_SITES_MAX = 500
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+# Names that only exist inside a home or office network. _check_host_name
+# already refuses localhost, .local, .internal, .home.arpa and one-label names.
+_HOME_NETWORK_SUFFIXES = (".lan", ".home", ".corp", ".intranet", ".localdomain", ".private")
+_LOCAL_ADDRESS_TTL_SEC = 60.0
+_CANNOT_OPEN_REDIRECT = "This page redirects to an address Uoink cannot open."
+
+# Set by server.py at import to its _read_settings. Unset (a bare import in
+# a test) means the documented defaults.
+_settings_reader = None
+
+
+def configure_settings(reader) -> None:
+    global _settings_reader
+    _settings_reader = reader
+
+
+def _setting_choice(raw: dict, key: str, default: str, strict: str, choices: tuple) -> str:
+    """A missing value is the default; an unknown value is the stricter choice."""
+    value = raw.get(key)
+    if value is None:
+        return default
+    text = value.strip().lower() if isinstance(value, str) else ""
+    return text if text in choices else strict
+
+
+def normalize_blocked_sites(value) -> list[str]:
+    """Saved block rules, with anything that cannot be a rule dropped."""
+    out: list[str] = []
+    if isinstance(value, list):
+        for item in value[:BLOCKED_SITES_MAX]:
+            try:
+                pattern = normalize_site_pattern(item)
+            except ValueError:
+                continue
+            if pattern not in out:
+                out.append(pattern)
+    return out
+
+
+def validate_blocked_sites(value) -> list[str]:
+    """A block list sent to /settings. Raises ValueError with plain words."""
+    if not isinstance(value, list):
+        raise ValueError("page_blocked_sites must be a list of sites.")
+    if len(value) > BLOCKED_SITES_MAX:
+        raise ValueError(f"page_blocked_sites can hold at most {BLOCKED_SITES_MAX} sites.")
+    out: list[str] = []
+    for item in value:
+        pattern = normalize_site_pattern(item)
+        if pattern not in out:
+            out.append(pattern)
+    return out
+
+
+def normalize_page_site_settings(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        "page_capture_sites": _setting_choice(raw, "page_capture_sites", SITES_PUBLIC, SITES_LISTED,
+                                              (SITES_PUBLIC, SITES_LISTED)),
+        "agent_page_capture": _setting_choice(raw, "agent_page_capture", AGENT_SAME, AGENT_LISTED,
+                                              (AGENT_SAME, AGENT_LISTED)),
+        "page_blocked_sites": normalize_blocked_sites(raw.get("page_blocked_sites")),
+    }
+
+
+def page_site_settings() -> dict:
+    """The saved page site settings. Unreadable settings keep capture to the list."""
+    reader = _settings_reader
+    if reader is None:
+        return normalize_page_site_settings({})
+    try:
+        return normalize_page_site_settings(reader())
+    except Exception as exc:  # noqa: BLE001 -- fail closed, never open
+        log.warning("page site settings unreadable (%s); keeping page capture to listed sites",
+                    type(exc).__name__)
+        return {"page_capture_sites": SITES_LISTED, "agent_page_capture": AGENT_LISTED,
+                "page_blocked_sites": []}
+
+
+def _url_site_host(url: str) -> str:
+    """The host a rule is matched against: IDNA, lower case, no trailing dot."""
+    try:
+        host = urlparse(url).hostname or ""
+        host = host.encode("idna").decode("ascii")
+    except (ValueError, UnicodeError):
+        return ""
+    return host.rstrip(".").lower()
+
+
+def host_is_blocked(url: str, patterns) -> bool:
+    host = _url_site_host(url)
+    return bool(host) and any(_host_matches(host, pattern) for pattern in patterns)
+
+
+def host_blocked_result(url: str) -> dict:
+    host = _url_site_host(url) or "this site"
+    return {"ok": False, "code": "host_blocked",
+            "error": (f"'{host}' is on your blocked sites list, so Uoink did not open it. "
+                      "Remove it from the list in Settings to save pages from it.")}
+
+
+def port_not_allowed_result(url: str) -> dict:
+    host = _url_site_host(url) or "the site"
+    return {"ok": False, "code": "port_not_allowed",
+            "error": ("Uoink opens pages from sites that are not on your list only on the usual "
+                      f"web port (80 for http, 443 for https). Add {host} in the dashboard under "
+                      "Settings, Sites Uoink works on, to save this link.")}
+
+
+def _probe_local_addresses() -> list[str]:
+    """The addresses this computer uses for internet traffic. A UDP connect
+    only picks a route: no packet is sent. The targets are documentation
+    addresses, so no real host is named."""
+    found = []
+    for family, target in ((socket.AF_INET, ("192.0.2.1", 9)), (socket.AF_INET6, ("2001:db8::1", 9))):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as probe:
+                probe.connect(target)
+                found.append(probe.getsockname()[0])
+        except Exception:  # noqa: BLE001 -- no route for this family (or a test fixture)
+            continue
+    return found
+
+
+_local_address_probe = _probe_local_addresses
+_local_cache = [float("-inf"), frozenset()]
+
+
+def _local_network_addresses() -> frozenset:
+    now = time.monotonic()
+    if now - _local_cache[0] > _LOCAL_ADDRESS_TTL_SEC:
+        found = set()
+        try:
+            texts = _local_address_probe()
+        except Exception:  # noqa: BLE001
+            texts = []
+        for text in texts:
+            try:
+                found.add(ipaddress.ip_address(str(text).split("%", 1)[0]))
+            except ValueError:
+                continue
+        _local_cache[:] = [now, frozenset(found)]
+    return _local_cache[1]
+
+
+def _on_local_network(address: str, local) -> bool:
+    """Equal to one of this computer's addresses, or inside the /64 of one of
+    its global IPv6 addresses (devices on the same home network)."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    candidates = [ip]
+    if ip.version == 6:
+        # An IPv6 answer can carry an IPv4 destination (mapped, 6to4, NAT64).
+        candidates += [v4 for v4 in (ip.ipv4_mapped, ip.sixtofour) if v4 is not None]
+        if ip in source_subscriptions._NAT64_WELL_KNOWN:
+            candidates.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    for own in local:
+        for candidate in candidates:
+            if own.version != candidate.version:
+                continue
+            if candidate == own:
+                return True
+            if (candidate.version == 6 and own.is_global
+                    and candidate in ipaddress.ip_network(f"{own}/64", strict=False)):
+                return True
+    return False
+
+
+class PageSitePolicy:
+    """Which page addresses a capture may open.
+
+    A listed site, or a page the caller explicitly granted (the dashboard's
+    Writing Studio anchor, enforce_allowlist=False), keeps its pre-3.20
+    rules. A site admitted only because public pages are open also needs the
+    usual web port, a name that is not a home-network name, and addresses
+    outside this computer's own network, and never reaches the renderer.
+    The block list applies to everything, every hop included."""
+
+    def __init__(self, idx, *, mode: str, blocked=(), granted_by_caller: bool = False, listed=None):
+        self.idx = idx
+        self.mode = mode
+        self.blocked = tuple(blocked)
+        self.granted_by_caller = granted_by_caller
+        self._listed = listed
+
+    def listed(self, url: str) -> bool:
+        check = self._listed or host_is_allowed
+        try:
+            return bool(check(self.idx, url))
+        except Exception:  # noqa: BLE001 -- no readable list means not listed
+            return False
+
+    def granted(self, url: str) -> bool:
+        return self.granted_by_caller or self.listed(url)
+
+    def is_blocked(self, url: str) -> bool:
+        return host_is_blocked(url, self.blocked)
+
+    @property
+    def redirect_allowed(self):
+        """Listed mode's redirect rule, unchanged from before 3.20."""
+        if self.granted_by_caller or self.mode == SITES_PUBLIC:
+            return None
+        return self.listed
+
+    @property
+    def address_check(self):
+        """Installed on every hop only where open-site rules can apply."""
+        if self.granted_by_caller or self.mode != SITES_PUBLIC:
+            return None
+        return self.check_addresses
+
+    def admit(self, url: str) -> dict | None:
+        """The page itself. Returns a refusal, or None. No DNS lookup."""
+        if self.is_blocked(url):
+            return host_blocked_result(url)
+        if self.granted(url):
+            return None
+        if self.mode != SITES_PUBLIC:
+            return host_not_allowed_result(url)
+        return self._open_site_refusal(url)
+
+    def admit_resource(self, url: str) -> dict | None:
+        """Something a page save fetches afterwards (its lead image). Needs no
+        list entry in either mode, like before 3.20, but gets the same guards."""
+        if self.is_blocked(url):
+            return host_blocked_result(url)
+        if self.granted(url):
+            return None
+        # The fetch itself refuses IP literals and localhost names on every hop.
+        return self._open_site_refusal(url, name_checks=False)
+
+    def _open_site_refusal(self, url: str, *, name_checks: bool = True) -> dict | None:
+        try:
+            parsed = urlparse(url)
+            port = parsed.port
+        except ValueError:
+            return {"ok": False, "code": "invalid_url", "error": "url must be http(s) with a valid hostname"}
+        if parsed.scheme not in _DEFAULT_PORTS:
+            return {"ok": False, "code": "invalid_url", "error": "url must be http(s) with a valid hostname"}
+        if name_checks:
+            # Literal addresses and localhost names, refused before any DNS lookup.
+            try:
+                source_subscriptions._check_host_name(parsed.hostname or "")
+            except source_subscriptions.ServiceError as exc:
+                return {"ok": False, "code": exc.code, "error": f"Uoink cannot open this address. {exc}."}
+        host = _url_site_host(url)
+        if not host or host.endswith(_HOME_NETWORK_SUFFIXES):
+            return {"ok": False, "code": "unsupported_source",
+                    "error": "Uoink cannot open this address. Internal network names are refused."}
+        if port is not None and port != _DEFAULT_PORTS[parsed.scheme]:
+            return port_not_allowed_result(url)
+        return None
+
+    def check_redirect(self, target: str) -> None:
+        """A page redirect hop, before the target is looked up. Raises."""
+        if self.is_blocked(target):
+            raise source_subscriptions.ServiceError("host_blocked", host_blocked_result(target)["error"])
+        if self.granted_by_caller or self.mode != SITES_PUBLIC:
+            return  # listed mode: redirect_allowed decides, as before 3.20
+        self._check_open_hop(target)
+
+    def check_resource_redirect(self, target: str) -> None:
+        """A lead-image redirect hop, in either mode. Raises."""
+        if self.is_blocked(target):
+            raise source_subscriptions.ServiceError("host_blocked", host_blocked_result(target)["error"])
+        self._check_open_hop(target)
+
+    def _check_open_hop(self, target: str) -> None:
+        canonical = normalize_page_url(target)
+        if not canonical:
+            # A trailing-dot or non-ASCII host: no rule can name it.
+            raise source_subscriptions.ServiceError("page_redirect", _CANNOT_OPEN_REDIRECT)
+        if self.granted(canonical):
+            return
+        if self._open_site_refusal(canonical):
+            raise source_subscriptions.ServiceError("page_redirect", _CANNOT_OPEN_REDIRECT)
+
+    def check_addresses(self, host: str, addresses) -> None:
+        """Every hop, after the public-address checks, on the exact addresses
+        the connection will be pinned to. Raises."""
+        if self.granted_by_caller:
+            return
+        local = _local_network_addresses()
+        if not any(_on_local_network(address, local) for address in addresses):
+            return
+        if self.listed(f"https://{str(host).rstrip('.')}/"):
+            return
+        raise source_subscriptions.ServiceError(
+            "unsupported_source",
+            "This site's address is on your own network, and Uoink does not open those for sites "
+            "that are not on your list")
+
+
+def page_site_policy(idx, *, actor: str = ACTOR_AGENT, enforce_allowlist: bool = True,
+                     listed=None) -> PageSitePolicy:
+    """The rules for one capture. Anything but the user's own dashboard paste
+    or extension click counts as an agent."""
+    settings = page_site_settings()
+    mode = settings["page_capture_sites"]
+    if actor != ACTOR_USER and settings["agent_page_capture"] == AGENT_LISTED:
+        mode = SITES_LISTED
+    return PageSitePolicy(idx, mode=mode, blocked=settings["page_blocked_sites"],
+                          granted_by_caller=not enforce_allowlist, listed=listed)
+
+
 # ---- extraction --------------------------------------------------------
 def host_not_allowed_result(canonical: str) -> dict:
     """The allowlist refusal shared by /extract/page and /extract/page/dom."""
@@ -496,7 +826,7 @@ def extract_page(idx, url: str, *,
                   include_screenshot: bool = True,
                   follow_links_depth: int = 0,
                   enforce_allowlist: bool = True,
-                  check_url=None, http_open=None) -> dict:
+                  check_url=None, http_open=None, actor: str = "agent") -> dict:
     """Extract a single page. Returns the structured response shape per
     PROMPT-V3.2-CC-BACKEND.md Deliverable 2.
 
@@ -504,10 +834,13 @@ def extract_page(idx, url: str, *,
     then the legacy regex fallback. Failed body checks never become articles
     just because the last fallback returns text.
 
-    The allowlist gate runs by default. Callers that need to bypass
-    (e.g., the Writing Studio URL anchor ingestion that wraps this
-    function) pass enforce_allowlist=False. Both paths still require a public
-    network target. http_open injects an offline response for tests; production
+    The page site rules run by default (PageSitePolicy: the block list, then
+    the list or open public pages per settings; actor 'user' is the
+    dashboard paste box and the extension, anything else is an agent).
+    Callers that need to bypass the list (e.g., the Writing Studio URL anchor
+    ingestion that wraps this function) pass enforce_allowlist=False; the
+    block list still applies. Every path still requires a public network
+    target. http_open injects an offline response for tests; production
     checks every static request and redirect. check_url injects the separate
     initial URL admission check for the optional browser fallback."""
     canonical = normalize_page_url(url)
@@ -517,15 +850,19 @@ def extract_page(idx, url: str, *,
     if render_mode not in _RENDER_MODES:
         return {"ok": False,
                 "error": f"render_mode must be one of {list(_RENDER_MODES)}"}
-    if enforce_allowlist and not host_is_allowed(idx, canonical):
-        return host_not_allowed_result(canonical)
+    policy = page_site_policy(idx, actor=actor, enforce_allowlist=enforce_allowlist,
+                              listed=host_is_allowed)
+    refusal = policy.admit(canonical)
+    if refusal:
+        return refusal
     depth = max(0, min(int(follow_links_depth or 0),
                           _MAX_FOLLOW_LINKS_DEPTH))
 
     result = _extract_article_page(
         canonical, render_mode=render_mode, include_screenshot=include_screenshot,
         follow_links_depth=depth, check_url=check_url, http_open=http_open,
-        redirect_allowed=(lambda target: host_is_allowed(idx, target)) if enforce_allowlist else None)
+        redirect_allowed=policy.redirect_allowed, policy=policy,
+        allow_renderer=policy.granted(canonical))
     source_url = result.get("fetched_url") or canonical
     if source_url != canonical:
         result["final_url"] = source_url
@@ -585,8 +922,10 @@ def page_state(diagnostic: str) -> str:
     return "thin"
 
 
-def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
-    """The sole static fetch boundary; admission and redirects stay in policy."""
+def _fetch_page_html(url: str, http_open=None, redirect_allowed=None, policy=None):
+    """The sole static fetch boundary; admission and redirects stay in policy.
+    policy (a PageSitePolicy) adds the block list and the open-site rules to
+    every redirect hop, and checks every hop's DNS answers before dialing."""
     chain = [url]
 
     def admit_redirect(target):
@@ -599,6 +938,8 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
             raise source_subscriptions.ServiceError("page_redirect", "This page has a redirect loop.")
         if len(chain) > 5:
             raise source_subscriptions.ServiceError("page_redirect", "This page has more than 5 redirects.")
+        if policy is not None:
+            policy.check_redirect(target)
         if redirect_allowed is not None and not redirect_allowed(target):
             if not normalize_page_url(target):
                 # A trailing-dot or non-ASCII host: the allowlist cannot name it,
@@ -614,11 +955,14 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
             raise source_subscriptions.ServiceError("page_redirect", message, redirect_url=shown)
         chain.append(target)
 
+    options = {}
+    if policy is not None and policy.address_check is not None:
+        options["check_addresses"] = policy.address_check
     try:
         with (http_open or source_subscriptions.public_http_open)(
                 url, headers={"User-Agent": _USER_AGENT},
                 timeout=_PAGE_FETCH_TIMEOUT_SEC,
-                check_public_redirect=admit_redirect) as resp:
+                check_public_redirect=admit_redirect, **options) as resp:
             if resp.status != 200:
                 return None, {"fetched_at": _now_iso(), "fetched_url": url}, {"code": "upstream_http_error",
                                         "http_status": resp.status, "error": f"upstream returned HTTP {resp.status}"}
@@ -629,7 +973,7 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None):
                 "code": "page_fetch_too_large", "error": "page exceeds the fetch byte limit"}
         return raw, {"fetched_at": _now_iso(), "fetched_url": final_url}, None
     except Exception as exc:
-        if isinstance(exc, source_subscriptions.ServiceError) and exc.code == "page_redirect":
+        if isinstance(exc, source_subscriptions.ServiceError) and exc.code in ("page_redirect", "host_blocked"):
             return None, {}, {"code": exc.code, "error": str(exc), **exc.details}
         if isinstance(exc, urllib.error.HTTPError):
             exc.close()
@@ -656,8 +1000,9 @@ def _engine_version(engine):
 
 
 def _extract_article_page(url, *, render_mode, include_screenshot,
-                          follow_links_depth, check_url=None, http_open=None, redirect_allowed=None):
-    raw, fetch_info, failure = _fetch_page_html(url, http_open, redirect_allowed)
+                          follow_links_depth, check_url=None, http_open=None, redirect_allowed=None,
+                          policy=None, allow_renderer=False):
+    raw, fetch_info, failure = _fetch_page_html(url, http_open, redirect_allowed, policy)
     attempts = []
 
     def label(result, engine):
@@ -692,7 +1037,9 @@ def _extract_article_page(url, *, render_mode, include_screenshot,
     script_backed = bool(re.search(br"<script\b", raw, re.I))
     # The browser would navigate again outside the pinned redirect chain.
     # For a moved page, use the bytes already admitted for its destination.
-    if _CRAWL4AI_AVAILABLE and fetch_info["fetched_url"] == url:
+    # The renderer resolves names itself and loads subresources unchecked, so
+    # it runs only for a listed site or an explicit grant, as before 3.20.
+    if _CRAWL4AI_AVAILABLE and allow_renderer and fetch_info["fetched_url"] == url:
         try:
             (check_url or source_subscriptions.check_public_http_url)(url)
         except source_subscriptions.ServiceError as exc:
@@ -892,19 +1239,26 @@ def _same_thumbnail_site(page_host: str, image_url: str) -> bool:
 
 
 def _save_page_thumbnail(image_url: str, page_url: str, folder: Path, *,
-                         root=None, same_site_only: bool = False, http_open=None) -> Path | None:
+                         root=None, same_site_only: bool = False, http_open=None,
+                         policy=None) -> Path | None:
     """Best-effort Library thumbnail from the page's lead image (og:image,
     then twitter:image, then image_src) at <folder>/thumbnail.jpg, where a
     video capture keeps its own. Reuses the public-network fetch policy and
     the image capture's byte cap, magic-byte check and JPEG re-encode. Any
     failure returns None and the page saves without a preview. http_open is
-    an explicit test injection."""
+    an explicit test injection. policy (a PageSitePolicy) adds the block list
+    and the open-site rules to the image and every redirect hop."""
     import images  # lazy: images imports this module for its taxonomy tags
 
     url = article_extractor.safe_link((image_url or "").strip(), page_url)
     if not url:
         return None
     options = {}
+    if policy is not None:
+        if policy.admit_resource(url) is not None:
+            return None
+        options.update(check_public_redirect=policy.check_resource_redirect,
+                       check_addresses=policy.check_addresses)
     if same_site_only:
         page_host = (urlparse(page_url).hostname or "").rstrip(".")
         allowed = partial(_same_thumbnail_site, page_host)
@@ -1049,7 +1403,7 @@ def persist_page_yoink(idx, extract_result: dict, *,
         if source_type == SOURCE_TYPE_PAGE and isinstance(metadata.get("image"), str):
             _save_page_thumbnail(metadata["image"], extract_result.get("fetched_url") or url,
                                  folder, root=data_root, same_site_only=metadata.get("capture_source") == DOM_CAPTURE_SOURCE,
-                                 http_open=http_open)
+                                 http_open=http_open, policy=page_site_policy(idx, listed=host_is_allowed))
 
     import json as _json
     metadata_json = _json.dumps({

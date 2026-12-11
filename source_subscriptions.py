@@ -469,9 +469,11 @@ _NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
 
 
 def _is_nonpublic_address(address) -> bool:
+    # IPv6 site-local fec0::/10 is deprecated but Python reports it as global.
     return (not address.is_global or address.is_loopback
             or address.is_link_local or address.is_private
-            or address.is_multicast or address.is_reserved or address.is_unspecified)
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+            or (address.version == 6 and address.is_site_local))
 
 
 def _embedded_ipv4(address) -> list:
@@ -669,10 +671,12 @@ class FetchResponse:
 class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Validate every redirect target: http(s) only, no private addresses."""
 
-    def __init__(self, follow_redirects=True, redirect_allowed=None, check_public_redirect=None):
+    def __init__(self, follow_redirects=True, redirect_allowed=None, check_public_redirect=None,
+                 check_addresses=None):
         self.follow_redirects = follow_redirects
         self.redirect_allowed = redirect_allowed
         self.check_public_redirect = check_public_redirect
+        self.check_addresses = check_addresses
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not self.follow_redirects:
@@ -687,7 +691,9 @@ class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
                 newurl = newurl.strip()
                 _check_host_name(_connection_host(newurl, _parse_http_url(newurl)))
                 self.check_public_redirect(newurl)
-            newurl, host, addresses = _admit_public_http_url(newurl)
+            newurl, host, addresses = (
+                _admit_public_http_url(newurl) if self.check_addresses is None
+                else _admit_public_http_url(newurl, self.check_addresses))
             new = super().redirect_request(req, fp, code, msg, headers, newurl)
             if new is not None:
                 # The next hop dials only the addresses checked here.
@@ -815,8 +821,12 @@ def check_public_http_url(url: str) -> str:
     return _admit_public_http_url(url.partition("#")[0] if isinstance(url, str) else url)[0]
 
 
-def _admit_public_http_url(url: str) -> tuple[str, str, tuple[str, ...]]:
-    """Check a URL and return (url, dialed host, addresses to pin)."""
+def _admit_public_http_url(url: str, check_addresses=None) -> tuple[str, str, tuple[str, ...]]:
+    """Check a URL and return (url, dialed host, addresses to pin).
+
+    check_addresses(host, addresses) is an optional caller policy that may
+    raise to refuse the checked addresses. It sees exactly the addresses the
+    connection will be pinned to."""
     parsed = _parse_http_url(url)
     url = url.strip()
     host = _connection_host(url, parsed)
@@ -829,6 +839,8 @@ def _admit_public_http_url(url: str) -> tuple[str, str, tuple[str, ...]]:
             addresses = [str(ipaddress.ip_address(host))]
         except ValueError:
             fail("unsupported_source", "URL host has no checked address")
+    if check_addresses is not None:
+        check_addresses(host, tuple(addresses))
     return url, host, tuple(addresses)
 
 
@@ -875,7 +887,8 @@ def public_http_open(url: str, *, headers: dict | None = None,
                      timeout: float = FEED_FETCH_TIMEOUT_SEC,
                      method: str = "GET", follow_redirects: bool = True,
                      redirect_allowed: Callable[[str], bool] | None = None,
-                     check_public_redirect: Callable[[str], None] | None = None):
+                     check_public_redirect: Callable[[str], None] | None = None,
+                     check_addresses: Callable[[str, tuple], None] | None = None):
     """Open HTTP(S) with the shared public-network and redirect policy.
 
     Callers own/close the response and keep their existing body budgets.
@@ -888,11 +901,16 @@ def public_http_open(url: str, *, headers: dict | None = None,
     DNS lookup and before the target is resolved, admitted and pinned.
     Callers with a request budget may disable automatic redirects and reopen
     each Location through this function, counting and pacing every hop.
+    check_addresses(host, addresses) may raise to refuse a hop's checked DNS
+    answers; it runs for the first request and for every redirect hop, after
+    the public-address checks and before the connection is pinned to them.
     """
-    url, host, addresses = _admit_public_http_url(url)
+    url, host, addresses = (_admit_public_http_url(url) if check_addresses is None
+                            else _admit_public_http_url(url, check_addresses))
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler(),
-        _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect))
+        _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect,
+                                check_addresses))
     request = urllib.request.Request(url, headers=headers or {}, method=method)
     _pin_request(request, host, addresses)
     return opener.open(request, timeout=timeout)

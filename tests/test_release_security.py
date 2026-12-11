@@ -123,6 +123,8 @@ def test_page_capture_supplies_redirect_allowlist(monkeypatch):
     next_page = "https://example.com/next"
     other = "https://another.example/story"
     monkeypatch.setattr(pages, "host_is_allowed", lambda idx, url: url in (first, next_page))
+    # 3.20: the listed-sites rule is now a setting (default: public pages).
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     def transport(url, *, check_public_redirect, **kwargs):
         check_public_redirect(next_page)
         check_public_redirect(other)

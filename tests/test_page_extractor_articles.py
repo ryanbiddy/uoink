@@ -150,6 +150,8 @@ def redirects(monkeypatch, tmp_path, dns_lookups):
         body.msg = "Moved Permanently" if code == 301 else "OK"
         return body
     monkeypatch.setattr(urllib.request.AbstractHTTPHandler, "do_open", send)
+    # 3.20: these pin the listed-sites rule, which is now a setting (default: public pages).
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     with index.Index.open(tmp_path / "permissions.db") as idx:
         pages.add_allowed(idx, "example.org")
         pages.add_allowed(idx, "allowed.example.net")

@@ -16,9 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
+- Web pages from any public site now save without adding the site first. Your site list stays. To go back to saving only listed sites, set `page_capture_sites` to `listed` in settings. To keep only agents on the list, set `agent_page_capture` to `listed`.
+- Block sites from page capture with `page_blocked_sites` in settings. A blocked site is refused (`host_blocked`), also when a page redirects to it.
 
 ### Fixed
 
+- Pages from sites that are not on your list are opened only on the usual web ports, never at an address on your own computer or home network, and never in the page renderer (`port_not_allowed`, `unsupported_source`). The same rules cover every redirect and the page's preview image.
+- IPv6 site-local addresses (fec0::/10) are refused like other private addresses.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.

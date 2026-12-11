@@ -176,6 +176,8 @@ def test_detect_reports_page_permission_without_capturing(tmp_path, monkeypatch)
 
     idx = index_mod.Index.open(tmp_path / "index.db")
     monkeypatch.setattr(server, "_get_index", lambda: idx)
+    # 3.20: the listed-sites rule is now a setting (default: public pages).
+    monkeypatch.setattr(page_extractor, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     def forbidden(*_args, **_kwargs):
         raise AssertionError("detection must not capture")
     monkeypatch.setattr(page_extractor, "extract_page", forbidden)

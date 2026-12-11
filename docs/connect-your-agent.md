@@ -577,7 +577,7 @@ numbers are usage errors.
 | `capture` short video or X post | `uoink_url`, matching the extension's media route |
 | `capture` Reddit thread | `uoink_reddit_thread` |
 | `capture` feed-shaped podcast URL | `add_podcast_feed`, audio off by default |
-| `capture` article, X article, or other page | `uoink_page`, with the existing allowlist checks |
+| `capture` article, X article, or other page | `uoink_page`, with the page site settings and public-network checks |
 | `status` | Local version, resolved data directory, process-identity helper check, and registry counts; no HTTP call |
 
 Capture uses the existing URL classifier. A podcast episode page without a
@@ -585,7 +585,7 @@ feed-shaped URL becomes a page capture. X articles behind login may need the
 extension's in-page capture. For explicit X text capture, use
 `uoink call uoink_x url="URL"`; `x_text_capture_enabled` defaults **on**, and a
 saved off setting still blocks that tool. A plain X post passed to `capture`
-uses `uoink_url`'s media route, not `uoink_x`. The page allowlist and public-network
+uses `uoink_url`'s media route, not `uoink_x`. The page site settings (open public pages or listed sites only, agents, block list) and public-network
 checks still apply to page captures, including pasted X article URLs.
 
 Calls print one JSON envelope. Exit codes are 0 for success, 1 for failure, 2 for usage errors,

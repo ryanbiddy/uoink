@@ -391,6 +391,54 @@ Capture API validation is separate from the dashboard's link-opening policy:
   Writing Studio requests that bypass the site allowlist. A refusal stops
   capture without falling back to another engine. If the renderer fails
   after admission, the stdlib fallback checks its own requests and redirects.
+  Since 3.20 the renderer runs only for a site on the list (or a Writing
+  Studio page the user granted in the dashboard), never for a site admitted
+  only because public pages are open.
+- Web page sites (3.20). Settings decide which sites page capture may open
+  (`uoink_page`, `uoink capture`, the dashboard paste box, the extension's
+  Uoink this page, and the lead-image thumbnail a page save fetches):
+  - `page_capture_sites`: `public` (the default, including for upgrades) opens
+    any public http or https page; `listed` keeps the pre-3.20 rule, where only
+    sites under Settings > Capture > Sites Uoink works on are opened and a
+    redirect to an unlisted site is refused with `page_redirect`. The list is
+    kept in both modes. An unknown value counts as `listed`, and so do
+    settings that cannot be read.
+  - `agent_page_capture`: `same` (default) or `listed`. With `listed`, captures
+    from MCP clients, the CLI, `/tools` and `/mcp/v1`, the phone inbox and other
+    local apps use the list, while the dashboard paste box and the extension
+    follow `page_capture_sites`. Suite capture (`uoink.capture/1`) still
+    requires a listed site in every mode.
+  - `page_blocked_sites`: hostname rules matched like the list (a plain name
+    includes its subdomains, `*.` wildcards, public suffixes refused, at most
+    500). A blocked site is refused with `host_blocked` in both modes, on the
+    first request and on every redirect hop, before its name is looked up,
+    even when it is also on the list. Ships empty.
+  - A listed site keeps exactly its pre-3.20 rules. A site opened only because
+    public pages are open also must use the usual web port (80 for http, 443
+    for https; otherwise `port_not_allowed`), must not be named like a home or
+    office network host (`.lan`, `.home`, `.corp`, `.intranet`,
+    `.localdomain`, `.private`, on top of the localhost, `.local`,
+    `.internal`, `.home.arpa` and one-label names refused everywhere), and
+    must not resolve to an address of this computer (also when carried
+    inside an IPv6 answer) or, for IPv6, to the same /64 network as this
+    computer's own global address (`unsupported_source`).
+    These rules apply on every redirect hop too. The local address check uses
+    the addresses the operating system would use for internet traffic
+    (a UDP route lookup that sends nothing), refreshed every minute.
+  - Everything above this list still applies to every page fetch.
+  - These three settings are read and written through `GET` and `POST
+    /settings` (token-gated) or `settings.json`. No MCP tool or CLI command
+    can change them; agents can still only remove sites from the list, not
+    add them.
+  - What this does not stop: Uoink cannot see the router's public IPv4 address,
+    so a public name that points at it can reach port forwards on the user's
+    router through NAT loopback. Company or VPN names that resolve to public
+    addresses reachable only from the user's network are opened like any
+    public site; block them with `page_blocked_sites`. With
+    `agent_page_capture: same`, an agent can make Uoink request any public
+    page, which can carry text from the library out in the address; choose
+    `listed` to keep agents on the list. Any public page's text can be saved
+    and later read by agents.
 - Local and intranet sources that previously worked through these fetchers
   now fail, including saved feeds polled by the scheduler. Refused thumbnails
   are omitted; previously downloaded podcast audio remains usable. Localhost

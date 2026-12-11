@@ -1271,6 +1271,8 @@ def _normalize_settings(data: dict) -> dict:
     if isinstance(data, dict):
         clean.update(data)
     clean["research_network_sources"] = research.normalize_consent(clean.get("research_network_sources"))
+    # 3.20: open public pages by default (upgrades too); the site list is kept.
+    clean.update(page_extractor.normalize_page_site_settings(clean))
     clean.pop("anthropic_key", None)
     clean.pop("scrapecreators_key", None)
     clean.pop("relay_token", None)
@@ -1383,6 +1385,10 @@ def _read_stored_settings() -> dict:
 def _read_settings() -> dict:
     """Return settings for this process, including its usage-sharing override."""
     return _normalize_settings(_read_stored_settings())
+
+
+# Page capture reads its site rules (open or listed, agents, block list) here.
+page_extractor.configure_settings(lambda: _read_settings())
 
 
 @contextlib.contextmanager
@@ -2183,6 +2189,10 @@ def _public_settings(data: dict | None = None) -> dict:
         "scrapecreators_agent_calls_enabled": data.get("scrapecreators_agent_calls_enabled") is True,
         "scrapecreators_daily_credit_cap": normalized["scrapecreators_daily_credit_cap"],
         "research_network_sources": normalized["research_network_sources"],
+        # 3.20 page capture sites: public|listed, agents same|listed, block list.
+        "page_capture_sites": normalized["page_capture_sites"],
+        "agent_page_capture": normalized["agent_page_capture"],
+        "page_blocked_sites": normalized["page_blocked_sites"],
         "scrapecreators_key_set": bool(_get_saved_scrapecreators_key()),
         "scrapecreators_key_invalid": data.get("scrapecreators_key_invalid") is True,
         # Tier 2 dashboard Settings tab additions:
@@ -22139,8 +22149,10 @@ class Handler(BaseHTTPRequestHandler):
         raw = (parse_qs(urlparse(self.path).query).get("url") or [""])[0]
         result = _classify_capture_url(raw)
         if result.get("source") in _SUITE_CAPTURE_PAGE_SOURCES:
-            result["needs_allow"] = not page_extractor.host_is_allowed(
-                _get_index(), result["canonical"])
+            refusal = page_extractor.page_site_policy(
+                _get_index(), actor=page_extractor.ACTOR_USER).admit(result["canonical"])
+            # Adding the site fixes these two; a blocked or private address it does not.
+            result["needs_allow"] = bool(refusal) and refusal["code"] in ("host_not_allowed", "port_not_allowed")
         self._send_json(200, result)
 
     def _handle_suite_capture(self, body):
@@ -24640,14 +24652,15 @@ class Handler(BaseHTTPRequestHandler):
                 render_mode=render_mode,
                 include_screenshot=include_screenshot,
                 follow_links_depth=follow_depth,
-                enforce_allowlist=True)
+                enforce_allowlist=True,
+                actor=page_extractor.ACTOR_USER)  # dashboard paste box, extension
         except Exception as e:
             log.exception("/extract/page failed")
             return self._send_json(500, {"ok": False, "error": str(e)})
 
         if not result.get("ok"):
-            # Allowlist denial returns 403; other validation errors 400.
-            if result.get("code") == "host_not_allowed":
+            # Allowlist or block-list denial returns 403; other validation errors 400.
+            if result.get("code") in ("host_not_allowed", "host_blocked"):
                 return self._send_json(403, result)
             return self._send_json(400, result)
 
@@ -24689,8 +24702,14 @@ class Handler(BaseHTTPRequestHandler):
         url = page_extractor.normalize_page_url(str((body or {}).get("url") or ""))
         if hn_extractor.item_id(url):
             return self._send_json(*_capture_hn_thread(body))
-        if url and not page_extractor.host_is_allowed(_get_index(), url):
-            return self._send_json(403, page_extractor.host_not_allowed_result(url))
+        if url:
+            # Same site rules as /extract/page. The tab supplied the text, so
+            # nothing is fetched here, but refused addresses are never saved.
+            refusal = page_extractor.page_site_policy(
+                _get_index(), actor=page_extractor.ACTOR_USER).admit(url)
+            if refusal:
+                status = 403 if refusal["code"] in ("host_not_allowed", "host_blocked") else 400
+                return self._send_json(status, refusal)
         result = page_dom_capture.build_extract_result(body)
         if not result.get("ok"):
             return self._send_json(400, result)
@@ -24909,7 +24928,10 @@ class Handler(BaseHTTPRequestHandler):
                          "card_image",            # Settings > Library > Card image
                          "relay_url",             # Settings > Capture > Phone inbox
                          "library_mirror_enabled",
-                         "library_mirror_consent")
+                         "library_mirror_consent",
+                         "page_capture_sites",    # 3.20 public|listed
+                         "agent_page_capture",    # 3.20 same|listed
+                         "page_blocked_sites")    # 3.20 block list
         if (
             not any(f in body for f in boolean_fields)
             and not any(f in body for f in integer_fields)
@@ -24954,6 +24976,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if "research_network_sources" in body and not isinstance(body["research_network_sources"], list):
             return self._send_json(400, {"ok": False, "error": "research_network_sources must be a list"})
+        for field, choices in (("page_capture_sites", (page_extractor.SITES_PUBLIC, page_extractor.SITES_LISTED)),
+                               ("agent_page_capture", (page_extractor.AGENT_SAME, page_extractor.AGENT_LISTED))):
+            if field in body and body[field] not in choices:
+                return self._send_json(400, {
+                    "ok": False, "error": f"{field} must be one of: {', '.join(choices)}"})
+        if "page_blocked_sites" in body:
+            try:
+                body = {**body, "page_blocked_sites": page_extractor.validate_blocked_sites(body["page_blocked_sites"])}
+            except ValueError as e:
+                return self._send_json(400, {"ok": False, "error": f"page_blocked_sites: {e}"})
         if "scrapecreators_daily_credit_cap" in body:
             cap = body["scrapecreators_daily_credit_cap"]
             if type(cap) is not int or not 1 <= cap <= 500:
@@ -25032,6 +25064,9 @@ class Handler(BaseHTTPRequestHandler):
         data = _read_settings()
         if "research_network_sources" in body:
             data["research_network_sources"] = research.normalize_consent(body["research_network_sources"])
+        for field in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"):
+            if field in body:
+                data[field] = body[field]
         if "scrapecreators_daily_credit_cap" in body:
             data["scrapecreators_daily_credit_cap"] = body["scrapecreators_daily_credit_cap"]
         if "scrapecreators_key" in body:

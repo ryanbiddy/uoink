@@ -4739,7 +4739,7 @@
         "properties": {
           "url": {
             "type": "string",
-            "description": "Hacker News item URL, or an HTTP(S) webpage URL whose hostname matches an active page allowlist rule."
+            "description": "Hacker News item URL, or an HTTP(S) webpage URL on a public site. Settings can keep page capture to listed sites or block a site."
           },
           "render_mode": {
             "type": "string",

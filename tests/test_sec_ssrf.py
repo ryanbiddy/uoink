@@ -277,6 +277,9 @@ def consumers(network, monkeypatch, tmp_path, request):
                 _is_x_login_wall=lambda *args: False,
                 _extract_crawl4ai=Mock(return_value={"ok": True, "markdown": "Synthetic article body with enough text to read. " * 10}))
     import article_extractor
+    import page_extractor as real_page_extractor
+    # 3.20: extract_page builds its site rules here; the Mock above stays the list.
+    page.update(page_site_policy=real_page_extractor.page_site_policy)
     page.update(article_extractor=article_extractor, ENGINE_READABILITY=article_extractor.ENGINE,
                 ENGINE_CRAWL4AI="crawl4ai", _X_HOSTS={"x.com"}, _engine_version=lambda engine: "test")
     load_functions("page_extractor.py", ("_legacy_page", "_extract_stdlib", "extract_page",

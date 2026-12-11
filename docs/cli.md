@@ -164,7 +164,7 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `uoink_video` | `blocked`, `bot_check`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
 | `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed` |
 | `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `parse_failed`, `rate_limited`, `save_failed` |
-| `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
+| `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_blocked`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `port_not_allowed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
 | `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
 | `uoink_note` | `empty`, `failed`, `invalid_arguments`, `rate_limited`, `save_failed` |
 | `uoink_image` | `empty`, `failed`, `invalid_arguments`, `rate_limited`, `save_failed`, `too_large`, `unsupported` |
@@ -183,7 +183,8 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `failed` | Read the message for the specific failure before submitting the call again. |
 | `feed_unreachable` | DNS did not provide a usable address. Check the hostname and local connection. |
 | `fetch_failed` | The source-specific extractor could not fetch the item. Read the source’s message. |
-| `host_not_allowed` | The site needs capture approval. Review its hostname in the dashboard. |
+| `host_blocked` | The site is on the blocked sites list in settings. Nothing was fetched. Remove it from that list to save it. |
+| `host_not_allowed` | Page capture is kept to listed sites (for agents, or for everyone) and this site is not listed. Add its hostname in the dashboard under Settings > Capture > Sites Uoink works on. |
 | `invalid_arguments` | Correct the tool arguments, including base64 image data. |
 | `invalid_shelf` | Use a folder-safe name of 1–64 characters. Reserved device names such as CON are invalid. |
 | `invalid_url` | A link is missing or malformed. Supply the full URL. |
@@ -194,13 +195,14 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `page_fetch_too_large` | The page exceeded the fetch limit. Choose a smaller source. |
 | `page_redirect` | The redirect could not be followed. Check the reported destination or copy the link from your browser. |
 | `parse_failed` | The extractor could not read the response. Check that the page still contains the item. |
+| `port_not_allowed` | A site that is not on the list can be saved only on the usual web port (80 for http, 443 for https). Add the site to the list to use another port. |
 | `rate_limited` | The source or tool reached its request limit. Space out calls and retry later. |
 | `reddit_blocked` | Reddit refused the automatic read. If the thread is visible in your browser, use the extension. |
 | `save_failed` | Uoink could not store the item. Check available space and the library folder. |
 | `too_large` | The image exceeds the size limit. Submit a smaller image. |
 | `unsupported` | Use a PNG, JPEG or WebP image. |
 | `unsupported_item` | This Hacker News item has no supported story thread. Use a story or comment link. |
-| `unsupported_source` | The requested source or destination is outside the supported public URL rules. Check the link. |
+| `unsupported_source` | The requested source or destination is outside the supported public URL rules: an IP address, localhost, a home-network name, or a name that resolves to a private address or to this computer's own network. Nothing was fetched from it. Check the link. |
 | `unsupported_url` | The tool cannot save this kind of link. Choose the matching capture tool. |
 | `upstream_http_error` | The source returned an unsuccessful HTTP response. Check the reported status. |
 | `validation_error` | The source address was rejected. Correct the URL before retrying. |

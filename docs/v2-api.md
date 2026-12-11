@@ -52,6 +52,18 @@ Single-video `/extract` still writes the complete screenshot set to disk. The cl
 
 The setting is returned by `GET /settings` and accepted by `POST /settings`. Setting it to `0` produces a text-only clipboard corpus while keeping all screenshots on disk.
 
+## Web page sites (3.20)
+
+`GET /settings` returns and `POST /settings` accepts three page capture settings:
+
+| Field | Values | Default |
+|---|---|---|
+| `page_capture_sites` | `public`: any public http or https page saves. `listed`: only sites under Settings > Capture > Sites Uoink works on (`/extract/page/allowlist`). | `public` |
+| `agent_page_capture` | `same`: agents follow `page_capture_sites`. `listed`: MCP, CLI, `/tools`, `/mcp/v1`, phone inbox and other local apps use the list. The dashboard paste box and the extension do not. | `same` |
+| `page_blocked_sites` | A list of up to 500 hostname rules, matched like the site list. Refused with `host_blocked` in both modes. | `[]` |
+
+Any other value is refused with HTTP 400. `POST /extract/page` and `POST /extract/page/dom` answer 403 for `host_not_allowed` and `host_blocked`, and 400 for `port_not_allowed` and `unsupported_source`. `GET /detect` sets `needs_allow` when adding the site would let the page save. No MCP tool or CLI command changes these settings. See [security](security.md) for the full rules.
+
 ## Background model calls (D-17)
 
 The helper performs no model reasoning on the user's behalf except through

@@ -2057,8 +2057,9 @@ def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
     available) + the resulting yoink video_id.
 
     LOCKED LOCAL-FIRST: Crawl4AI runs on-device (lazy import); stdlib
-    fallback when Crawl4AI isn't installed. Allowlist gate enforced --
-    the user approves additional sites in the dashboard."""
+    fallback when Crawl4AI isn't installed. Page site rules enforced
+    (page_extractor.PageSitePolicy, as an agent): open public pages or
+    listed sites only, per settings, plus the block list."""
     server = _b()
     import page_extractor as _pe  # noqa: WPS433
     url = args.get("url")
@@ -2080,7 +2081,10 @@ def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
             render_mode=render_mode,
             include_screenshot=include_screenshot,
             follow_links_depth=follow_depth,
-            enforce_allowlist=True)
+            enforce_allowlist=True,
+            # MCP, the CLI, /tools, the phone inbox and other apps: an agent
+            # for agent_page_capture. Only the dashboard and extension are the user.
+            actor=_pe.ACTOR_AGENT)
     except Exception as e:
         return _save_exception(f"uoink_page failed: {e}", e)
     if not result.get("ok"):
@@ -4568,7 +4572,7 @@ OVERRIDES = {
     "uoink_playlist": {"url": "YouTube playlist URL with a list identifier; individual videos use uoink_video."},
     "uoink_url": {"url": "HTTP(S) video/source URL accepted by yt-dlp's supported extractors.", "interval": "Seconds between screenshots in the full media pipeline; ignored by metadata-only fallback."},
     "check_live_status": {"url": "Public HTTP(S) video URL whose metadata should be probed."},
-    "uoink_page": {"url": "Hacker News item URL, or an HTTP(S) webpage URL whose hostname matches an active page allowlist rule."},
+    "uoink_page": {"url": "Hacker News item URL, or an HTTP(S) webpage URL on a public site. Settings can keep page capture to listed sites or block a site."},
     "uoink_x": {"url": "Public x.com or twitter.com status URL for the terminal post in the desired author chain."},
     "uoink_reddit_thread": {"url": "reddit.com/r/<sub>/comments/... thread URL."},
     "import_list": {
@@ -6953,8 +6957,8 @@ SAVE_ERROR_CODES_BY_TOOL = {
     "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed"},
     "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
-        "article_body_not_found", "feed_unreachable", "host_not_allowed", "page_fetch_failed",
-        "page_fetch_too_large", "page_redirect", "unsupported_source", "upstream_http_error",
+        "article_body_not_found", "feed_unreachable", "host_blocked", "host_not_allowed", "page_fetch_failed",
+        "page_fetch_too_large", "page_redirect", "port_not_allowed", "unsupported_source", "upstream_http_error",
         "validation_error", "x_login_wall"},
     "uoink_reddit_thread": _FETCH_SAVE_CODES | {"bad_url", "fetch_failed", "parse_failed", "reddit_blocked"},
     "uoink_note": _COMMON_SAVE_CODES | {"empty"},
@@ -6985,7 +6989,8 @@ def _save_exception(message, exc, *, phase=None):
 def _save_failure_code(result):
     code = result.get("code")
     status = code if isinstance(code, int) else result.get("http_status")
-    if code in ("page_redirect", "host_not_allowed", "disabled", "reddit_blocked", "bot_check"):
+    if code in ("page_redirect", "host_not_allowed", "host_blocked", "port_not_allowed",
+                "disabled", "reddit_blocked", "bot_check"):
         return code
     if status in _HTTP_SAVE_CODES:
         return _HTTP_SAVE_CODES[status]
