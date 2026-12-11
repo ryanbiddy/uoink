@@ -431,10 +431,18 @@ def compact_summary(evidence):
     }
 
 
+# 3.20: with the FxTwitter opt-in, a save also reads the author's later posts.
+THREAD_SCOPE = "shared post + same-author thread, earlier and later posts"
+THREAD_LIMITS = ["The shared post and the author's own earlier and later posts in the thread are captured.",
+                 "Other authors' replies are outside this capture."]
+
+
 def capture(posts, scope=SCOPE):
+    limits = (list(THREAD_LIMITS) if scope == THREAD_SCOPE else
+              ["Only the shared post and earlier same-author posts are captured.",
+               "Replies below the shared post and other authors' replies are outside this capture."])
     return {"schema_version": 1, "scope": scope, "posts": [sanitize_urls(p) for p in posts],
-            "limits": ["Only the shared post and earlier same-author posts are captured.",
-                       "Replies below the shared post and other authors' replies are outside this capture."]}
+            "limits": limits}
 
 
 def _is_mp4(variant):

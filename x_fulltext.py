@@ -21,7 +21,8 @@ anything that touches a network beyond the source is opt-in):
 3. FxTwitter API v2, a free community service, only when the person turns
    on ``fxtwitter_enrichment_enabled``. It sees the post's ID and the
    computer's IP address. Owned by x_extractor (switch, cache, back-off,
-   named User-Agent).
+   named User-Agent). 3.20: with the switch on, an X post save asks its
+   thread lookup once, which also gives the author's later posts.
 
 Nothing here forges X client headers or uses X's internal web API.
 

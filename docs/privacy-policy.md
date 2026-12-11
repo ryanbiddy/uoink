@@ -24,7 +24,7 @@ phone inbox contacts only the relay address you set, on your own Render
 account, after you turn it on. Optional podcast suggestions (off by default)
 send a few topic words to Apple's podcast search about once a day after you
 turn them on. The optional FxTwitter switch (off by default) sends only the ID
-of a long X post or Article link that X cut short. The rest of
+of each X post you save, to get its full text and the rest of its thread. The rest of
 this document names those requests, browser visits from dashboard links,
 and the local data they create.
 
@@ -165,9 +165,12 @@ Uoink makes these outbound requests:
 - **FxTwitter for long X posts and Articles: only if you turn it on.** It is
   off by default (Settings, Capture, "Get full long posts and Articles
   through FxTwitter"). X's public endpoint cuts long posts short and does not
-  give Article bodies. When the switch is on and a save comes back cut off or
-  links to an Article, Uoink asks FxTwitter, a free community service, at
-  `api.fxtwitter.com` for that one post by its ID. The "Fix cut-off X posts"
+  give Article bodies or the author's later posts in a thread. When the switch
+  is on, each X post you save (from the dashboard, the extension, the CLI or a
+  connected agent) asks FxTwitter, a free community service, at
+  `api.fxtwitter.com` once, by the post's ID, for the post and the author's
+  own thread around it. A post X cut short or that links to an Article may
+  get one more request for that post by its ID. The "Fix cut-off X posts"
   job in Settings, Library and export does the same for older saves, one post
   at a time, only after you press Start. FxTwitter sees only the post's ID,
   your IP address and Uoink's user agent, never your library, notes or

@@ -1883,6 +1883,11 @@ def uoink_url(args: dict[str, Any]) -> dict[str, Any]:
     raw_url = args.get("url")
     if not isinstance(raw_url, str) or not raw_url.strip():
         return _err("url (string) is required")
+    import x_article_extractor as _articles  # noqa: WPS433
+    if _articles.is_x_article_url(raw_url.strip()):
+        # 3.20: an X Article page is login-walled (see _x_article_link_refusal).
+        return {"ok": False, "code": "x_login_wall", "error": _articles.OPEN_IN_BROWSER,
+                "open_url": _articles.canonical_article_url(raw_url.strip()) or raw_url.strip()}
 
     class RegistryCaptureHandler(server.Handler):
         def __init__(self):
@@ -2000,7 +2005,6 @@ def uoink_image(args: dict[str, Any]) -> dict[str, Any]:
 def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     """Capture an X post through the same extractor as POST /extract/x."""
     server = _b()
-    import page_extractor as _pages  # noqa: WPS433
     import x_extractor as _x  # noqa: WPS433
     from uoink_core import x_evidence as _x_evidence  # noqa: WPS433
 
@@ -2016,34 +2020,63 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
     raw_url = args.get("url")
     if not isinstance(raw_url, str) or not raw_url.strip():
         return _err("url (string) is required")
-    result = _x.extract_x_thread(raw_url.strip())
+    refusal = _x_article_link_refusal(raw_url)
+    if refusal:
+        return refusal
+    # 3.20: the same FxTwitter opt-in as POST /extract/x (off by default), so
+    # an agent's save gets the full text and the later posts of a thread
+    # exactly when the dashboard's would. The call stays bare when it is off.
+    result = _x.extract_x_thread(raw_url.strip(), **server._x_fxtwitter_kwargs(server._read_settings() or {}))
     if not result.get("ok"):
         return result
+    import x_article_extractor as _articles  # noqa: WPS433
+    if result.get("source_type") == _articles.SOURCE_TYPE:
+        # A post that only links to an X Article, read with the opt-in.
+        try:
+            video_id = server._persist_x_article(result)
+        except Exception as exc:
+            return _err(f"uoink_x failed: {exc}")
+        if not video_id:
+            return _err("couldn't save the X Article", code="save_failed")
+        return _ok(video_id=video_id, title=result.get("title"), tweets_captured=1,
+                   metadata=_slim_x_metadata(result.get("metadata"), _x_evidence),
+                   text_cut_off=None, cut_off_reason=None, posts_saved=1,
+                   later_posts_checked=False, notice=None)
     try:
-        video_id = _pages.persist_page_yoink(
-            server._get_index(),
-            result,
-            data_root=server.DESKTOP_ROOT,
-            source_type=_x.SOURCE_TYPE,
-            subfolder="X",
-            slug_prefix="x",
-            topic_classifier=server._route_topic,
-        )
+        # A link saved before keeps its longer text (x_extractor.keep_fuller).
+        video_id = server._persist_x_thread(result)
     except Exception as exc:
         return _err(f"uoink_x failed: {exc}")
     if not video_id:
         return _err("couldn't save the X post", code="save_failed")
     server._save_x_video_poster(video_id, result)
     # The sidecar keeps the full evidence; the reply carries the slim view.
-    metadata = dict(result.get("metadata", {}))
-    if isinstance(metadata.get("x_capture"), dict):
-        metadata["x_capture"] = _x_evidence.slim_capture(metadata["x_capture"])
     return _ok(
         video_id=video_id,
         title=result["title"],
         tweets_captured=result.get("tweets_captured", 0),
-        metadata=metadata,
+        metadata=_slim_x_metadata(result.get("metadata"), _x_evidence),
+        **server._x_save_completeness(result),
     )
+
+
+def _x_article_link_refusal(raw_url: str) -> dict | None:
+    """3.20: an X Article page is login-walled, so only the person's own
+    browser can read it. uoink_x and uoink_url say so at once (as uoink_page
+    does) instead of trying the post or media path. None for other links."""
+    import x_article_extractor as _articles  # noqa: WPS433
+    url = raw_url.strip()
+    if not _articles.is_x_article_url(url):
+        return None
+    return {"ok": False, "code": "x_login_wall", "error": _articles.OPEN_IN_BROWSER,
+            "open_url": _articles.canonical_article_url(url) or url}
+
+
+def _slim_x_metadata(metadata, x_evidence_module) -> dict:
+    metadata = dict(metadata or {})
+    if isinstance(metadata.get("x_capture"), dict):
+        metadata["x_capture"] = x_evidence_module.slim_capture(metadata["x_capture"])
+    return metadata
 
 
 # ---- v3.2 Universal Site Uoinking ------------------------------------
@@ -6950,8 +6983,9 @@ _FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
 _HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
 SAVE_ERROR_CODES_BY_TOOL = {
     "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
-    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed"},
-    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
+                                                  "x_login_wall"},
+    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "parse_failed", "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
         "article_body_not_found", "feed_unreachable", "host_not_allowed", "page_fetch_failed",
         "page_fetch_too_large", "page_redirect", "unsupported_source", "upstream_http_error",

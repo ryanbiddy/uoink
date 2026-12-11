@@ -19296,10 +19296,45 @@ _saves_capture_lock = threading.Lock()
 
 
 def _persist_x_thread(result: dict, *, topic: str | None = None):
-    return page_extractor.persist_page_yoink(
-        _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
-        source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
-        topic_classifier=_route_topic)
+    """Save an x_thread result. 3.20: a link saved before keeps every post
+    and the longer text of each (x_extractor.keep_fuller), so a re-save
+    upgrades a cut-off save in place and never shortens a fuller one.
+    ``result`` is updated in place with what was saved, so the caller's
+    answer describes the saved item."""
+    with _corpus_update_lock:
+        fuller = x_extractor.keep_fuller(result, _saved_x_thread_sidecar(result))
+        if fuller is not result:
+            result.clear()
+            result.update(fuller)
+        return page_extractor.persist_page_yoink(
+            _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
+            source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
+            topic_classifier=_route_topic)
+
+
+def _x_save_completeness(result: dict) -> dict:
+    """The keys an X post save answers with to say how complete it is:
+    text_cut_off (null, or the reader's {reason, open_url}), cut_off_reason,
+    posts_saved, later_posts_checked and a plain notice (null when whole)."""
+    return {"text_cut_off": result.get("text_cut_off") or None,
+            "cut_off_reason": result.get("cut_off_reason"),
+            "posts_saved": result.get("posts_saved", result.get("tweets_captured", 0)),
+            "later_posts_checked": bool(result.get("later_posts_checked")),
+            "notice": result.get("notice")}
+
+
+def _saved_x_thread_sidecar(result: dict) -> dict | None:
+    """The sidecar of the item this x_thread result would overwrite, or None."""
+    try:
+        url = result.get("url") or ""
+        video_id = "x_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:11]
+        row = _get_index().get_yoink(video_id) or {}
+        if row.get("source_type") not in (None, x_extractor.SOURCE_TYPE) or not row.get("sidecar_path"):
+            return None
+        saved = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"]))
+        return saved if isinstance(saved, dict) else None
+    except Exception:  # an unreadable earlier save never blocks a new one
+        return None
 
 
 def _persist_x_article(result: dict, *, topic: str | None = None):
@@ -19511,6 +19546,9 @@ def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
             return _handler_reply(handler, handler._handle_extract, body)
         return status, text
     saved = {k: text.get(k) for k in ("video_id", "title", "tweets_captured")}
+    # 3.20: the text save says how complete it is, also beside a saved video.
+    saved.update({k: text[k] for k in ("text_cut_off", "cut_off_reason", "posts_saved",
+                                       "later_posts_checked", "notice") if k in text})
     video_url = x_extractor.video_post_url(text.get("metadata"), body["url"])
     if video_url:
         video_status, video = _capture_x_video(handler, body, video_url)
@@ -25718,10 +25756,9 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "tweets_captured": result.get("tweets_captured", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: how complete the save is, for people and agents alike.
+            **_x_save_completeness(result),
         }
-        if result.get("text_cut_off"):
-            # Saved what X gave. The caller shows the two ways to get the rest.
-            reply["text_cut_off"] = result["text_cut_off"]
         return self._send_json(200, reply)
 
     @uoink_usage.capture("x", response=True)

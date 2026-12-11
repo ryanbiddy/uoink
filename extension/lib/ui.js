@@ -141,13 +141,19 @@
   // with a video, or the pasted post when only the post it quotes has one.
   function xVideoPostUrl(metadata, url) {
     const meta = metadata || {};
-    const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
+    const saved = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
     const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
       && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
-    // A video in the post it quotes: the video capture saves it from the pasted link.
-    if (!meta.has_video) return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
-    const withVideo = posts.filter(hasVideo);
     const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+    // A saved thread can hold later posts too: only the pasted post and
+    // the posts before it decide the video.
+    const at = saved.findIndex((post) => post && String(post.id) === pasted);
+    const posts = at >= 0 ? saved.slice(0, at + 1) : saved;
+    const withVideo = posts.filter(hasVideo);
+    // A video in the post it quotes: the video capture saves it from the pasted link.
+    if (!meta.has_video || (posts.length && !withVideo.length)) {
+      return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+    }
     if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
     const holder = withVideo[withVideo.length - 1];
     const link = String(holder.url || "");
