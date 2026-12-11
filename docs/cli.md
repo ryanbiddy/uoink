@@ -130,7 +130,7 @@ How each kind of link is looked up:
 | `items` | The saved items that match, as `has` lists them. |
 | `code` | Why the check did not get a plain answer, or null. Uses the save error codes, plus `not_checked` (Uoink did not look it up) and `unconfirmed` (X would not say). |
 | `error` | A short message to go with `code`, or null. |
-| `retryable` | True when the same check may work later: `bot_check`, `rate_limited`, `network`, a server error (HTTP 5xx), or `not_checked` past `--max`. False for everything else, which is a finished answer even when `alive` is null. |
+| `retryable` | True when the same check may work later: `bot_check`, `rate_limited`, `network` (a timeout, a dropped or refused connection, a DNS or SSL failure), a server error (HTTP 5xx), or `not_checked` past `--max`. False for everything else, which is a finished answer even when `alive` is null. When a YouTube lookup fails, its ERROR line decides: a 404 that only a warning mentions came from a side request. |
 | `retry_after_seconds` | Present when Uoink knows how long to wait. |
 
 `summary` counts `checked`, `alive`, `dead`, `unknown` and `saved` links, plus `youtube_lookups` made and `max_youtube_lookups` allowed.

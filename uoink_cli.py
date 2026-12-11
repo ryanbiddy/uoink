@@ -553,6 +553,18 @@ _CHECK_PLACEHOLDERS = {"[private video]": "blocked", "[deleted video]": "not_fou
 # Refusals the save classifier does not list yet; checked here only.
 _CHECK_BLOCKED_PHRASES = ("requires payment", "channel's members", "members on level", "sign in to view")
 _CHECK_GONE_PHRASES = ("has been terminated", "account associated with this video has been")
+# Transport trouble with no HTTP status. yt-dlp does not retry it here, so it is retryable.
+_CHECK_TRANSPORT = re.compile(
+    r"timed out|connection (?:reset|refused|aborted)|actively refused|remote end closed connection"
+    r"|remotedisconnected|getaddrinfo|name or service not known|nodename nor servname"
+    r"|temporary failure in name resolution|incompleteread|eof occurred in violation|unexpected_eof"
+    r"|handshake", re.IGNORECASE)
+
+
+def _side_request_gone(line):
+    """A WARNING that names a 404 or 410: a side request, never the verdict."""
+    return (line.lstrip().startswith("WARNING:")
+            and bool(re.search(r"\bHTTP Error (?:404|410)\b", line, re.IGNORECASE)))
 _CHECK_CHANNEL_PATH = re.compile(
     r"/(@[\w.-]{1,100}|channel/UC[\w-]{22}|c/[\w.%-]{1,100}|user/[\w.%-]{1,100})"
     r"(?:/(?:videos|shorts|streams|featured|about))?/?", re.IGNORECASE)
@@ -657,7 +669,8 @@ def _youtube_refusal(server, error, *, warnings=False):
             code = "not_found"
         elif "http error 403" in lower:
             code = "blocked"
-        elif re.search(r"\bhttp error 5\d\d\b", lower):
+        elif re.search(r"\bhttp error 5\d\d\b", lower) or _CHECK_TRANSPORT.search(lower):
+            # yt-dlp does not retry here (--extractor-retries 0), so the runner should.
             code = "network"
     if code is None:
         return None
@@ -666,7 +679,7 @@ def _youtube_refusal(server, error, *, warnings=False):
     # quote the line that says why.
     phrases = "|".join(re.escape(p) for p in (*_CHECK_BLOCKED_PHRASES, *_CHECK_GONE_PHRASES))
     reason = next((line for line in reversed(lines) if server._bot_check_message(line)
-                   or server._permanent_video_refusal(line)
+                   or server._permanent_video_refusal(line) or _CHECK_TRANSPORT.search(line)
                    or re.search(r"\b429\b|try again later|does not exist|http error 5\d\d|" + phrases,
                                 line, re.IGNORECASE)),
                   lines[-1] if lines else code)
@@ -689,10 +702,15 @@ def _youtube_lookup(server, kind, target):
         done = server._run_subprocess(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                       encoding="utf-8", errors="replace", timeout=CHECK_YOUTUBE_TIMEOUT_SEC)
     except subprocess.CalledProcessError as exc:
+        # The ERROR line decides a failed run: a 404 or 410 that only a WARNING
+        # mentions came from a side request and must not hide a 5xx or a timeout.
+        stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        failed = subprocess.CalledProcessError(exc.returncode, exc.cmd, output=exc.output, stderr="\n".join(
+            line for line in stderr.splitlines() if not _side_request_gone(line)))
         # An error nobody recognises is a finished unknown, not a reason to loop.
-        return _youtube_refusal(server, exc) or {
+        return _youtube_refusal(server, failed) or {
             "code": "fetch_failed",
-            "error": server._sanitize_error(server._error_lines_or_text(server._refusal_diagnostic(exc))
+            "error": server._sanitize_error(server._error_lines_or_text(server._refusal_diagnostic(failed))
                                             or "yt-dlp could not read this link.")}
     except subprocess.TimeoutExpired:
         return {"code": "network", "retryable": True, "error": "YouTube took too long to answer."}
@@ -719,10 +737,10 @@ def _youtube_lookup(server, kind, target):
         data = None
     if not isinstance(data, dict):
         return {"code": "fetch_failed", "error": "YouTube sent an answer Uoink could not read."}
-    return _youtube_facts(kind, data)
+    return _youtube_facts(kind, data, notes)
 
 
-def _youtube_facts(kind, data):
+def _youtube_facts(kind, data, notes=""):
     import research
     channel = research._text(data.get("channel") or data.get("uploader"), 200) or None
     title = research._text(data.get("title"), 500) or None
@@ -742,6 +760,10 @@ def _youtube_facts(kind, data):
                     "error": f"YouTube will not show this video to Uoink ({availability.replace('_', ' ')})."}
         if (not channel and title == f"youtube video #{data.get('id')}"
                 and all(data.get(k) is None for k in ("duration", "view_count", "upload_date", "timestamp"))):
+            if re.search(r"\bHTTP Error 5\d\d\b", notes, re.IGNORECASE) or _CHECK_TRANSPORT.search(notes):
+                # The page itself failed on the way: a later try can see the video.
+                return {"code": "network", "retryable": True,
+                        "error": "YouTube's page failed to load, so Uoink got no details. Try again later."}
             return {"code": "fetch_failed",
                     "error": "YouTube sent a stand-in record with no details, so Uoink cannot tell."}
     facts = {"alive": True, "title": title, "channel": channel, "author": channel,
@@ -774,9 +796,10 @@ def _check_x(post_id):
             exc.kind, "fetch_failed")
         status = re.search(r"HTTP (\d{3})", message)
         facts = {"code": code, "error": message, "alive": False if code == "not_found" else None,
-                 # X says an empty or non-JSON answer happens "sometimes"; a 4xx does not change.
-                 "retryable": code in CHECK_RETRYABLE or (
-                     code == "fetch_failed" and (status is None or int(status[1]) >= 500))}
+                 # Only a server error or X's empty answer ("it blocks this endpoint
+                 # sometimes") can change; an oversize or odd answer, or a 4xx, will not.
+                 "retryable": code in CHECK_RETRYABLE or (code == "fetch_failed" and (
+                     int(status[1]) >= 500 if status else "empty body" in message.lower()))}
         if exc.retry_after:
             facts["retry_after_seconds"] = int(math.ceil(exc.retry_after))
         return facts

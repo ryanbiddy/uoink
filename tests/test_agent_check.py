@@ -641,3 +641,73 @@ def test_page_check_keeps_the_network_guards(library, youtube, others, capsys, m
     status, payload = check(capsys, "https://inside.test/admin")
     row = payload["results"][0]
     assert (status, row["alive"], row["code"], row["retryable"]) == (0, None, "not_checked", False)
+
+
+# ---- review round 2: failed runs read their ERROR lines; transport trouble is retryable --
+
+SIDE_404 = "WARNING: [youtube] abcdefghijk: Unable to download API page: HTTP Error 404: Not Found\n"
+
+
+@pytest.mark.parametrize("stderr, expected", [
+    (SIDE_404 + "ERROR: [youtube] abcdefghijk: Unable to download webpage: HTTP Error 503: Service Unavailable",
+     (None, "network", True)),
+    (SIDE_404 + "ERROR: [youtube] abcdefghijk: Unable to download webpage: <urlopen error timed out>",
+     (None, "network", True)),
+    (SIDE_404 + "WARNING: [youtube] abcdefghijk: HTTP Error 410: Gone\n"
+     "ERROR: [youtube] abcdefghijk: Something nobody has seen before", (None, "fetch_failed", False)),
+    ("ERROR: [youtube] abcdefghijk: Unable to download webpage: HTTP Error 404: Not Found",
+     (False, "not_found", False)),
+    ("ERROR: [youtube] abcdefghijk: Something nobody has seen before", (None, "fetch_failed", False))])
+def test_failed_run_is_read_from_its_error_lines(library, youtube, others, capsys, stderr, expected):
+    youtube.answers[WATCH] = ("", stderr, 1)
+    status, payload = check(capsys, WATCH, "--fail-on-dead")
+    row = payload["results"][0]
+    assert (row["alive"], row["code"], row["retryable"]) == expected
+    assert status == (4 if expected[2] else 3 if expected[0] is False else 0)
+
+
+@pytest.mark.parametrize("problem", [
+    "<urlopen error timed out>", "<urlopen error [Errno 104] Connection reset by peer>",
+    "<urlopen error [WinError 10061] No connection could be made because the target machine actively "
+    "refused it>", "<urlopen error [Errno 111] Connection refused>",
+    "('Connection aborted.', RemoteDisconnected('Remote end closed connection without response'))",
+    "<urlopen error [Errno 11001] getaddrinfo failed>", "<urlopen error [Errno -2] Name or service not known>",
+    "<urlopen error [Errno 8] nodename nor servname provided, or not known>",
+    "<urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1006)>",
+    "<urlopen error _ssl.c:983: The handshake operation timed out>",
+    "HTTPSConnectionPool(host='www.youtube.com', port=443): Read timed out. (read timeout=20.0)",
+    "IncompleteRead(1024 bytes read, 2048 more expected)"])
+def test_transport_failures_are_retryable(library, youtube, others, capsys, problem):
+    youtube.answers[WATCH] = ("", f"ERROR: [youtube] abcdefghijk: Unable to download webpage: {problem}", 1)
+    status, payload = check(capsys, WATCH)
+    row = payload["results"][0]
+    assert (status, row["alive"], row["code"], row["retryable"]) == (4, None, "network", True)
+
+
+def test_stand_in_record_with_a_server_error_is_retryable(library, youtube, others, capsys):
+    stand_in = json.dumps({"id": YT, "title": "youtube video #" + YT})
+    youtube.answers[WATCH] = (stand_in, "WARNING: [youtube] abcdefghijk: Unable to download webpage: "
+                              "HTTP Error 503: Service Unavailable", 0)
+    status, payload = check(capsys, WATCH)
+    assert status == 4 and (payload["results"][0]["code"], payload["results"][0]["retryable"]) == ("network", True)
+    youtube.answers[WATCH] = (json.dumps(VIDEO), "WARNING: [youtube] abcdefghijk: Unable to download API page: "
+                              "HTTP Error 503: Service Unavailable", 0)
+    status, payload = check(capsys, WATCH)
+    assert status == 0 and payload["results"][0]["alive"] is True  # a healthy record stays alive
+
+
+@pytest.mark.parametrize("message, retryable", [
+    ("X answered with an empty body. It blocks this endpoint sometimes; try again later.", True),
+    ("X sent a bigger answer than one post needs.", False), ("Unexpected X response shape.", False),
+    ("X didn't return JSON (block page or outage).", False), ("X returned HTTP 403.", False),
+    ("X returned HTTP 502.", True)])
+def test_x_failures_retry_only_when_they_can_change(library, youtube, others, capsys, monkeypatch,
+                                                    message, retryable):
+    import x_extractor
+
+    def refuse(post_id, timeout=20):
+        raise x_extractor.XFetchError(message, "unavailable")
+    monkeypatch.setattr(x_extractor, "fetch_syndication_json", refuse)
+    status, payload = check(capsys, X)
+    assert (payload["results"][0]["code"], payload["results"][0]["retryable"]) == ("fetch_failed", retryable)
+    assert status == (4 if retryable else 0)
