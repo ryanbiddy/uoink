@@ -249,7 +249,7 @@ def test_upgrade_backs_up_committed_wal_and_preserves_draft(tmp_path, monkeypatc
                              "VALUES ('https://example.test/draft','publishing','web_page','2001','2001','{}')")
         assert path.with_name("index.db-wal").stat().st_size > 0
         with index.Index.open(path) as db:
-            assert db.schema_version() == 43
+            assert db.schema_version() == 44
             assert db.get_pending(1)["status"] == "pending" and db.get_pending(1)["attempt_count"] == 2
             if start == 42:
                 assert db.get_pending(2)["status"] == "publishing" and db.get_pending(2)["result_json"] == "{}"
@@ -283,7 +283,7 @@ def test_backup_failure_leaves_draft_ready_to_retry(tmp_path, monkeypatch):
         assert db.execute("SELECT max(version) FROM schema_version").fetchone()[0] == 42
         assert db.execute("SELECT status FROM pending_yoinks").fetchone()[0] == "running"
     with index.Index.open(path) as upgraded:
-        assert upgraded.schema_version() == 43 and upgraded.pending_status(1) == "running"
+        assert upgraded.schema_version() == 44 and upgraded.pending_status(1) == "running"
 
 
 def test_0041_sql_cannot_select_reset_or_prune_explicit_rows(queue):

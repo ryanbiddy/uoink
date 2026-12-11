@@ -27,9 +27,19 @@ RETRIES = {"busy": (60, 120, 240, 480), "network": (60, 120, 240, 480),
 local = threading.local()
 
 
+def requested_detail(server, detail):
+    if detail:
+        return detail
+    read_settings = getattr(server, "_read_settings", None)
+    settings = (read_settings() or {}) if read_settings else {}
+    return "light" if settings.get("agent_default_detail") == "light" else "full"
+
+
 def add(server, urls, shelf, detail, priority):
+    detail = requested_detail(server, detail)
     idx = server._get_index()
     results = []
+    sync = []
     # Sidecar reads may touch a large library. Finish them before reserving
     # the writer, then recheck indexed links against the latest commit.
     lookup = library_lookup.lookup_library(urls, data_root=server.DATA_ROOT)
@@ -48,11 +58,42 @@ def add(server, urls, shelf, detail, priority):
             result = {"url": url}
             results.append(result)
             key = shelf_router.lookup_key(url)
-            if match["saved"] or latest["saved"]:
-                result.update(status="already_saved")
-                continue
-            if key and key in active:
-                result.update(status="already_queued", pending_id=active[key])
+            pending_id = active.get(key)
+            if pending_id and shelf:
+                idx.remember_pending_shelf(db, pending_id, shelf)
+            if pending_id and detail != "light":
+                db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=CASE WHEN long_video_mode='agent_light' "
+                           "THEN 'full' ELSE long_video_mode END WHERE pending_id=? AND (detail='light' OR long_video_mode='agent_light')",
+                           (pending_id,))
+            continuation = {}
+            matches = latest if latest["saved"] else match
+            if matches["saved"]:
+                items = list(matches.get("items") or [])
+                needs_capture = False
+                for item in items:
+                    row = idx.get_yoink(item["item_id"])
+                    if not row or row.get("deleted_at"):
+                        needs_capture = True
+                        continue
+                    target = x_video_target(url, item, row)
+                    if target:
+                        video = saved_match(server.DATA_ROOT, target, video=True, db=db)
+                        if video and all(other["item_id"] != video["item_id"] for other in items):
+                            items.append(video)
+                        if not video or needs_refresh(video, idx.get_yoink(video["item_id"]), shelf, detail):
+                            continuation = {"remaining_video_url": target, "text_item_id": item["item_id"]}
+                            needs_capture = True
+                    repair = needs_refresh(item, row, shelf, detail) and not target
+                    needs_capture |= repair
+                    if shelf and (pending_id or not repair):
+                        names = idx.add_capture_shelves(db, item["item_id"], [shelf])
+                        result.update(shelf=names[0], shelves=names)
+                        sync.append((item["item_id"], result))
+                if not needs_capture and not pending_id:
+                    result.update(status="already_saved")
+                    continue
+            if pending_id:
+                result.update(status="already_queued", pending_id=pending_id)
                 continue
             try:
                 route = server._classify_capture_url(url)
@@ -71,7 +112,13 @@ def add(server, urls, shelf, detail, priority):
                              "VALUES (?,30,?,?,'pending',?,?,?,?,?)",
                              (route["canonical"], now, now, route["source"], key, shelf, detail, priority))
             active[key] = cur.lastrowid
+            if continuation:
+                db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
+                           (json.dumps(continuation), cur.lastrowid))
             result.update(status="queued", pending_id=cur.lastrowid)
+    for item_id, result in sync:
+        if not idx.sync_capture_shelves(item_id):
+            result.setdefault("files_not_updated", []).append(item_id)
     summary = Counter(r["status"] for r in results)
     import uoink_agent_runtime
     running = uoink_agent_runtime.helper_running(server)
@@ -112,23 +159,67 @@ def cancel_session(idx, session_id):
         idx.cancel_pending(row["pending_id"])
 
 
-def saved_match(root, url, *, video=False):
-    lookup = library_lookup.lookup_library([url], data_root=root)
+def x_video_target(url, item, row):
+    if (not row or row.get("source_type") != "x_thread" or not row["video_id"].startswith("x_")
+            or set(item.get("missing") or []) - {"video"}):
+        return None
+    from x_extractor import video_post_url
+    return video_post_url(library_lookup._object(row.get("metadata_json")), url)
+
+
+def saved_match(root, url, *, video=False, db=None):
+    options = {"db": db, "resolve_sidecar_roots": lambda _: ()} if db is not None else {}
+    lookup = library_lookup.lookup_library([url], data_root=root, **options)
     if not lookup["ok"]:
         raise OSError("Cannot read the library before capture.")
     match = lookup["results"][0]
     if not match["saved"]:
         return None
     x_video = video and (shelf_router.lookup_key(url) or "").startswith("x:")
-    for item in match.get("items") or [{}]:
-        if (not x_video or item.get("source_type") in ("video", "short_video")
-                or (item.get("source_type") == "x_thread" and not item["item_id"].startswith("x_"))):
+    items = match.get("items") or [{}]
+    if not video and (shelf_router.lookup_key(url) or "").startswith("x:"):
+        items = sorted(items, key=lambda i: library_lookup.capture_kind(i) != "x_thread")
+    for item in items:
+        if not x_video or library_lookup.capture_kind(item) in ("video", "short_video"):
             return dict(item, ok=True, already_saved=True)
     return None
 
 
+def needs_refresh(item, row, shelf, detail):
+    return ((detail != "light" and library_lookup.is_light_capture(row))
+            or (bool(shelf) and item.get("completeness") in ("partial", "empty")))
+
+
+def requires_full(entry):
+    return (entry["detail"] or ("light" if entry["long_video_mode"] == "agent_light" else "full")) != "light"
+
+
+def apply_pending_shelves(idx, db, pending_id, receipt, targets):
+    names = idx.pending_capture_shelves(db, pending_id)
+    for target in dict.fromkeys(targets):
+        if target and names:
+            memberships = idx.add_capture_shelves(db, target, names)
+            if memberships and target == (receipt.get("item_id") or receipt.get("video_id")):
+                receipt.update(shelf=memberships[0], shelves=memberships)
+            if memberships and not idx._sync_capture_shelves(db, target):
+                receipt.setdefault("files_not_updated", []).append(target)
+
+
 def finish_row(idx, pending_id, receipt, job_id=None):
     with idx.write_transaction() as db:
+        state = db.execute("SELECT queue_status,detail,long_video_mode,result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
+        if not state or state[0] not in ("running", "publishing"):
+            return False
+        item_id = receipt.get("item_id") or receipt.get("video_id")
+        row = idx.get_yoink(item_id) if item_id else None
+        if row and requires_full(state) and library_lookup.is_light_capture(row):
+            db.execute("UPDATE pending_yoinks SET status='pending',detail='full' WHERE pending_id=?", (pending_id,))
+            return True
+        text_id = (receipt.get("x_text") or {}).get("video_id") or json.loads(state["result_json"] or "{}").get("text_item_id")
+        if text_id and row:
+            db.execute("UPDATE yoinks SET metadata_json=json_remove(metadata_json,'$.video_failed') "
+                       "WHERE video_id=? AND source_type='x_thread' AND json_valid(metadata_json)", (text_id,))
+        apply_pending_shelves(idx, db, pending_id, receipt, (text_id, item_id))
         db.execute("UPDATE pending_yoinks SET status='succeeded', succeeded_job_id=?, result_json=?, "
                    "last_error=NULL,last_error_code=NULL WHERE pending_id=? AND queue_status IN ('running','publishing')",
                    (job_id, json.dumps(receipt), pending_id))
@@ -139,20 +230,56 @@ def settle(server, idx, row):
     registry = server._mcp_tools_module()
     pending_id = row["pending_id"]
     try:
+        if row.get("source") and not row.get("detail"):
+            detail = requested_detail(server, None)
+            with idx.write_transaction() as db:
+                db.execute("UPDATE pending_yoinks SET detail=coalesce(detail,?) WHERE pending_id=?", (detail, pending_id))
+                row = dict(row, detail=db.execute("SELECT detail FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()[0])
         # After a crash, publication can already have finished.
-        continuation = json.loads(row.get("result_json") or "{}").get("remaining_video_url")
+        previous = json.loads(row.get("result_json") or "{}")
+        continuation = previous.get("remaining_video_url")
+        text_id = previous.get("text_item_id")
+        repair = {}
+        existing = None
+        if not continuation and not row.get("session_id"):
+            existing = saved_match(server.DATA_ROOT, row["url"])
+            item_id = (existing or {}).get("item_id")
+            saved = idx.get_yoink(item_id) if item_id else None
+            if saved and (target := x_video_target(row["url"], existing, saved)):
+                continuation, text_id = target, item_id
+                with idx.write_transaction() as db:
+                    db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=? AND queue_status='running'",
+                               (json.dumps({"remaining_video_url": target, "text_item_id": text_id}), pending_id))
+            elif saved and needs_refresh(existing, saved, row["shelf"], row["detail"]):
+                repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
+                existing = None
         if row.get("session_id"):
             handler = object.__new__(server.Handler)
             session_save = partial(handler._handle_session_add, pending_id=pending_id)
             _, result = server._handler_reply(handler, session_save, {
                 "session_id": row["session_id"], "url": row["url"], "interval": row["interval_seconds"]})
         elif continuation:
-            if existing := saved_match(server.DATA_ROOT, continuation, video=True):
+            existing = saved_match(server.DATA_ROOT, continuation, video=True)
+            saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
+            if existing and not needs_refresh(existing, saved, row["shelf"], row["detail"]):
                 return finish_row(idx, pending_id, existing)
+            if saved:
+                repair[saved["video_id"]] = (saved.get("metadata_json"), saved.get("yoinked_at"))
             handler = object.__new__(server.Handler)
-            with idx.capture_writer(pending_id):
+            handler.agent_light = row["detail"] == "light"
+            with idx.capture_writer(pending_id, repair=repair):
+                group = getattr(local, "capture", None)
+                if group is not None:
+                    group["repair"] = repair
                 _, result = server._capture_x_video(handler, {"shelf": row["shelf"]}, continuation)
-        elif existing := saved_match(server.DATA_ROOT, row["url"]):
+                if result.get("video_id"):
+                    result["item_id"] = result["video_id"]
+                if text_id:
+                    result["x_text"] = {"video_id": text_id}
+                    if not result.get("ok"):
+                        result = {"ok": True, "partial": True, "item_id": text_id, "video": result,
+                                  "partial_reason": "The post text saved, but the video did not."}
+        elif existing:
             return finish_row(idx, pending_id, existing)
         else:
             name, key = server._capture_tools()[row["source"]]
@@ -161,7 +288,10 @@ def settle(server, idx, row):
                 args["shelf"] = row["shelf"]
             if row["detail"] and "detail" in registry.TOOL_REGISTRY[name].input_schema["properties"]:
                 args["detail"] = row["detail"]
-            with idx.capture_writer(pending_id):
+            with idx.capture_writer(pending_id, repair=repair):
+                group = getattr(local, "capture", None)
+                if group is not None:
+                    group["repair"] = repair
                 result = registry.call_tool(name, args)
     except Exception as exc:
         result = {"ok": False, "code": "network" if isinstance(exc, OSError) else "save_failed",
@@ -176,7 +306,7 @@ def settle(server, idx, row):
     if pause:
         return idx.defer_pending(pending_id, pause.retry_at(datetime.now()))
     receipt = {k: result[k] for k in ("ok", "already_saved", "item_id", "title", "url", "shelf", "source_type",
-                                        "partial", "partial_reason", "code", "retryable", "queued") if k in result}
+                                        "shelves", "files_not_updated", "x_text", "partial", "partial_reason", "code", "retryable", "queued") if k in result}
     video = result.get("video") or {}
     if video:
         receipt["video"] = {k: video[k] for k in ("ok", "queued", "pending_id", "reason", "code", "retryable")
@@ -196,7 +326,10 @@ def settle(server, idx, row):
     retry = delay and attempts < 5
     when = datetime.now() + timedelta(seconds=delay[attempts - 1] if retry else 0)
     stored = idx.get_pending(pending_id)
-    remaining = json.loads((stored or {}).get("result_json") or "{}").get("remaining_video_url")
+    pending_result = json.loads((stored or {}).get("result_json") or "{}")
+    if pending_result.get("text_item_id"):
+        receipt["text_item_id"] = pending_result["text_item_id"]
+    remaining = pending_result.get("remaining_video_url")
     if remaining:
         receipt["remaining_video_url"] = remaining
     message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
@@ -236,9 +369,15 @@ def status(server, ns):
     with idx.read_snapshot() as db:
         rows = [dict(r) for r in db.execute("SELECT * FROM capture_queue_rows ORDER BY pending_id DESC")]
         paused = db.execute("SELECT paused FROM capture_queue_control").fetchone()[0]
+        extra = {}
+        for member in db.execute("SELECT pending_id,shelf FROM pending_capture_shelves ORDER BY rowid"):
+            extra.setdefault(member["pending_id"], []).append(member["shelf"])
+        for row in rows:
+            row["shelves"] = shelf_router.shelf_names(row["shelf"], extra.get(row["pending_id"]))
     requested_shelf = getattr(ns, "shelf", None)
     if requested_shelf:
-        rows = [r for r in rows if shelf_router.shelf_key(r["shelf"] or "") == shelf_router.shelf_key(requested_shelf)]
+        rows = [r for r in rows if any(shelf_router.shelf_key(s) == shelf_router.shelf_key(
+            shelf_router.clean_shelf_name(requested_shelf)) for s in r["shelves"])]
     counts = Counter(r["status"] for r in rows)
     states = dict.fromkeys(STATE.values(), 0)
     for r in rows:

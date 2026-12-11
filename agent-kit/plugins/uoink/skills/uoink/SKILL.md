@@ -31,6 +31,7 @@ uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
 Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
+To add a saved link to another shelf, pass `shelf` on the save or use `uoink capture URL --shelf Clocks`. Read `shelf` for the primary and `shelves` for all capture shelves. Each shelf counts the item once.
 Use `uoink audit --shelf "Research" --text` for words, completeness, file sizes and duplicate links.
 Use `uoink pack --shelf "Research" --output ./research-pack` for cited text parts, or `uoink export --shelf "Research" --flat --output ./research-flat` for one Markdown file per item. Both require a new destination and include an index of sources, completeness and skipped items. Partial exports exit 1; inspect `skipped_count`.
 To see whether links are real and worth a save before saving them, run `uoink check` (CLI only). It saves nothing,

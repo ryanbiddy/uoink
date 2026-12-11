@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Save a link on Research and then on Clocks to keep it on both shelves. A complete save can gain a shelf without another download or copy. Library filters, counts and exports find it on either shelf.
 - Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
 - Audit a shelf with `uoink audit --shelf NAME` to count words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
 

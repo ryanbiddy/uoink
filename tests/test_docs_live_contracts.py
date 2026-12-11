@@ -247,6 +247,13 @@ def test_security_model_does_not_promise_removed_live_aliases() -> None:
         assert identifier in extension_source
 
 
+def test_capture_membership_is_documented():
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs/v2-mcp.md").read_text(encoding="utf-8")
+    assert '"shelves": ["Clocks", "Research"]' in doc
+    assert "files_not_updated" in doc
+
+
 def test_mcp_docs_do_not_restore_removed_tool_aliases() -> None:
     security = (ROOT / "docs" / "security.md").read_text(encoding="utf-8")
     removed = {

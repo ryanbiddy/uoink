@@ -276,7 +276,7 @@ def pack_library(*, shelf, output, token_budget=20000, flat=False):
             rows = lookup._lookup_rows(root / "index.db", lookup._AUDIT_QUERY, (fallback,))
         except (OSError, sqlite3.Error):
             raise PackError("library_unreadable", "Cannot read the library index.") from None
-        rows = [dict(row) for row in rows if lookup._shelf_match_key(row["shelf"]) == lookup._shelf_match_key(shelf)]
+        rows = [dict(row) for row in rows if lookup.matches_shelf(row, shelf)]
         if not rows:
             raise PackError("empty_shelf", "No saved items match that shelf.")
         if len(rows) > MAX_ITEMS:

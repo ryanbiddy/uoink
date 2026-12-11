@@ -80,6 +80,26 @@ def _shelf_match_key(name):
     return shelf_router.shelf_key(" ".join(str(name or "").split()))
 
 
+def row_shelves(row):
+    return shelf_router.capture_shelves(row["shelf"], row["metadata_json"])
+
+
+def matches_shelf(row, shelf):
+    return shelf_router.has_capture_shelf(row["shelf"], row["metadata_json"], shelf)
+
+
+def shelf_counts(groups):
+    counts = Counter()
+    spelling = {}
+    for names in groups:
+        for name in names:
+            key = _shelf_match_key(name)
+            spelling.setdefault(key, name)
+            counts[key] += 1
+    return [{"shelf": spelling[key], "count": counts[key]}
+            for key in sorted(counts, key=lambda key: (-counts[key], spelling[key]))]
+
+
 def _object(value):
     if isinstance(value, str):
         try:
@@ -178,13 +198,103 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
     return {"completeness": status, "missing": missing}
 
 
+def capture_kind(item):
+    # Older X media rows use x_thread. Text items use the x_ identifier
+    # assigned by the text extractor and keep their own completeness facts.
+    kind = item.get("source_type")
+    if kind == "x_thread" and not item["item_id"].startswith("x_"):
+        return "video"
+    return kind
+
+
+def _same_capture(previous, current):
+    if previous == current:
+        return True
+    if not current:
+        return False
+    if any(current[key] != value for key, value in previous.items() if key not in ("topic", "metadata_json")):
+        return False
+    old_names = shelf_router.capture_shelves(previous["topic"], previous["metadata_json"])
+    new_names = shelf_router.capture_shelves(current["topic"], current["metadata_json"])
+    if not set(map(_shelf_match_key, old_names)).issubset(map(_shelf_match_key, new_names)):
+        return False
+    before, after = _object(previous["metadata_json"]), _object(current["metadata_json"])
+    before.pop("capture_other_shelves", None)
+    after.pop("capture_other_shelves", None)
+    return before == after
+
+
+def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=False):
+    """Reuse only a complete matching capture that gains a new membership.
+    A request for a shelf it already holds still reaches the normal extractor."""
+    from uoink_core.storage import checked_path, open_regular, read_checked_json
+    shelf = shelf_router.clean_shelf_name(shelf)
+    if not shelf:
+        return None
+    with idx.read_snapshot() as db:
+        match = lookup_library([url], data_root=data_root, db=db,
+                               resolve_sidecar_roots=lambda _: [storage_root])
+        if not match["ok"]:
+            return None
+        items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds]
+        if len(items) != 1 or items[0]["completeness"] != "complete":
+            return None
+        item = items[0]
+        if any(_shelf_match_key(name) == _shelf_match_key(shelf) for name in item["shelves"]):
+            return None
+        item_id = item["item_id"]
+        row = idx.get_yoink(item_id)
+    if not row or row.get("deleted_at") or (not light and is_light_capture(row)):
+        return None
+    try:
+        corpus = Path(row["corpus_path"])
+        side = read_checked_json(storage_root, row["sidecar_path"])
+        if not isinstance(side, dict) or side.get("video_id", item_id) != item_id:
+            return None
+        with open_regular(storage_root, corpus) as source:
+            markdown = source.read()
+        if not markdown.strip() or (not light and side.get("long_video_mode") == "agent_light"):
+            return None
+        if capture_kind(item) in ("video", "short_video"):
+            shots = checked_path(storage_root, corpus.parent / "screenshots")
+            screenshots = [str(path) for path in sorted(shots.glob("shot_*.jpg")) if not path.is_symlink()]
+    except (OSError, ValueError, TypeError):
+        return None
+    with idx.write_transaction() as db:
+        if not _same_capture(row, idx.get_yoink(item_id)):
+            return None
+        idx._claim_capture_publication(db)
+        names = idx.add_capture_shelves(db, item_id, [shelf])
+    metadata = _object(row["metadata_json"])
+    reply = {"ok": True, "already_saved": True, "video_id": item_id, "title": row["title"],
+             "url": metadata.get("url") or url, "topic": names[0], "shelf": names[0], "shelves": names,
+             "folder": str(corpus.parent), "slug": row["slug"], "video_slug": row["slug"],
+             "corpus_path": str(corpus),
+             "metadata": side.get("metadata") or dict(metadata), "source_type": row["source_type"]}
+    if capture_kind(item) in ("video", "short_video"):
+        reply.update(corpus_md=markdown, yoink_md=markdown, screenshots=screenshots,
+                     transcript_source=side.get("transcript_source"),
+                     captions_skipped_reason=side.get("captions_skipped_reason"))
+    else:
+        if row["source_type"] != "x_thread":
+            reply["markdown"] = markdown
+        reply.update({k: side[k] for k in ("links", "images", "screenshot_path", "extraction_engine") if k in side})
+        reply.update({k: metadata[k] for k in ("comments_captured", "text_cut_off", "cut_off_reason",
+                                               "posts_saved", "later_posts_checked", "notice") if k in metadata})
+        if row["source_type"] == "x_thread":
+            reply["tweets_captured"] = len(_object(metadata.get("x_capture")).get("posts") or [])
+    if not idx.sync_capture_shelves(item_id, root=storage_root):
+        reply["files_not_updated"] = [item_id]
+    return reply
+
+
 def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
     from uoink_core.storage import read_checked_json
     matches = {key: [] for key in wanted if key}
     roots = None
     wanted_web = {key for key in matches if key.startswith("url:")}
     for row in rows:
-        if shelf is not None and _shelf_match_key(row["shelf"]) != _shelf_match_key(shelf):
+        if shelf is not None and not matches_shelf(row, shelf):
             continue
         meta = _object(row["metadata_json"])
         links = _stored_links(meta)
@@ -215,11 +325,11 @@ def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
                         break
         for key in keys & matches.keys():
             item = {field: row[field] for field in ("item_id", "title", "shelf", "source_type", "saved_at")}
-            matches[key].append({**item, **item_completeness(row, meta, indexed_words=bool(row["indexed_words"]))})
+            matches[key].append({**item, "shelves": row_shelves(row), **item_completeness(row, meta, indexed_words=bool(row["indexed_words"]))})
     return matches
 
 
-_SHELF_SELECT = "coalesce(nullif(trim(topic), ''), ?) AS shelf"
+_SHELF_SELECT = shelf_router.display_shelf_sql("topic") + " AS shelf"
 _ITEMS_QUERY = (f"SELECT {_SHELF_SELECT}, video_id AS item_id, title, "
                 "COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
                 "platform, yoinked_at AS saved_at, "
@@ -275,8 +385,8 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
     fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
     if urls is None:
-        query = (f"SELECT {_SHELF_SELECT}, count(*) AS count FROM yoinks WHERE deleted_at IS NULL "
-                 "GROUP BY 1 ORDER BY 2 DESC, 1")
+        query = (f"SELECT {_SHELF_SELECT}, {shelf_router.CAPTURE_MEMBERSHIP_METADATA} "
+                 "FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
     else:
         query = _ITEMS_QUERY
     try:
@@ -285,11 +395,11 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     except (sqlite3.Error, OSError) as exc:
         return {"ok": False, "code": "library_unreadable", "error": f"Cannot read the library index: {exc}"}
     if urls is None:
-        return {"ok": True, "total": sum(row["count"] for row in rows), "shelves": [dict(row) for row in rows]}
+        return {"ok": True, "total": len(rows), "shelves": shelf_counts(row_shelves(row) for row in rows)}
     keys = [shelf_router.lookup_key(url) for url in urls]
     matches = _lookup_items(rows, keys, shelf, root, resolve_sidecar_roots)
     results = []
-    distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
+    distinct = {item["item_id"]: item["shelves"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
         items = matches.get(key, [])
         complete = _link_complete(items)
@@ -307,7 +417,7 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     unknown = sum(r["complete"] is None for r in results)
     return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
             "missing": len(urls) - saved, "partial": partial, "unknown": unknown, "items": len(distinct),
-            "by_shelf": dict(Counter(distinct.values()))}}
+            "by_shelf": {r["shelf"]: r["count"] for r in shelf_counts(distinct.values())}}}
 
 
 # Read-only shelf health and file accounting.
@@ -433,7 +543,7 @@ def audit_library(*, shelf=None):
     except (sqlite3.Error, OSError):
         return {"ok": False, "code": "library_unreadable", "error": "Cannot read the library index."}
     if shelf is not None:
-        rows = [row for row in rows if _shelf_match_key(row["shelf"]) == _shelf_match_key(shelf)]
+        rows = [row for row in rows if matches_shelf(row, shelf)]
     roots = list(dict.fromkeys(form for configured in sidecar_roots(root)
                               for form in (configured.absolute(), configured.resolve())))
     all_files, shelf_files, cache, items = {}, {}, {}, []
@@ -449,8 +559,10 @@ def audit_library(*, shelf=None):
         files, complete = _audit_disk(row, roots, cache, budget)
         all_files.update(files)
         name = row["shelf"]
-        shelf_files.setdefault(_shelf_match_key(name), {}).update(files)
-        items.append({"item_id": row["item_id"], "title": row["title"], "shelf": name,
+        names = row_shelves(row)
+        for member in names:
+            shelf_files.setdefault(_shelf_match_key(member), {}).update(files)
+        items.append({"item_id": row["item_id"], "title": row["title"], "shelf": name, "shelves": names,
                       "source_type": row["source_type"], "has_words": words, **facts,
                       "size_bytes": sum(files.values()), "size_complete": complete})
 
@@ -464,9 +576,13 @@ def audit_library(*, shelf=None):
                 "disk_incomplete_items": incomplete}
 
     by_shelf = {}
+    spellings = {}
     for item in items:
-        by_shelf.setdefault(_shelf_match_key(item["shelf"]), []).append(item)
-    shelves = [{"shelf": members[0]["shelf"], **counts(members, shelf_files[key])}
+        for name in item["shelves"]:
+            key = _shelf_match_key(name)
+            spellings.setdefault(key, name)
+            by_shelf.setdefault(key, []).append(item)
+    shelves = [{"shelf": spellings[key], **counts(members, shelf_files[key])}
                for key, members in sorted(by_shelf.items())]
     duplicates = _audit_duplicates(rows)
     return {"ok": True, "audit": True, "shelf": shelf, **counts(items, all_files),

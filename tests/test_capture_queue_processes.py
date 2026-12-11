@@ -49,7 +49,7 @@ def test_migration_upgrade_rerun_and_older_reader(tmp_path, monkeypatch):
     monkeypatch.setattr(index, "_discover_migrations", lambda: migrations)
     with index.Index.open(path) as db:
         row = db.get_pending(1)
-        assert db.schema_version() == 43 and row["priority"] == "normal"
+        assert db.schema_version() == 44 and row["priority"] == "normal"
         assert row["updated_at"] == row["queued_at"]
         with db.write_transaction() as conn:
             conn.execute("DELETE FROM schema_version WHERE version>=42")
@@ -57,7 +57,7 @@ def test_migration_upgrade_rerun_and_older_reader(tmp_path, monkeypatch):
         assert db.get_pending(1)["url"] == "https://example.test/a"
     monkeypatch.setattr(index, "_discover_migrations", lambda: old)
     with index.Index.open(path) as db:
-        assert db.schema_version() == 43 and db.get_pending(1)["status"] == "pending"
+        assert db.schema_version() == 44 and db.get_pending(1)["status"] == "pending"
 
 
 def test_add_uses_saved_library_spelling(tmp_path, monkeypatch):
