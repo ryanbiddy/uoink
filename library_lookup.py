@@ -123,9 +123,9 @@ def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
     return matches
 
 
-def lookup_library(urls=None, *, shelf=None, resolve_sidecar_roots=sidecar_roots):
+def lookup_library(urls=None, *, shelf=None, data_root=None, db=None, resolve_sidecar_roots=sidecar_roots):
     """Look up links in input order, or count items per shelf when urls is None."""
-    root = isolation.data_root(_platform.user_data_dir())
+    root = data_root or isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
     fallback = _json_object(topics).get("fallback") or shelf_router.FALLBACK
     select = "coalesce(nullif(trim(topic), ''), ?) AS shelf"
@@ -136,7 +136,8 @@ def lookup_library(urls=None, *, shelf=None, resolve_sidecar_roots=sidecar_roots
                  "platform, yoinked_at AS saved_at, "
                  "metadata_json, sidecar_path FROM yoinks WHERE deleted_at IS NULL ORDER BY video_id")
     try:
-        rows = _lookup_rows(root / "index.db", query, (fallback,))
+        rows = (db.execute(query, (fallback,)).fetchall() if db is not None else
+                _lookup_rows(root / "index.db", query, (fallback,)))
     except (sqlite3.Error, OSError) as exc:
         return {"ok": False, "code": "library_unreadable", "error": f"Cannot read the library index: {exc}"}
     if urls is None:

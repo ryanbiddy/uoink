@@ -438,6 +438,14 @@
     return globalThis.UoinkUI.minutesUntil(value);
   }
 
+  function showQueued(btn, data) {
+    setButtonState(btn, "success", "Queued");
+    const message = queuedMessage(data);
+    btn.title = message;
+    notify(STC.pinnedMessage(data) ? "Moment pinned" : "Uoink queued", STC.pinnedMessage(data, message));
+    resetButtonAfter(btn, 5000);
+  }
+
   function queuedMessage(data) {
     return globalThis.UoinkUI.queuedMessage(data, {
       suffix: "Open the Uoink popup for status.",
@@ -555,11 +563,7 @@
     STC.forgetFailure(retryOf);
 
     if (data.queued) {
-      setButtonState(btn, "success", "Queued");
-      const message = queuedMessage(data);
-      btn.title = message;
-      notify(STC.pinnedMessage(data) ? "Moment pinned" : "Uoink queued", STC.pinnedMessage(data, message));
-      resetButtonAfter(btn, 5000);
+      showQueued(btn, data);
       return;
     }
 
@@ -680,6 +684,11 @@
       return;
     }
     STC.forgetFailure(retryOf);
+
+    if (data.queued) {
+      showQueued(btn, data);
+      return;
+    }
 
     const message = `${data.video_count} video${data.video_count === 1 ? "" : "s"} so far. ` +
       "End the session in the popup to send to Claude or ChatGPT.";

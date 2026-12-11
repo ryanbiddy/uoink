@@ -179,7 +179,9 @@ def test_full_mode_caption_429_completes_without_retry(
     assert result["transcript_source"] == "asr"
     assert result["asr_fallback"]["reason"] == "captions_refused"
     extraction.asr.assert_called_once()
-    assert extraction.asr.call_args.kwargs == {
+    asr_options = dict(extraction.asr.call_args.kwargs)
+    assert isinstance(asr_options.pop("cancel_event"), threading.Event)
+    assert asr_options == {
         "model_name": "base", "model_root": server.RELIABILITY_MODEL_ROOT,
         "initial_prompt": "Example. Caption test",  # channel and title only
     }

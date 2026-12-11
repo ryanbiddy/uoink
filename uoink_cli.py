@@ -581,7 +581,12 @@ def queue_command(ns, server):
         shelf = shelf_router.clean_shelf_name(ns.shelf) if ns.shelf is not None else None
         if ns.shelf is not None and not shelf:
             raise UsageError("--shelf must be a valid shelf name")
-        return capture_queue.add(server, link_inputs(ns), shelf, "light" if ns.light else None, ns.priority)
+        try:
+            return capture_queue.add(server, link_inputs(ns), shelf, "light" if ns.light else None, ns.priority)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return {"ok": False, "code": "busy", "error": "The library is busy. Try adding these links again."}
+            raise
     if action in ("cancel", "retry"):
         if bool(ns.targets) == ns.every:
             raise UsageError("choose specific rows or the bulk option")
@@ -1057,7 +1062,7 @@ def human(payload, *, index=None):
             r = payload["next"]
             lines.append(f"Next at {r['starts_at']}: {terminal_label(r['url'])}")
         lines.append(f"Estimated time at the current pace: {payload['eta_seconds']}s")
-        lines.extend(f"#{r['pending_id']} {r['status']} {terminal_label(r['url'])} "
+        lines.extend(f"#{r['pending_id']} {r.get('queue_state', r['status'])} {terminal_label(r['url'])} "
                      f"{terminal_label(r.get('last_error') or '')}".rstrip() for r in payload["queue"])
         return "\n".join(lines)
     if "results" in payload and "helper_running" in payload:
@@ -1068,7 +1073,7 @@ def human(payload, *, index=None):
             lines.append(payload["message"])
         return "\n".join(lines)
     if "jobs" in payload and isinstance(payload["jobs"], list) and all("elapsed_seconds" in r for r in payload["jobs"]):
-        return "\n".join(f"{r['id']} {r['kind']} {r['elapsed_seconds']}s {terminal_label(r.get('phase') or '')} "
+        return "\n".join(f"{r['id']} {r['kind']} {str(r['elapsed_seconds']) + 's' if r['elapsed_seconds'] is not None else 'queued'} {terminal_label(r.get('phase') or '')} "
                          f"{terminal_label(r.get('source_url') or r.get('title') or '')}"
                          for r in payload["jobs"]) or "No jobs are running."
     if payload.get("action") in ("pause", "resume", "clear", "retry", "cancel"):
@@ -1123,8 +1128,9 @@ def human(payload, *, index=None):
                  if pause else "")
         pacer = payload.get("youtube_pacer")
         if pacer:
-            retry += (f"\nYouTube gap: {pacer['gap_seconds']:g}s ({pacer['reason']}). "
-                      f"Next allowed: {pacer['next_allowed_at']}.")
+            retry += f"\nYouTube gap: {pacer['gap_seconds']:g}s ({pacer['reason']})."
+            if pacer["next_allowed_at"] > time.time():
+                retry += " Next allowed at " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(pacer["next_allowed_at"])) + "."
         return (f"Uoink {payload['version']}\nData: {payload['data_dir']}\n"
                 f"Helper: {'running' if payload['helper_running'] else 'not running (open Uoink to start it)'}\n"
                 f"Tools: {payload['tool_counts']['full']} full, {payload['tool_counts']['core']} core{retry}")
@@ -1517,7 +1523,7 @@ def main(argv=None):
                 if (ns.command == "capture" or name in registry.SHELF_SAVE_TOOLS) and hasattr(server, "_get_youtube_pacer"):
                     import capture_queue
                     with capture_queue.tracked_job(server, args.get("url") or args.get("feed_url"), cli=True) as timing:
-                        payload = runtime.call_tool(name, args, server)
+                        payload = capture_queue.call_cli_save(server, runtime.call_tool, name, args, timing)
                         if ns.command == "capture" and (timing["admitted"] or timing["waited"]):
                             payload["waited_seconds"] = round(timing["waited"], 3)
                         if timing["admitted"] and not timing["refused"] and payload.get("ok") and not payload.get("queued"):

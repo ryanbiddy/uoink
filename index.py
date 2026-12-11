@@ -40,7 +40,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -684,6 +684,27 @@ def _iter_sql_statements(sql: str):
         yield tail
 
 
+def _backup_queue_upgrade(conn: sqlite3.Connection, version: int) -> None:
+    # The migrating connection owns BEGIN IMMEDIATE. A separate reader sees the
+    # last committed snapshot, including WAL frames, while writers stay out.
+    filename = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not filename:  # In-memory index.
+        return
+    path = Path(filename)
+    destination = path.with_name(f"{path.name}.pre-queue-{version}.bak")
+    fd, temporary = tempfile.mkstemp(prefix=destination.name + ".", dir=path.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
+            with closing(sqlite3.connect(temporary)) as backup:
+                reader.backup(backup)
+                if backup.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("Could not verify the queue upgrade backup.")
+        os.replace(temporary, destination)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def _run_migrations(conn: sqlite3.Connection) -> int:
     """Apply every pending migration in numeric order. Idempotent + atomic:
     each migration runs inside a single explicit transaction, with every
@@ -713,6 +734,8 @@ def _run_migrations(conn: sqlite3.Connection) -> int:
                     conn.execute("COMMIT")
                     applied = version
                     continue
+                if current and (version == 42 or (version == 43 and current == 42)):
+                    _backup_queue_upgrade(conn, version - 1)
                 for stmt in _iter_sql_statements(sql):
                     m = _ALTER_ADD_COLUMN_RE.match(stmt)
                     if m:
@@ -1002,7 +1025,7 @@ def _best_passage(text, ranges, pattern, term_count):
 
 def _ranked_passage_ranges(content, ranges, marked):
     """Search FTS's preferred excerpts first, within readable source spans."""
-    for chunk in marked.split("…"):
+    for chunk in marked.split("â€¦"):
         if _MATCH_START not in chunk or _MATCH_END not in chunk:
             continue
         excerpt = _plain_snippet(chunk).strip()
@@ -1115,7 +1138,7 @@ def _fts_page(prefix: str, tail: str, order: str, *, offset=False, total=False, 
         return (page_sql + "SELECT p.*, f.content AS _content, '' AS _snippet, 1 AS _snippet_pending "
                 "FROM page_hits p JOIN yoinks_fts f ON f.rowid=p._fts_rowid ORDER BY " + outer_order)
     return (page_sql.rstrip() + ", page_snippets AS MATERIALIZED ("
-            f"SELECT yoinks_fts.rowid AS _fts_rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', '…', 12) AS _snippet "
+            f"SELECT yoinks_fts.rowid AS _fts_rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 12) AS _snippet "
             "FROM yoinks_fts WHERE yoinks_fts MATCH ? AND +rowid IN (SELECT _fts_rowid FROM page_hits)) "
             "SELECT p.*, f.content AS _content, COALESCE(s._snippet, '') AS _snippet "
             "FROM page_hits p JOIN yoinks_fts f ON f.rowid=p._fts_rowid "
@@ -1170,7 +1193,9 @@ class Index:
 
     def __init__(self, conn: sqlite3.Connection, path: Path):
         from functools import lru_cache
+        from shelf_router import lookup_key
         self._conn = conn
+        conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
         conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
         conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
         self._path = path
@@ -1615,6 +1640,31 @@ class Index:
     def search_hybrid(self, query: str, limit: int = 10, **filters) -> dict:
         return self.search_mode(query, limit, mode="hybrid", filters=filters)
 
+    def _claim_capture_publication(self, db):
+        pending_id = getattr(self._capture_writer, "pending_id", None)
+        job_id = getattr(self._capture_writer, "job_id", None)
+        if pending_id is not None:
+            claimed = db.execute("UPDATE pending_yoinks SET status='publishing' WHERE pending_id=? "
+                                 "AND queue_status IN ('running','publishing')", (pending_id,))
+        elif job_id:
+            claimed = db.execute("UPDATE jobs SET status='publishing' WHERE job_id=? "
+                                 "AND status IN ('running','publishing')", (job_id,))
+        else:
+            return
+        if not claimed.rowcount:
+            raise RuntimeError("This capture was cancelled.")
+
+    def begin_capture_files(self, video_id):
+        """Reserve publication before writing files. Queued refreshes reuse existing items."""
+        queued = getattr(self._capture_writer, "pending_id", None) is not None
+        if queued or getattr(self._capture_writer, "job_id", None):
+            with self.write_transaction() as db:
+                self._claim_capture_publication(db)
+                if queued and db.execute("SELECT 1 FROM yoinks WHERE video_id=? AND deleted_at IS NULL",
+                                         (video_id,)).fetchone():
+                    return False
+        return True
+
     def upsert_yoink(self, record: dict, *, content: str = "") -> None:
         """Insert or update one yoink row, and refresh its FTS5 entry.
 
@@ -1654,11 +1704,12 @@ class Index:
         kept_shelf = None
         with self._lock, self._rollback_on_error():
             pending_id = getattr(self._capture_writer, "pending_id", None)
-            if pending_id is not None:
-                written = self._conn.execute("UPDATE pending_yoinks SET status='publishing' "
-                                             "WHERE pending_id=? AND status IN ('running','publishing')", (pending_id,))
-                if not written.rowcount:
-                    raise RuntimeError("This queued capture was cancelled.")
+            job_id = getattr(self._capture_writer, "job_id", None)
+            self._claim_capture_publication(self._conn)
+            if pending_id is not None and self._conn.execute(
+                    "SELECT 1 FROM yoinks WHERE video_id=? AND deleted_at IS NULL", (video_id,)).fetchone():
+                self._conn.commit()
+                return
             try:
                 hand = self._conn.execute(
                     "SELECT y.topic FROM shelf_by_hand h JOIN yoinks y ON y.video_id=h.video_id "
@@ -1713,6 +1764,20 @@ class Index:
                     self._mark_shelf_by_hand(video_id)
                 except sqlite3.OperationalError:
                     pass
+            if (pending_id is not None or job_id) and record.get("source_type") == "x_thread" and video_id.startswith("x_"):
+                from x_extractor import video_post_url
+                meta = json.loads(record.get("metadata_json") or "{}")
+                video_url = video_post_url(meta, meta.get("url", ""))
+                if video_url:
+                    # Commit the text and its remaining video together. Cancelling the
+                    # video keeps the published text, including after a process crash.
+                    if pending_id is not None:
+                        self._conn.execute("UPDATE pending_yoinks SET status='running',result_json=? WHERE pending_id=?",
+                                           (json.dumps({"remaining_video_url": video_url}), pending_id))
+                    elif job_id:
+                        self._conn.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job_id,))
+            elif pending_id is not None:
+                self._conn.execute("UPDATE pending_yoinks SET result_json=NULL WHERE pending_id=?", (pending_id,))
             self._conn.commit()
         if kept_shelf is not None:
             self._sync_kept_shelf(record, kept_shelf)
@@ -2107,7 +2172,7 @@ class Index:
             ids = [row["_fts_rowid"] for row in deferred]
             with self.search_read() as db:
                 snippets = db.execute(
-                    f"SELECT yoinks_fts.rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', '…', 12) "
+                    f"SELECT yoinks_fts.rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 12) "
                     "FROM yoinks_fts WHERE yoinks_fts MATCH ? AND rowid>=? AND rowid<=? "
                     "AND +rowid IN (" + ",".join("?" for _ in ids) + ")",
                     [_fts_query(query, match), min(ids), max(ids), *ids]).fetchall()
@@ -2408,7 +2473,7 @@ class Index:
                 if _snippets and rows:
                     ids = [row["clip_id"] for row in rows]
                     snippets = db.execute(
-                        f"SELECT clips_fts.rowid, snippet(clips_fts, 0, '{_MATCH_START}', '{_MATCH_END}', '…', 16) "
+                        f"SELECT clips_fts.rowid, snippet(clips_fts, 0, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 16) "
                         "FROM clips_fts WHERE clips_fts MATCH ? AND rowid>=? AND rowid<=? "
                         "AND +rowid IN (" + ",".join("?" for _ in ids) + ")",
                         [_clip_fts_expression(_fts_query(query, match),
@@ -3456,8 +3521,8 @@ class Index:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT pending_id FROM pending_yoinks WHERE (url=? OR lookup_key=?) "
-                    "AND status IN ('pending','running','publishing') ORDER BY pending_id DESC LIMIT 1",
+                    "SELECT pending_id FROM capture_queue_rows WHERE (url=? OR coalesce(lookup_key,capture_lookup_key(url))=?) "
+                    "AND status IN ('pending','running','publishing') AND session_id IS NULL ORDER BY pending_id DESC LIMIT 1",
                     (url, lookup_key(url)),
                 ).fetchone()
                 if row is not None:
@@ -3501,10 +3566,10 @@ class Index:
             cur = self._conn.execute(
                 "INSERT INTO pending_yoinks "
                 "(url, interval_seconds, queued_at, retry_after, "
-                " attempt_count, status, long_video_mode) "
-                "VALUES (?, ?, ?, ?, 0, 'pending', ?)",
+                " attempt_count, status, long_video_mode,lookup_key) "
+                "VALUES (?, ?, ?, ?, 0, 'pending', ?,capture_lookup_key(?))",
                 (url, int(interval or 30), _now_iso(), retry_after,
-                 str(long_video_mode or "full")),
+                 str(long_video_mode or "full"), url),
             )
             self._conn.commit()
             return cur.lastrowid
@@ -3515,7 +3580,7 @@ class Index:
         eligible."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM pending_yoinks "
+                "SELECT * FROM capture_queue_rows "
                 "WHERE status='pending' AND retry_after <= ? "
                 "AND (SELECT paused FROM capture_queue_control WHERE id=1)=0 "
                 f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?) "
@@ -3529,7 +3594,7 @@ class Index:
         """Read one queue row, including terminal states, without changing it."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM pending_yoinks WHERE pending_id=?", (pending_id,),
+                "SELECT * FROM capture_queue_rows WHERE pending_id=?", (pending_id,),
             ).fetchone()
         return dict(row) if row else None
 
@@ -3538,7 +3603,7 @@ class Index:
         with self._lock, self._rollback_on_error():
             self._conn.execute(
                 "UPDATE pending_yoinks SET last_error=? "
-                "WHERE pending_id=? AND status='pending' AND attempt_count=0",
+                "WHERE pending_id=? AND queue_status='pending' AND attempt_count=0",
                 (error, pending_id),
             )
             self._conn.commit()
@@ -3551,7 +3616,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='running' "
-                "WHERE pending_id=? AND status='pending' AND (SELECT paused FROM capture_queue_control)=0",
+                "WHERE pending_id=? AND queue_status='pending' AND (SELECT paused FROM capture_queue_control)=0",
                 (pending_id,),
             )
             try:
@@ -3575,7 +3640,7 @@ class Index:
     def pending_status(self, pending_id: int) -> str | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT status FROM pending_yoinks WHERE pending_id=?", (pending_id,),
+                "SELECT status FROM capture_queue_rows WHERE pending_id=?", (pending_id,),
             ).fetchone()
             return row["status"] if row else None
 
@@ -3590,8 +3655,8 @@ class Index:
             try:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='publishing' "
-                    "WHERE pending_id=? AND status IN ('pending','running','publishing','failed') "
-                    "AND (? IS NULL OR status IN (?, 'publishing'))",
+                    "WHERE pending_id=? AND queue_status IN ('pending','running','publishing','failed') "
+                    "AND (? IS NULL OR queue_status IN (?, 'publishing'))",
                     (pending_id, expected_status, expected_status),
                 )
                 self._conn.commit()
@@ -3606,7 +3671,7 @@ class Index:
             try:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='failed', last_error=? "
-                    "WHERE pending_id=? AND status='publishing'",
+                    "WHERE pending_id=? AND queue_status='publishing'",
                     (error, pending_id),
                 )
                 self._conn.commit()
@@ -3620,7 +3685,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='pending', retry_after=? "
-                "WHERE pending_id=? AND status='running'",
+                "WHERE pending_id=? AND queue_status='running'",
                 (retry_after, pending_id),
             )
             try:
@@ -3644,8 +3709,8 @@ class Index:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks "
                 "SET status='succeeded', succeeded_job_id=?, last_error=NULL "
-                "WHERE pending_id=? AND status != 'cancelled' "
-                "AND (? IS NULL OR status=?)",
+                "WHERE pending_id=? AND queue_status != 'cancelled' "
+                "AND (? IS NULL OR queue_status=?)",
                 (succeeded_job_id, pending_id, expected_status, expected_status),
             )
             try:
@@ -3674,7 +3739,7 @@ class Index:
         strike-out happen)."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT attempt_count, status FROM pending_yoinks "
+                "SELECT attempt_count, status FROM capture_queue_rows "
                 "WHERE pending_id=? AND status != 'cancelled' AND status IN (?, ?)",
                 (pending_id, expected_status or "pending", expected_status or "running"),
             ).fetchone()
@@ -3685,7 +3750,7 @@ class Index:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks "
                     "SET status='failed', attempt_count=?, last_error=? "
-                    "WHERE pending_id=? AND status=?",
+                    "WHERE pending_id=? AND queue_status=?",
                     (attempts, error, pending_id, row["status"]),
                 )
                 status = "failed"
@@ -3694,7 +3759,7 @@ class Index:
                     "UPDATE pending_yoinks "
                     "SET status='pending', attempt_count=?, last_error=?, "
                     "    retry_after=? "
-                    "WHERE pending_id=? AND status=?",
+                    "WHERE pending_id=? AND queue_status=?",
                     (attempts, error, retry_after, pending_id, row["status"]),
                 )
                 status = "pending"
@@ -3711,7 +3776,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='cancelled' "
-                "WHERE pending_id=? AND status IN ('pending','running')",
+                "WHERE pending_id=? AND queue_status IN ('pending','running')",
                 (pending_id,),
             )
             try:
@@ -3734,13 +3799,14 @@ class Index:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks "
                 "SET status='pending', retry_after=?, "
-                "attempt_count=CASE WHEN status='failed' AND source IS NOT NULL THEN 0 ELSE attempt_count END, "
-                "last_error=CASE WHEN status='failed' AND source IS NOT NULL THEN NULL ELSE last_error END, "
-                "last_error_code=CASE WHEN status='failed' THEN NULL ELSE last_error_code END "
-                "WHERE pending_id=? AND status IN ('pending','failed') "
-                "AND NOT EXISTS (SELECT 1 FROM pending_yoinks a WHERE a.pending_id != pending_yoinks.pending_id "
-                "AND a.status IN ('pending','running','publishing') "
-                "AND (a.lookup_key=pending_yoinks.lookup_key OR a.url=pending_yoinks.url))",
+                "attempt_count=CASE WHEN queue_status='failed' AND source IS NOT NULL THEN 0 ELSE attempt_count END, "
+                "last_error=CASE WHEN queue_status='failed' AND source IS NOT NULL THEN NULL ELSE last_error END, "
+                "last_error_code=CASE WHEN queue_status='failed' THEN NULL ELSE last_error_code END "
+                "WHERE pending_id=? AND queue_status IN ('pending','failed') "
+                "AND NOT EXISTS (SELECT 1 FROM capture_queue_rows a WHERE a.pending_id != pending_yoinks.pending_id "
+                "AND a.status IN ('pending','running','publishing') AND a.session_id IS pending_yoinks.session_id "
+                "AND (coalesce(a.lookup_key,capture_lookup_key(a.url))="
+                "coalesce(pending_yoinks.lookup_key,capture_lookup_key(pending_yoinks.url)) OR a.url=pending_yoinks.url))",
                 (_now_iso(), pending_id),
             )
             self._conn.commit()
@@ -3751,12 +3817,12 @@ class Index:
         """Recent queue rows, newest queued first. By default hides
         succeeded / failed / cancelled rows."""
         if include_terminal:
-            sql = ("SELECT * FROM pending_yoinks "
+            sql = ("SELECT * FROM capture_queue_rows "
                    "ORDER BY queued_at DESC LIMIT ?")
             params: list = [max(1, int(limit))]
         else:
             placeholders = ", ".join("?" * len(_PENDING_TERMINAL_STATES))
-            sql = (f"SELECT * FROM pending_yoinks "
+            sql = (f"SELECT * FROM capture_queue_rows "
                    f"WHERE status NOT IN ({placeholders}) "
                    f"ORDER BY queued_at DESC LIMIT ?")
             params = [*_PENDING_TERMINAL_STATES, max(1, int(limit))]
@@ -3764,37 +3830,48 @@ class Index:
             rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
+    def recent_failed_captures(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM capture_queue_rows WHERE status='failed' AND source IS NOT NULL "
+                                      "ORDER BY updated_at DESC,pending_id DESC LIMIT 50")
+            return [dict(row) for row in rows]
+
     def pending_counts(self) -> dict:
         """Counts grouped by status plus the earliest retry_after among
         'pending' rows -- feeds /queue/status without paging the table."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) AS n FROM pending_yoinks "
+                "SELECT status, COUNT(*) AS n FROM capture_queue_rows "
                 "GROUP BY status"
             ).fetchall()
             next_row = self._conn.execute(
-                "SELECT MIN(retry_after) AS m FROM pending_yoinks "
+                "SELECT MIN(retry_after) AS m FROM capture_queue_rows "
                 "WHERE status='pending'"
             ).fetchone()
+            paused = self._conn.execute("SELECT paused FROM capture_queue_control WHERE id=1").fetchone()[0]
         counts = {r["status"]: int(r["n"]) for r in rows}
         return {
+            "paused": bool(paused),
             "counts": counts,
             "next_retry_at": next_row["m"] if next_row else None,
         }
 
     @contextmanager
-    def capture_writer(self, pending_id):
+    def capture_writer(self, pending_id=None, *, job_id=None):
         previous = getattr(self._capture_writer, "pending_id", None)
+        previous_job = getattr(self._capture_writer, "job_id", None)
+        self._capture_writer.job_id = job_id
         self._capture_writer.pending_id = pending_id
         try:
             yield
         finally:
             self._capture_writer.pending_id = previous
+            self._capture_writer.job_id = previous_job
 
     def queue_work_due(self, source_class, now, *, recover_publication=False):
         with self._lock:
             return self._conn.execute(
-                f"SELECT 1 FROM pending_yoinks WHERE {_PENDING_CLASS_SQL}=? "
+                f"SELECT 1 FROM capture_queue_rows WHERE {_PENDING_CLASS_SQL}=? "
                 "AND (status='running' OR (status='publishing' AND (? OR source IS NOT NULL)) OR "
                 "(status='pending' AND retry_after<=? AND (SELECT paused FROM capture_queue_control)=0)) LIMIT 1",
                 (source_class, recover_publication, now)).fetchone() is not None
@@ -3817,7 +3894,7 @@ class Index:
                 )
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='pending', retry_after=? "
-                    "WHERE (status='running' OR (status='publishing' AND source IS NOT NULL)) "
+                    "WHERE (queue_status='running' OR (queue_status='publishing' AND source IS NOT NULL)) "
                     f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?)",
                     (_now_iso(), source_class, source_class),
                 )

@@ -49,21 +49,21 @@ def test_migration_upgrade_rerun_and_older_reader(tmp_path, monkeypatch):
     monkeypatch.setattr(index, "_discover_migrations", lambda: migrations)
     with index.Index.open(path) as db:
         row = db.get_pending(1)
-        assert db.schema_version() == 42 and row["priority"] == "normal"
+        assert db.schema_version() == 43 and row["priority"] == "normal"
         assert row["updated_at"] == row["queued_at"]
         with db.write_transaction() as conn:
-            conn.execute("DELETE FROM schema_version WHERE version=42")
+            conn.execute("DELETE FROM schema_version WHERE version>=42")
     with index.Index.open(path) as db:
         assert db.get_pending(1)["url"] == "https://example.test/a"
     monkeypatch.setattr(index, "_discover_migrations", lambda: old)
     with index.Index.open(path) as db:
-        assert db.schema_version() == 42 and db.get_pending(1)["status"] == "pending"
+        assert db.schema_version() == 43 and db.get_pending(1)["status"] == "pending"
 
 
 def test_add_uses_saved_library_spelling(tmp_path, monkeypatch):
     with index.Index.open(tmp_path / "index.db") as db:
         monkeypatch.setattr(server, "_get_index", lambda: db)
-        monkeypatch.setattr(library_lookup.isolation, "data_root", lambda _: tmp_path)
+        monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
         db.upsert_yoink({"video_id": "abcdefghijk", "slug": "fixture", "title": "Test", "source_type": "video",
                          "yoinked_at": "2026-01-01", "corpus_path": "test.md", "sidecar_path": "test.json",
                          "metadata_json": "{}"}, content="")
@@ -113,7 +113,7 @@ def test_drain_returns_the_saved_item_and_shelf(monkeypatch, tmp_path):
 
 
 def test_queued_video_half_is_not_marked_done(queue, monkeypatch):
-    command("add", "https://x.com/fixture/status/123456789")
+    command("add", "https://x.com/fixture/status/123456789012345678")
     monkeypatch.setattr(registry, "call_tool", lambda *a: {
         "ok": True, "item_id": "fixture", "queued": False, "partial": False,
         "video": {"queued": True, "pending_id": 1, "reason": "capture_busy"}})
@@ -154,11 +154,11 @@ def test_metadata_probe_uses_pacer(monkeypatch, tmp_path):
     from unittest.mock import Mock
     from contextlib import nullcontext
     pacer = Mock()
-    pacer.request.side_effect = lambda: nullcontext()
+    pacer.request.return_value = nullcontext()
     monkeypatch.setattr(server, "_get_youtube_pacer", lambda: pacer)
     monkeypatch.setattr(server.source_availability, "default_fetch", lambda *a: (429, {}, b""))
     server._availability_fetch("GET", "https://www.youtube.com/oembed", {}, 3, 100)
-    pacer.request.assert_called_once()
+    pacer.request.assert_called_once_with(wait=False)
     pacer.refused.assert_called_once_with("rate_limited")
     server._availability_fetch("GET", "https://example.test/a", {}, 3, 100)
     assert pacer.request.call_count == 1
