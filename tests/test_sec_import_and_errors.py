@@ -70,7 +70,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "_strict_json_route", "_path_has_parent_ref", "import_corpus_data",
         "run_cli", "rebuild_index_from_disk", "_sanitize_error", "_subprocess_output",
         "_youtube_rate_limit_detail",
-        "machine_error_detail", "friendly_error", "_plain_error_from_text",
+        "machine_error_detail", "friendly_error", "_plain_error_from_text", "_missing_media_program",
         "_source_name_from_error", "ExtractionPhaseError", "_public_job",
         "_index_job_row", "_record_single_extract_job", "_add_job_record",
         "_persist_jobs_locked", "_sanitize_single_job_result",
@@ -78,7 +78,9 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "_redact_command_args", "_redact_error_credentials", "_redact_error_paths",
         "_ERROR_SANITIZE_INPUT_LIMIT", "_CREDENTIAL_FLAG_PATTERN",
         "_fetch_video_subtitles", "_comments_worker", "PlaylistJobCancelled",
-        "_caption_failure_reason", "_is_youtube_bot_check",
+        "_caption_failure_reason", "_is_youtube_bot_check", "_video_refusal_facts",
+        "_error_lines_or_text", "_refusal_diagnostic", "_error_lines", "_permanent_video_refusal", "_temporary_refusal_signal", "_bot_check_message", "YOUTUBE_BOT_CHECK_COOLDOWN_SEC",
+        "_is_youtube_captions_refusal", "_youtube_429_endpoints",
         "_youtube_bot_check_status", "_youtube_bot_check_cooldown_active",
         "_youtube_bot_check_lock", "_youtube_bot_check_hits",
         "_youtube_bot_check_until", "_youtube_bot_check_clock",
@@ -190,6 +192,11 @@ def export_file(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(PAYLOAD), encoding="utf-8")
     return path
+
+
+def test_video_refusal_without_a_resident_process(helper):
+    exc = subprocess.CalledProcessError(1, ["yt-dlp"], stderr="ERROR: [youtube] not a bot")
+    assert helper["_video_refusal_facts"](exc) == {"code": "bot_check"}
 
 
 def assert_private_removed(detail):

@@ -35,7 +35,7 @@ HELP_DESCRIPTION = (
     "Run 'uoink <command> --help' for one command."
 )
 
-EXIT_HELP = "Exit 0 OK, 1 failed, 2 usage, 3 missing, 4 pending. See docs/cli.md."
+EXIT_HELP = "Exit codes (docs/cli.md): 0 OK, 1 failed, 2 usage, 3 missing, 4 pending, 5 partly saved."
 
 TOOLSETS = ("full", "core", "search", "research")
 BACKFILL_ACTIONS = ("status", "start", "pause", "resume")
@@ -706,7 +706,8 @@ def error_text(payload):
         details = error.get("details")
         reason = details.get("reason") if isinstance(details, dict) else None
         extra = f" ({str(reason).replace('_', ' ')})" if reason else ""
-        return f"{error.get('code', 'error')}: {error.get('message', error)}{extra}"
+        message = error.get("message")
+        return f"{error.get('code', 'error')}: {message if isinstance(message, str) else 'operation failed'}{extra}"
     if str(error) == "tool not found":
         return "No tool has that name. Run 'uoink tools --text' to see the names."
     return str(error)
@@ -1053,11 +1054,18 @@ def human(payload, *, index=None):
     if "tools" in payload:
         return "\n".join(f"{tool['name']}: {tool['description']}" for tool in payload["tools"])
     if "data_dir" in payload:
+        pause = payload.get("youtube_bot_check")
+        retry = (f"\nYouTube asked for a bot check. Uoink will try again at {terminal_label(pause['until'])}."
+                 if pause else "")
         return (f"Uoink {payload['version']}\nData: {payload['data_dir']}\n"
                 f"Helper: {'running' if payload['helper_running'] else 'not running (open Uoink to start it)'}\n"
-                f"Tools: {payload['tool_counts']['full']} full, {payload['tool_counts']['core']} core")
+                f"Tools: {payload['tool_counts']['full']} full, {payload['tool_counts']['core']} core{retry}")
     def label(value):
         return terminal_label(value)[:240]
+    if payload.get("partial") is True and payload.get("code") == "video_failed":
+        video = payload["video"]
+        cause = error_text(video) if video.get("error") else video["code"]
+        return f"{payload['partial_reason']} {label(cause)}"
     def capture_limits(value):
         evidence = value.get("x_capture") if isinstance(value, dict) else None
         if not isinstance(evidence, dict):
@@ -1153,10 +1161,10 @@ def human(payload, *, index=None):
                      for k, v in payload.items() if k != "ok") or "OK"
 
 
-EXIT_SUCCESS, EXIT_FAILURE, EXIT_USAGE, EXIT_MISSING, EXIT_PENDING = range(5)
+EXIT_SUCCESS, EXIT_FAILURE, EXIT_USAGE, EXIT_MISSING, EXIT_PENDING, EXIT_PARTIAL = range(6)
 EXIT_CODES = {
     EXIT_SUCCESS: "Success", EXIT_FAILURE: "Failure", EXIT_USAGE: "Usage error",
-    EXIT_MISSING: "Missing link", EXIT_PENDING: "Queued or retryable",
+    EXIT_MISSING: "Missing link", EXIT_PENDING: "Queued or retryable", EXIT_PARTIAL: "Partly saved",
 }
 
 
@@ -1171,6 +1179,8 @@ def emit(payload, text=False, *, index=None):
         if not text:
             print(error_text(payload), file=sys.stderr)
         return EXIT_PENDING if pending else EXIT_FAILURE
+    if payload.get("partial") is True and "item_id" in payload and payload.get("code") == "video_failed":
+        return EXIT_PENDING if payload.get("retryable") else EXIT_PARTIAL
     return EXIT_PENDING if pending else EXIT_SUCCESS
 
 
@@ -1410,6 +1420,11 @@ def main(argv=None):
                            "data_dir": str(server.DATA_ROOT.resolve()),
                            "helper_running": runtime.helper_running(server),
                            "tool_counts": {mode: len(registry.stdio_tool_names(mode)) for mode in ("full", "core")}}
+                read_pause = getattr(server, "_resident_youtube_pause", None)
+                if payload["helper_running"] and read_pause:
+                    pause = read_pause()
+                    if pause.get("until"):
+                        payload["youtube_bot_check"] = pause
                 if sys.platform == "darwin" or sys.platform.startswith("linux"):
                     payload["capabilities"] = server._platform.platform_capabilities()
                 if sys.platform.startswith("linux"):

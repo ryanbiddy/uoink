@@ -33,6 +33,7 @@ uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
 CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
 3 means a lookup found a missing link, and 4 means a save is queued or retryable.
+Exit 5 means the post text saved and the video failed. Read `video.code` for the cause.
 The [CLI reference](https://github.com/ryanbiddy/uoink/blob/main/docs/cli.md) covers save results and shell quoting.
 Diagnostics go to stderr. Use JSON
 for evidence; `--text` is a short display that may truncate content.

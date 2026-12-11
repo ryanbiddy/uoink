@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
+- On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
+- A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.
+- When YouTube asks for a bot check, Uoink queues the video (`queued: true`, `reason: youtube_bot_check`) or refuses the save (`code: bot_check`). Both exit 4. Wait, then run it again or let Uoink retry a queued video.
+- A bot-check or caption rate-limit refusal includes the wait in seconds only when the process handling the save knows its own cooldown.
+- A subtitle or bot-check warning no longer hides a video's final error. Region restrictions report `blocked`. Removed or unavailable videos report `not_found`.
+- `uoink status` shows when the helper will try YouTube again after a bot check.
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
