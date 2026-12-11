@@ -216,10 +216,10 @@ def _route(settings_allow=("news.example.org",)):
 
 @pytest.mark.parametrize("image, expected, saved", [
     ("https://news.example.org/lead.png", ["https://news.example.org/lead.png"], True),
-    ("https://cdn.example.org/lead.png", ["https://cdn.example.org/lead.png"], True),
+    ("https://cdn.example.org/lead.png", [], False),
     ("https://notexample.org/lead.png", [], False),
     ("https://news.example.org.other.test/lead.png", [], False),
-    ("https://news.example.org/moved", ["https://news.example.org/moved", "https://cdn.example.org/lead.png"], True),
+    ("https://news.example.org/moved", ["https://news.example.org/moved"], False),
     ("https://news.example.org/redirect", ["https://news.example.org/redirect"], False),
 ])
 def test_dom_thumbnail_stays_on_the_page_site(thumbnail_transport, image, expected, saved):

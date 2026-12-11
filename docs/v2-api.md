@@ -58,11 +58,11 @@ The setting is returned by `GET /settings` and accepted by `POST /settings`. Set
 
 | Field | Values | Default |
 |---|---|---|
-| `page_capture_sites` | `public`: any public http or https page saves. `listed`: only sites under Settings > Capture > Sites Uoink works on (`/extract/page/allowlist`). | `public` |
-| `agent_page_capture` | `same`: agents follow `page_capture_sites`. `listed`: MCP, CLI, `/tools`, `/mcp/v1`, phone inbox and other local apps use the list. The dashboard paste box and the extension do not. | `same` |
+| `page_capture_sites` | For the user's own saves. `public`: any public http or https page saves. `listed`: only sites under Settings > Capture > Sites Uoink works on (`/extract/page/allowlist`). | `public` |
+| `agent_page_capture` | For agents: MCP, CLI, `/tools`, `/mcp/v1`, the phone inbox, other local apps, and any token holder whose request does not carry the dashboard or extension `Origin`. `listed`: agents use the list. `public`: agents follow `page_capture_sites`. A stored `same` reads as `public`. | `listed` |
 | `page_blocked_sites` | A list of up to 500 hostname rules, matched like the site list. Refused with `host_blocked` in both modes. | `[]` |
 
-Any other value is refused with HTTP 400. `POST /extract/page` and `POST /extract/page/dom` answer 403 for `host_not_allowed` and `host_blocked`, and 400 for `port_not_allowed` and `unsupported_source`. `GET /detect` sets `needs_allow` when adding the site would let the page save. No MCP tool or CLI command changes these settings. See [security](security.md) for the full rules.
+Invalid values return HTTP 400. `GET /settings` returns the effective policy and `page_site_settings_unreadable`. An unreadable policy suspends page capture. The page and DOM routes return 403 for `host_not_allowed` or `host_blocked`, and 400 for `port_not_allowed` or `unsupported_source`. An authenticated `GET /detect?url=...` or `POST /detect?url=...` returns the refusal code when known. The dashboard posts an empty JSON object so the preview carries its browser Origin. Site-list edits and writes to the three page settings require the dashboard or configured extension Origin. A native HTTP client with the token can imitate those headers. See [security](security.md).
 
 ## Background model calls (D-17)
 

@@ -40,10 +40,10 @@ def settings(monkeypatch):
 
 @pytest.fixture
 def local(monkeypatch):
-    """Addresses this computer uses on its own network (none by default)."""
-    found = []
+    """Addresses on this computer's interfaces (loopback only by default)."""
+    found = ["127.0.0.1", "::1"]
     monkeypatch.setattr(pages, "_local_address_probe", lambda: list(found))
-    monkeypatch.setattr(pages, "_local_cache", [float("-inf"), frozenset()])
+    monkeypatch.setattr(pages, "_local_cache", [float("-inf"), None])
     return found
 
 
@@ -91,11 +91,19 @@ def net(monkeypatch, local):
                         for line in lines[1:] if line.lower().startswith(b"host:"))
             self.dial.host, self.dial.target = host.rpartition(":")[0] if ":" in host else host, target
             self.dial.headers = b"\r\n".join(lines[1:]).decode("latin-1")
-            status, headers, body = replies.get((self.dial.host, target), (200, {}, ARTICLE))
+            reply = replies.get((self.dial.host, target), (200, {}, ARTICLE))
+            if callable(reply):
+                self.dial.stream = reply(self.dial)
+                return self.dial.stream
+            status, headers, body = reply
             head = [b"HTTP/1.1 %d Fixture" % status]
             head += [f"{name}: {value}".encode("latin-1") for name, value in headers.items()]
             head += [b"Content-Length: %d" % len(body), b"Connection: close"]
-            return io.BytesIO(b"\r\n".join(head) + b"\r\n\r\n" + body)
+            self.dial.stream = io.BytesIO(b"\r\n".join(head) + b"\r\n\r\n" + body)
+            return self.dial.stream
+
+        def shutdown(self, how):
+            self.dial.shut = True
 
         def close(self):
             pass
@@ -104,7 +112,8 @@ def net(monkeypatch, local):
         dest, port = address
         # A pinned dial is always to an address. A name here would be a second lookup.
         ipaddress.ip_address(dest)
-        dial = SimpleNamespace(address=dest, port=port, host=None, target=None, headers="")
+        dial = SimpleNamespace(address=dest, port=port, host=None, target=None, headers="",
+                               stream=None, shut=False)
         dials.append(dial)
         return FakeSocket(dial)
 
@@ -305,14 +314,16 @@ def test_a_listed_site_on_the_own_network_keeps_working(net, settings, idx):
     assert capture("https://nas.example.org/", idx=idx)["ok"]
 
 
-def test_local_address_probe_survives_a_machine_without_a_route(monkeypatch):
-    monkeypatch.setattr(pages, "_local_cache", [float("-inf"), frozenset()])
+def test_local_address_probe_failure_is_unknown_not_empty(monkeypatch):
+    # Review round: a failed read is "unknown" (unlisted sites refused), never an empty allow.
+    monkeypatch.setattr(pages, "_local_cache", [float("-inf"), None])
 
-    def no_route(*args):
-        raise OSError("no route")
+    def no_interfaces():
+        raise OSError("no interface list")
 
-    monkeypatch.setattr(socket.socket, "connect", no_route)
-    assert pages._local_network_addresses() == frozenset()
+    monkeypatch.setattr(pages, "_windows_interface_addresses", no_interfaces)
+    monkeypatch.setattr(pages, "_posix_interface_addresses", no_interfaces)
+    assert pages._local_network_addresses() is None
 
 
 # ---- listed mode is today's behaviour ---------------------------------------------
@@ -403,7 +414,9 @@ def test_block_list_matches_like_the_allow_list():
 
 # ---- agents -------------------------------------------------------------------------
 
-def test_agents_follow_the_same_rule_by_default(net, settings):
+def test_agents_follow_the_people_rule_once_opted_in(net, settings):
+    # Review round: agents default to the list; agent_page_capture=public opts them in.
+    settings["agent_page_capture"] = "public"
     assert capture("https://blog.example.org/a", actor="agent")["ok"]
 
 
@@ -448,7 +461,7 @@ def test_no_tool_can_change_the_page_site_settings(tmp_path, monkeypatch):
 
 # ---- the renderer ------------------------------------------------------------------
 
-def test_the_renderer_runs_only_for_listed_sites(net, settings, idx, monkeypatch):
+def test_even_a_listed_site_stays_on_the_pinned_transport(net, settings, idx, monkeypatch):
     renderer = Mock(return_value={"ok": True, "markdown": SENTENCE * 6})
     monkeypatch.setattr(pages, "_CRAWL4AI_AVAILABLE", True)
     monkeypatch.setattr(pages, "_extract_crawl4ai", renderer)
@@ -457,7 +470,7 @@ def test_the_renderer_runs_only_for_listed_sites(net, settings, idx, monkeypatch
     assert result["ok"] is False and renderer.call_count == 0
     pages.add_allowed(idx, "app.example.net")
     capture("https://app.example.net/", idx=idx, check_url=lambda url: url)
-    assert renderer.call_count == 1
+    renderer.assert_not_called()
 
 
 # ---- what a page save fetches afterwards ---------------------------------------------
@@ -473,14 +486,14 @@ def test_page_thumbnail_uses_the_same_guards(image, dns, net, settings, tmp_path
     settings["page_blocked_sites"] = ["blocked.example.org"]
     net.local.append("93.184.216.40")
     net.dns.update(dns)
-    policy = pages.page_site_policy(None)
+    policy = pages.page_site_policy(None, actor="user")
     assert pages._save_page_thumbnail(image, "https://blog.example.org/a", tmp_path, policy=policy) is None
     assert net.dials == []
 
 
 def test_page_thumbnail_redirect_to_a_private_address_is_refused(net, settings, tmp_path):
-    net.replies[("img.example.net", "/a.jpg")] = (302, {"Location": "http://10.0.0.9/a.jpg"}, b"")
-    policy = pages.page_site_policy(None)
+    net.replies[("img.example.net", "/a.jpg")] = (302, {"Location": "https://10.0.0.9/a.jpg"}, b"")
+    policy = pages.page_site_policy(None, actor="user")  # review round: agents now keep to the list
     assert pages._save_page_thumbnail("https://img.example.net/a.jpg", "https://blog.example.org/a",
                                       tmp_path, policy=policy) is None
     assert [d.host for d in net.dials] == ["img.example.net"]
@@ -491,14 +504,18 @@ def test_persisted_page_fetches_its_thumbnail_through_the_policy(net, settings, 
     result = capture("https://blog.example.org/a", idx=idx)
     result["metadata"]["image"] = "https://img.example.net/lead.jpg"
     net.dials.clear()
-    assert pages.persist_page_yoink(idx, result, data_root=tmp_path / "corpus")
+    assert pages.persist_page_yoink(idx, result, data_root=tmp_path / "corpus", actor="user")
     assert net.dials == []
 
 
 # ---- helper routes ------------------------------------------------------------------------
 
 def _handler(server):
+    # Review round: these routes count the dashboard (its Origin) as the user.
     handler = object.__new__(server.Handler)
+    handler.headers = {"Host": f"127.0.0.1:{server.PORT}", "Origin": f"http://127.0.0.1:{server.PORT}",
+                       "Sec-Fetch-Site": "same-origin"}
+    handler.server = SimpleNamespace(server_address=("127.0.0.1", server.PORT))
     handler._send_json = Mock()
     return handler
 
@@ -536,19 +553,21 @@ def test_paste_box_route_is_the_user_and_maps_blocked_to_403(settings, idx, monk
     import server
     settings.update(agent_page_capture="listed", page_blocked_sites=["blocked.example.org"])
     seen = []
-    real = server.page_extractor.extract_page
 
     def spy(*args, **kwargs):
         seen.append(kwargs.get("actor"))
-        return real(*args, **kwargs)
+        return {"ok": False, "code": "page_fetch_failed", "error": "fixture"}
 
     monkeypatch.setattr(server, "_get_index", lambda: idx)
     monkeypatch.setattr(server.page_extractor, "extract_page", spy)
     handler = _handler(server)
     handler._handle_extract_page({"url": "https://blocked.example.org/a"})
-    assert seen == ["user"]
+    # Review round: the block list is checked before any extractor is chosen.
+    assert seen == []
     assert handler._send_json.call_args.args[0] == 403
     assert handler._send_json.call_args.args[1]["code"] == "host_blocked"
+    handler._handle_extract_page({"url": "https://blog.example.org/a"})
+    assert seen == ["user"]
 
 
 def test_settings_route_validates_and_saves_the_page_site_settings(tmp_path, monkeypatch):
@@ -558,7 +577,8 @@ def test_settings_route_validates_and_saves_the_page_site_settings(tmp_path, mon
     monkeypatch.setattr(server, "_public_settings", lambda data=None: dict(data or {}))
     handler = _handler(server)
     for bad in ({"page_capture_sites": "everything"}, {"agent_page_capture": True},
-                {"page_blocked_sites": "example.org"}, {"page_blocked_sites": ["co.uk"]}):
+                {"page_blocked_sites": "example.org"}, {"page_blocked_sites": ["co.uk"]},
+                {"agent_page_capture": "same"}):
         handler._handle_settings_post_locked(bad)
         assert handler._send_json.call_args.args[0] == 400, bad
     assert not path.exists()
@@ -572,8 +592,13 @@ def test_settings_route_validates_and_saves_the_page_site_settings(tmp_path, mon
 
 def test_upgrades_default_to_open_pages_and_keep_their_list(tmp_path, monkeypatch):
     import server
-    clean = server._normalize_settings({"role": "creator"})
-    assert clean["page_capture_sites"] == "public" and clean["agent_page_capture"] == "same"
+    path = tmp_path / "settings.json"
+    path.write_text('{"role":"creator"}', encoding="utf-8")
+    monkeypatch.setattr(server, "_settings_path", lambda: path)
+    monkeypatch.setattr(pages, "_settings_reader", server._read_page_site_settings)
+    clean = pages.page_site_settings()
+    assert path.read_text(encoding="utf-8") == '{"role":"creator"}'
+    assert clean["page_capture_sites"] == "public" and clean["agent_page_capture"] == "listed"
     assert clean["page_blocked_sites"] == []
 
 

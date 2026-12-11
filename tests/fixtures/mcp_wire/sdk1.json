@@ -4734,12 +4734,12 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. For an unlisted host, ask the user to allow the site in the dashboard. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. Crawl4AI renders locally when available. Static capture omits the screenshot. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. Agents need a listed host unless the owner enables public page capture. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. The helper fetches static HTML without a screenshot. Save a page that needs JavaScript from its open tab using the extension. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
       "inputSchema": {
         "properties": {
           "url": {
             "type": "string",
-            "description": "Hacker News item URL, or an HTTP(S) webpage URL on a public site. Settings can keep page capture to listed sites or block a site."
+            "description": "Hacker News item URL, or an HTTP(S) webpage URL. Agents save only from listed sites unless the user sets agent_page_capture to public; blocked sites are refused."
           },
           "render_mode": {
             "type": "string",
@@ -4748,12 +4748,12 @@
               "static"
             ],
             "default": "js",
-            "description": "js requests local browser rendering when available; static requests HTML extraction."
+            "description": "Both accepted values use the pinned static HTML fetcher."
           },
           "include_screenshot": {
             "type": "boolean",
             "default": true,
-            "description": "Request a page screenshot when the renderer supports it; static fallback has none."
+            "description": "Accepted for compatibility. Network page capture returns no screenshot."
           },
           "follow_links_depth": {
             "type": "integer",
@@ -4884,7 +4884,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List saved webpage-capture hostname patterns and their active state. Use before uoink_page to check access. The user adds sites in the dashboard. Use remove_allowed_site to revoke a rule, including a default. Returns sites, count and default seeds.",
+      "description": "List saved webpage-capture hostname patterns and their active state. The owner manages sites in the dashboard. Returns sites, count and default seeds.",
       "inputSchema": {
         "properties": {
           "active_only": {
@@ -4931,7 +4931,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Remove a hostname pattern from the webpage-capture allowlist. Use list_allowed_sites to find the rule. The user can restore it in the dashboard. Returns the normalized pattern and whether a rule was removed. Saved captures remain, and overlapping rules can still allow the same host.",
+      "description": "Request removal of a webpage-capture hostname pattern. Returns consent_required and directs the owner to the dashboard.",
       "inputSchema": {
         "properties": {
           "url_pattern": {

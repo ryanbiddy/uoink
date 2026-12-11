@@ -177,19 +177,19 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `bad_url` | The extractor expected a different link format. Use the post, thread or item URL. |
 | `blocked` | The source requires access it did not grant. Check the page in your own browser. |
 | `bot_check` | YouTube asked for a bot check. Retry after the reported cooldown, or back off if no wait is known. |
-| `busy` | Another capture or a storage lock prevented this save. Try again later. |
+| `busy` | Another capture or a storage lock prevented this save, or agents already have 4 page saves running. Try again later. |
 | `disabled` | The owner switched off this capture type. Check the capture setting. |
 | `empty` | The note, image or post contains nothing to save. Supply content. |
 | `failed` | Read the message for the specific failure before submitting the call again. |
 | `feed_unreachable` | DNS did not provide a usable address. Check the hostname and local connection. |
 | `fetch_failed` | The source-specific extractor could not fetch the item. Read the source’s message. |
 | `host_blocked` | The site is on the blocked sites list in settings. Nothing was fetched. Remove it from that list to save it. |
-| `host_not_allowed` | Page capture is kept to listed sites (for agents, or for everyone) and this site is not listed. Add its hostname in the dashboard under Settings > Capture > Sites Uoink works on. |
+| `host_not_allowed` | Check the message. If saved site rules are unreadable, repair the settings file before retrying. Otherwise this capture requires a listed site. Agents keep to the list by default; the message names `agent_page_capture`, which the owner can set to `public` to let agents save any public page. Or add the hostname in the dashboard under Settings > Capture > Sites Uoink works on. |
 | `invalid_arguments` | Correct the tool arguments, including base64 image data. |
 | `invalid_shelf` | Use a folder-safe name of 1–64 characters. Reserved device names such as CON are invalid. |
 | `invalid_url` | A link is missing or malformed. Supply the full URL. |
 | `media_requires_ffmpeg` | The media runtime is unavailable. Follow the platform instructions in the error. |
-| `network` | The connection failed or timed out. Retry when the source is reachable. |
+| `network` | The connection failed or timed out (a page save stops after 45 seconds in all). Retry when the source is reachable. |
 | `not_found` | The source returned 404 or 410. Check whether the link still opens. |
 | `page_fetch_failed` | Check the page address and the fetch diagnostic. |
 | `page_fetch_too_large` | The page exceeded the fetch limit. Choose a smaller source. |

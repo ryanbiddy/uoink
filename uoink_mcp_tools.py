@@ -2049,22 +2049,15 @@ def uoink_x(args: dict[str, Any]) -> dict[str, Any]:
 # ---- v3.2 Universal Site Uoinking ------------------------------------
 @uoink_usage.capture("page")
 def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
-    """v3.2 Universal Site Uoinking: capture an allowed page as a yoink.
-
-    Body shape: {url, render_mode?='js'|'static', include_screenshot?,
-                  follow_links_depth?}. Returns structured markdown +
-    metadata + links + images + screenshot path (when Crawl4AI is
-    available) + the resulting yoink video_id.
-
-    LOCKED LOCAL-FIRST: Crawl4AI runs on-device (lazy import); stdlib
-    fallback when Crawl4AI isn't installed. Page site rules enforced
-    (page_extractor.PageSitePolicy, as an agent): open public pages or
-    listed sites only, per settings, plus the block list."""
+    """Save a static web page or Hacker News discussion under the agent's site policy."""
     server = _b()
     import page_extractor as _pe  # noqa: WPS433
     url = args.get("url")
     if not isinstance(url, str) or not url.strip():
         return _err("url (string) is required")
+    refusal = _pe.dispatch_refusal(url.strip())
+    if refusal:
+        return refusal
     import hn_extractor
     if hn_extractor.item_id(url):
         return server._capture_hn_thread(args)[1]
@@ -2076,23 +2069,25 @@ def uoink_page(args: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         return _err("follow_links_depth must be an integer")
     try:
+        idx = server._get_index()
+        policy = _pe.page_site_policy(idx, actor=_pe.ACTOR_AGENT)
         result = _pe.extract_page(
-            server._get_index(), url.strip(),
+            idx, url.strip(),
             render_mode=render_mode,
             include_screenshot=include_screenshot,
             follow_links_depth=follow_depth,
             enforce_allowlist=True,
             # MCP, the CLI, /tools, the phone inbox and other apps: an agent
             # for agent_page_capture. Only the dashboard and extension are the user.
-            actor=_pe.ACTOR_AGENT)
+            actor=_pe.ACTOR_AGENT, policy=policy)
     except Exception as e:
         return _save_exception(f"uoink_page failed: {e}", e)
     if not result.get("ok"):
         return result   # already has the error shape
     try:
         video_id = _pe.persist_page_yoink(
-            server._get_index(), result, topic_classifier=server._route_topic,
-            data_root=server.DESKTOP_ROOT)
+            idx, result, topic_classifier=server._route_topic,
+            data_root=server.DESKTOP_ROOT, actor=_pe.ACTOR_AGENT, policy=policy)
         result["video_id"] = video_id
     except Exception:
         result["video_id"] = None
@@ -2270,19 +2265,12 @@ def add_allowed_site(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def remove_allowed_site(args: dict[str, Any]) -> dict[str, Any]:
-    """v3.2 Universal Site: remove a hostname or wildcard pattern from
-    the allowlist."""
-    server = _b()
-    import page_extractor as _pe  # noqa: WPS433
+    """Site policy changes belong to the owner in the dashboard."""
     pattern = args.get("url_pattern") or args.get("pattern")
     if not isinstance(pattern, str) or not pattern.strip():
         return _err("url_pattern (string) is required")
-    try:
-        removed = _pe.remove_allowed(
-            server._get_index(), pattern.strip())
-    except Exception as e:
-        return _err(f"remove_allowed_site failed: {e}")
-    return _ok(removed=removed, url_pattern=pattern.strip().lower())
+    return {"ok": False, "code": "consent_required",
+            "error": "Remove the site in the Uoink dashboard under Settings > Capture."}
 
 
 def get_user_memory(_args: dict[str, Any]) -> dict[str, Any]:
@@ -4392,11 +4380,11 @@ DESCRIPTIONS = {
     "uoink_note": "Save user-provided text as a local searchable note with title and attribution. Use for pasted ideas or prose without fetching a source; use uoink_page for a web article or uoink_image for pixels. Returns the saved item ID, slug and metadata. Empty or invalid notes are refused; title can be derived from the text.",
     "uoink_image": "Save supplied PNG, JPEG or WebP bytes as a local image corpus item with optional caption and attribution. Use for screenshots, diagrams or images; use uoink_note for text or uoink_page to fetch a webpage. Accepts strict base64 or a data URL and returns the saved item ID, slug and metadata. Invalid images are refused. No cloud OCR or vision service runs.",
     "uoink_x": "Capture an X post and its author's earlier chain as a local text corpus item. Use for post text; use uoink_url for an X video capture or uoink_page for general webpage prose. Requires x_text_capture_enabled and public source access. Returns the saved item ID, title, captured-tweet count and metadata; disabled capture or extraction failure returns an error. Recapturing a source can replace its saved corpus and metadata.",
-    "uoink_page": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. For an unlisted host, ask the user to allow the site in the dashboard. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. Crawl4AI renders locally when available. Static capture omits the screenshot. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
+    "uoink_page": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. Agents need a listed host unless the owner enables public page capture. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. The helper fetches static HTML without a screenshot. Save a page that needs JavaScript from its open tab using the extension. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
     "uoink_reddit_thread": "Capture a Reddit post and filtered comment tree as a local discussion corpus. Use when replies matter; use uoink_page for general webpage prose or uoink_url for video extraction. Fetches Reddit's public JSON without API credentials or the page allowlist, then saves nested replies with source_type reddit_thread. Returns captured content, comment counts and the saved item ID; fetch or save failures return an error. Recapturing a source can replace its saved corpus and metadata.",
-    "list_allowed_sites": "List saved webpage-capture hostname patterns and their active state. Use before uoink_page to check access. The user adds sites in the dashboard. Use remove_allowed_site to revoke a rule, including a default. Returns sites, count and default seeds.",
+    "list_allowed_sites": "List saved webpage-capture hostname patterns and their active state. The owner manages sites in the dashboard. Returns sites, count and default seeds.",
     "add_allowed_site": "Return dashboard instructions for approving a site for webpage capture. An MCP request returns consent_required. Ask the user to add the hostname or wildcard under Settings > Capture > Sites Uoink works on, then retry the original capture. Both plain and wildcard rules include the named host and its subdomains.",
-    "remove_allowed_site": "Remove a hostname pattern from the webpage-capture allowlist. Use list_allowed_sites to find the rule. The user can restore it in the dashboard. Returns the normalized pattern and whether a rule was removed. Saved captures remain, and overlapping rules can still allow the same host.",
+    "remove_allowed_site": "Request removal of a webpage-capture hostname pattern. Returns consent_required and directs the owner to the dashboard.",
 }
 
 # Existing constraints, enums and defaults remain authoritative. These strings
@@ -4442,8 +4430,8 @@ PARAMETERS = {
     "caption": "User-supplied image description stored with the item; no image analysis is performed.",
     "source_url": "Original source URL to store for attribution; this field does not fetch it.",
     "url_pattern": "Hostname or wildcard hostname pattern, without whitespace; for example example.com or *.docs.example.com.",
-    "render_mode": "js requests local browser rendering when available; static requests HTML extraction.",
-    "include_screenshot": "Request a page screenshot when the renderer supports it; static fallback has none.",
+    "render_mode": "Both accepted values use the pinned static HTML fetcher.",
+    "include_screenshot": "Accepted for compatibility. Network page capture returns no screenshot.",
     "follow_links_depth": "Requested linked-page depth passed to the extractor; current capture does not recursively persist linked pages.",
     "depth_limit": "Maximum nested comment depth to retain; zero excludes deeper reply levels.",
     "score_threshold": "Minimum Reddit comment score to retain; lower values include less-upvoted comments.",
@@ -4572,7 +4560,7 @@ OVERRIDES = {
     "uoink_playlist": {"url": "YouTube playlist URL with a list identifier; individual videos use uoink_video."},
     "uoink_url": {"url": "HTTP(S) video/source URL accepted by yt-dlp's supported extractors.", "interval": "Seconds between screenshots in the full media pipeline; ignored by metadata-only fallback."},
     "check_live_status": {"url": "Public HTTP(S) video URL whose metadata should be probed."},
-    "uoink_page": {"url": "Hacker News item URL, or an HTTP(S) webpage URL on a public site. Settings can keep page capture to listed sites or block a site."},
+    "uoink_page": {"url": "Hacker News item URL, or an HTTP(S) webpage URL. Agents save only from listed sites unless the user sets agent_page_capture to public; blocked sites are refused."},
     "uoink_x": {"url": "Public x.com or twitter.com status URL for the terminal post in the desired author chain."},
     "uoink_reddit_thread": {"url": "reddit.com/r/<sub>/comments/... thread URL."},
     "import_list": {

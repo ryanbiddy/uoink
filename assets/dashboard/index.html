@@ -6968,7 +6968,7 @@
               <div class="setting-feedback"><span class="setting-status" id="allowedSitePatternSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="allowedSitePatternSaveRetry" type="button" data-setting-retry="allowedSitePattern">Retry save</button></div>
                 <button class="button" type="button" id="addAllowedSite">Add</button>
               </div>
-              <p class="setting-copy">Uoink saves pages from any public site, unless page capture is set to listed sites only. Sites on this list can also use other web ports. Right-click any page and choose "Uoink this page". If the site needs permission, the extension asks first.</p>
+              <p class="setting-copy">Pages you save yourself can come from any public site, unless page capture is set to listed sites only. Agents save only from sites on this list unless you set agent_page_capture to public in settings. Sites on this list can also use other web ports. Right-click any page and choose "Uoink this page". If the site needs permission, the extension asks first.</p>
             </div>
 
             <div class="setting-block">
@@ -13233,7 +13233,9 @@
     async function detectCaptureUrl(url) {
       const token = await getToken();
       const res = await fetch(`/detect?url=${encodeURIComponent(url)}`, {
-        headers: { "X-Uoink-Token": token },
+        method: "POST",
+        headers: { "X-Uoink-Token": token, "Content-Type": "application/json" },
+        body: "{}",
       });
       return res.json();
     }
