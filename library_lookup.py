@@ -327,7 +327,7 @@ def _audit_disk(row, roots, cache, budget):
         return files, False
     for path in paths:
         selected = next((root for root in roots if path.is_absolute() and path.is_relative_to(root)), None)
-        if selected is None:
+        if selected is None or path in roots:
             complete = False
             continue
         try:
