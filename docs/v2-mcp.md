@@ -1962,8 +1962,9 @@ limit matches to one shelf. For example, call `uoink_has` with these arguments.
 `results` follows input order. Each entry includes the input URL, its lookup
 key, whether it was saved, and the matching items. Each item reports
 `completeness` and `missing`. A link has `complete: true` when any match
-is complete, `null` when none is complete and one is `unknown` (an older save
-the index can't judge), and `false` otherwise. Pass `complete_only: true` to
+is complete, `false` when none is complete and one is `partial` or `empty`,
+and `null` only when every match is `unknown` (an older save the index can't
+judge). Pass `complete_only: true` to
 count `false` links as missing. Add `strict: true` to count `null` links as
 missing too. The link's `saved` field still records whether any item matched.
 The summary's `checked` is `saved` plus `missing`. Its `partial` counts saved

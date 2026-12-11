@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
+- Saving a video from another site again keeps its stored words and comments when the site's captions have none.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.

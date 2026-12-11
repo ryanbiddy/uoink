@@ -228,7 +228,21 @@ _ITEMS_QUERY = (f"SELECT {_SHELF_SELECT}, video_id AS item_id, title, "
                 "coalesce(json_type(metadata_json, '$.has_transcript_words'), json_type(metadata_json, '$.has_body')) "
                 f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words "
                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
-_RANK = {"complete": 0, "partial": 1, "unknown": 2, "empty": 3}
+# A link's best match: complete, then partial or empty (known gaps), and
+# unknown only when every match is unknown. link_complete says the same.
+_RANK = {"complete": 0, "partial": 1, "empty": 2, "unknown": 3}
+
+
+def _best_match(items):
+    return min(items, key=lambda item: _RANK[item["completeness"]]) if items else None
+
+
+def _link_complete(items):
+    """True, null (every match unknown, none complete) or false."""
+    best = _best_match(items)
+    if best is None:
+        return False
+    return {"complete": True, "unknown": None}.get(best["completeness"], False)
 
 
 def link_completeness(url, get_index):
@@ -244,9 +258,9 @@ def link_completeness(url, get_index):
     except (OSError, sqlite3.Error, RuntimeError):
         return {"completeness": "unknown", "missing": []}
     items = _lookup_items(rows, [key], None, None, lambda _root: [])[key]
-    if not items:
+    best = _best_match(items)
+    if best is None:
         return {"completeness": "none", "missing": []}
-    best = min(items, key=lambda item: _RANK[item["completeness"]])
     return {"completeness": best["completeness"], "missing": best["missing"]}
 
 
@@ -254,9 +268,8 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
                    resolve_sidecar_roots=sidecar_roots):
     """Look up links in input order, or count items per shelf when urls is None.
 
-    A link's ``complete`` is true when a match is complete, null when no match
-    is complete and one is ``unknown`` (an older save the index can't judge),
-    else false. ``complete_only`` counts false links as missing; ``strict``
+    A link's ``complete`` is true when a match is complete, null when every
+    match is ``unknown`` (an older save the index can't judge), else false. ``complete_only`` counts false links as missing; ``strict``
     (which implies it) counts null links as missing too."""
     root = isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
@@ -278,8 +291,7 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     distinct = {item["item_id"]: item["shelf"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
         items = matches.get(key, [])
-        states = {item["completeness"] for item in items}
-        complete = True if "complete" in states else None if "unknown" in states else False
+        complete = _link_complete(items)
         results.append({"url": url, "key": key, "saved": bool(items), "complete": complete, "items": items,
                         **({} if key else {"note": "No lookup key for this link."})})
     if strict:

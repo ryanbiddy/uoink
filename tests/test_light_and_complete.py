@@ -48,7 +48,7 @@ def video_fixture(video_env, monkeypatch):
                 raise subprocess.CalledProcessError(1, cmd, stderr=b"comments unavailable")
             template = Path(cmd[cmd.index("-o") + 1])
             (template.parent / "showep00001_yoink_comments.info.json").write_text(
-                json.dumps({"comments": comments}), encoding="utf-8")
+                json.dumps({"comments": env.behaviour.get("full_comments", comments)}), encoding="utf-8")
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         if "-f" in cmd and cmd[cmd.index("-f") + 1] == "bestaudio":
             env.calls.append(cmd)
@@ -186,7 +186,8 @@ def test_full_adds_to_light(video_fixture):
     files = _files(folder)
     assert full["transcript"] == light["transcript"]
     assert files["transcript.txt"] == before["transcript.txt"]
-    assert files["top-comments.json"] == before["top-comments.json"]
+    # The refetch succeeded, so top-comments.json is rewritten from it.
+    assert json.loads(files["top-comments.json"]) == full["comments"][:20]
     assert "screenshots/shot_0001.jpg" in files and "thumbnail.jpg" in files
     assert "showep00001_yoink_comments.info.json" in files
 
@@ -201,11 +202,24 @@ def test_full_after_light_keeps_comments_until_refetched(video_fixture, refetch)
     corpus = (folder / "episode.md").read_text(encoding="utf-8")
     comments = corpus.split(server.COMMENTS_START_MARK, 1)[1].split(server.COMMENTS_END_MARK, 1)[0]
     assert full["comments_status"] == "fetched"
+    top = json.loads((folder / "top-comments.json").read_text(encoding="utf-8"))
     if refetch == "fails":
-        assert full["comments"] == light["comments"]
+        assert full["comments"] == light["comments"] == top
         assert "> Comment 26" in comments and "> Comment 7" in comments and "> Comment 6" not in comments
     else:
         assert len(full["comments"]) == 27 and "> Comment 0" in comments
+        assert top == full["comments"][:20]
+
+
+def test_successful_refetch_rewrites_top_comments(video_fixture):
+    env, folder, save = video_fixture
+    save("agent_light")
+    env.behaviour["full_comments"] = [{"id": f"n{n}", "text": f"Newer {n}", "like_count": 100 + n}
+                                      for n in range(30)]
+    full = save("full")
+    top = json.loads((folder / "top-comments.json").read_text(encoding="utf-8"))
+    assert [c["text"] for c in top] == [f"Newer {n}" for n in range(29, 9, -1)]
+    assert top == full["comments"][:20]
 
 
 def test_light_keeps_existing_asr_settings(video_fixture, monkeypatch):
@@ -297,6 +311,12 @@ def test_corpus_words_need_text_after_the_stamp():
               "**Speaker provenance:** source metadata (fixture).\n\n{text}\n\n---\n")
     assert server._corpus_has_words(phase6.format(text="Spoken words."))
     assert not server._corpus_has_words(phase6.format(text="  "))
+    # The generic /extract/any corpus writes its cues as a list.
+    generic = "# Clip\n\n**Source:** https://video.example.test/a\n\n## Transcript\n\n{line}\n"
+    assert server._corpus_has_words(generic.format(line="- [00:00:09] Spoken words."))
+    assert not server._corpus_has_words(generic.format(line="- [00:00:09] "))
+    real_chapter = "## Chapters\n\n- [00:00:00.000–00:00:30.000](https://example.test): Intro\n\n## Transcript\n\n"
+    assert not server._corpus_has_words(real_chapter + "- [0:00] \n")
 
 
 def test_light_publication_retry_keeps_request_budget(video_fixture):
@@ -342,6 +362,7 @@ def test_generic_light_preserves_stored_words_when_captions_disappear(helper, mo
 
 
 GENERIC = "https://video.example.test/fixture-talk"
+REAL_GENERIC_TRANSCRIPT = server._extract_generic_transcript
 
 
 @pytest.fixture
@@ -418,19 +439,45 @@ def test_generic_light_resave_keeps_comments(generic):
     assert again["comments"] == first["comments"] and again["transcript"] == first["transcript"]
 
 
-@pytest.mark.parametrize("new_cues, kept", [(_cues("New full words."), False), ([], True)])
-def test_generic_full_after_light_is_full(generic, new_cues, kept):
+@pytest.mark.parametrize("new_captions, kept", [([(0, 1, "New full words.")], False), ([], True)])
+def test_generic_full_after_light_is_full(generic, monkeypatch, new_captions, kept):
+    monkeypatch.setattr(server, "_extract_generic_transcript", REAL_GENERIC_TRANSCRIPT)
     generic["captions"] = [(0, 1, "Light words.")]
     generic["meta"]["comments"] = [{"id": "1", "text": "A comment", "like_count": 1}]
     _, light, light_meta = generic["save"]("light")
     assert light["long_video_mode"] == light_meta["long_video_mode"] == "agent_light"
-    generic["cues"] = new_cues
+    generic["captions"] = new_captions
     generic["meta"].pop("comments")
+    generic["meta"]["subtitles"] = {"en": [{"ext": "vtt", "url": "https://video.example.test/en.vtt"}]}
     result, full, meta = generic["save"]("full")
     assert result["ok"] and result["detail"] == "full" and result["completeness"] == "complete"
     assert "long_video_mode" not in full and "long_video_mode" not in meta
     assert [c["text"] for c in full["transcript"]] == (["Light words."] if kept else ["New full words."])
     assert full["comments"] == light["comments"]
+
+
+def test_generic_second_full_save_keeps_light_words(generic, monkeypatch):
+    """The real metadata reader gives caption-track rows with no text."""
+    monkeypatch.setattr(server, "_extract_generic_transcript", REAL_GENERIC_TRANSCRIPT)
+    generic["meta"]["subtitles"] = {"en": [{"ext": "vtt", "url": "https://video.example.test/en.vtt"}]}
+    assert server._extract_generic_transcript(generic["meta"]) and not any(
+        row.get("text") for row in server._extract_generic_transcript(generic["meta"]))
+    generic["captions"] = [(0, 1, "Light words.")]
+    generic["meta"]["comments"] = [{"id": "1", "text": "A comment", "like_count": 1}]
+    _, light, _ = generic["save"]("light")
+    generic["captions"] = []
+    generic["meta"].pop("comments")
+    for _ in range(2):
+        result, full, meta = generic["save"]("full")
+        assert result["ok"] and result["completeness"] == "complete"
+        assert [c["text"] for c in full["transcript"]] == ["Light words."]
+        assert full["comments"] == light["comments"]
+        assert "long_video_mode" not in full and "long_video_mode" not in meta
+        assert meta["has_transcript_words"] is True
+    generic["captions"] = [(0, 2, "Newer caption words.")]
+    result, full, meta = generic["save"]("full")
+    assert [c["text"] for c in full["transcript"]] == ["Newer caption words."]
+    assert full["comments"] == light["comments"] and "long_video_mode" not in meta
 
 
 def test_generic_light_stall_is_retryable(generic, monkeypatch, helper):
@@ -583,6 +630,26 @@ def test_has_summary_adds_up(library, capsys):
                                ([YT, WEB_HAS], ["--complete"], 3), ([YT, WEB_HAS], [], 0)]:
         assert cli.main(["has", *links, *flags]) == code
         capsys.readouterr()
+
+
+def test_partial_match_beats_unknown_one(library, capsys):
+    """X matches two rows: the video is partial, the post text row is unknown."""
+    import index
+    X_HAS = "https://x.com/example/status/123"
+    with index.Index.open(library) as db:
+        with db.write_transaction() as conn:
+            conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id='123'", (json.dumps(
+                {"url": X_HAS, "has_transcript_words": False, "has_supporting_content": True}),))
+        assert library_lookup.link_completeness(X_HAS, lambda: db) == {
+            "completeness": "partial", "missing": ["transcript"]}
+    for flags in ([], ["--complete"], ["--strict"]):
+        code = cli.main(["has", X_HAS, *flags])
+        answer = json.loads(capsys.readouterr().out)
+        link, = answer["results"]
+        assert {i["completeness"] for i in link["items"]} == {"partial", "unknown"}
+        assert link["complete"] is False
+        assert (answer["summary"]["partial"], answer["summary"]["unknown"]) == (1, 0)
+        assert code == (0 if not flags else 3)
 
 
 def test_light_and_complete_stdio(stdio):

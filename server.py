@@ -5218,16 +5218,21 @@ def _corpus_transcript_bounds(md: str) -> tuple[int, int] | None:
 
 def _corpus_has_words(md: str) -> bool:
     """Spoken text in the corpus transcript. A timestamp alone is not speech:
-    a "[0:00] " line needs text after it, and a "### [...]" cue heading needs
-    a text line below it (not its speaker provenance)."""
+    a "[0:00] " line (or a "- [0:00] " list line under ## Transcript) needs
+    text after it, and a "### [...]" cue heading needs a text line below it
+    (not its speaker provenance)."""
     bounds = _corpus_transcript_bounds(md)
     if not bounds:
         return False
-    in_cue = False
+    in_cue = in_transcript = False
     for line in md[bounds[0]:bounds[1]].splitlines():
-        stamp = _TRANSCRIPT_WORDS_LINE.match(line)
-        if stamp and not line.startswith("#"):
-            if line[stamp.end():].strip():
+        if line.startswith("## "):
+            in_transcript = line == "## Transcript"
+        # The generic /extract/any corpus lists its cues: "- [00:00:09] text".
+        cue = line[2:] if in_transcript and line.startswith("- [") else line
+        stamp = _TRANSCRIPT_WORDS_LINE.match(cue)
+        if stamp and not cue.startswith("#"):
+            if cue[stamp.end():].strip():
                 return True
             in_cue = False
         elif line.startswith("#"):
@@ -8687,6 +8692,10 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
         shaped_comments = [_shape_comment_for_sidecar(c) for c in ranked]
         _replace_comments_section(yoink_path, _render_comments(ranked))
         _update_sidecar_comments(output_folder, shaped_comments, "fetched")
+        top_file = output_folder / "top-comments.json"
+        if top_file.is_file() and not top_file.is_symlink():
+            # A light save left its top 20 here; refresh it from this fetch.
+            _atomic_write_text(top_file, json.dumps(shaped_comments[:20], indent=2, ensure_ascii=False))
         _start_hook_after_comments()
         _start_comment_intelligence_thread(output_folder, yoink_path, shaped_comments)
         log.info("comments appended to %s (%d of %d)",
@@ -28426,13 +28435,29 @@ class Handler(BaseHTTPRequestHandler):
                 metadata = None
                 if not busy:
                     metadata = _fetch_metadata(canonical, light=True) if light else _fetch_metadata(canonical)
-                    stored = _indexed_video_capture(canonical, metadata) if light else None
-                    if stored:
+                    stored = _indexed_video_capture(canonical, metadata)
+                    if light and stored:
                         # The same rule as a YouTube light re-save: keep the
                         # save as it is and only add missing words or comments.
                         folder, stored = _prepare_video_capture_folder(
                             Path(stored["corpus_path"]).parent, canonical, metadata)
                         reused = _light_existing_capture(canonical, folder, stored, metadata, None)
+                    elif stored and _extract_generic_transcript(metadata):
+                        # A full re-save of a link whose metadata lists a
+                        # caption track reads it with the light path's reader.
+                        # yt-dlp's metadata alone has track links, not words.
+                        try:
+                            with tempfile.TemporaryDirectory(prefix=".asr-", dir=DESKTOP_ROOT) as temp:
+                                entries, kind, _reason = _capture_caption_entries(
+                                    canonical, Path(temp), metadata, metadata.get("duration"),
+                                    long_video_mode=LONG_VIDEO_MODE_FULL)
+                        except Exception as e:  # captions stay best effort on this path
+                            log.warning("/extract/any captions skipped: %s", type(e).__name__)
+                            entries, kind = [], None
+                        spoken = [entry for entry in entries if str(entry[2]).strip()]
+                        if spoken:
+                            light_facts = {"transcript": _transcript_entries_with_links({"url": canonical}, spoken),
+                                           "transcript_source": "captions", "caption_kind": kind}
                     elif light:
                         with tempfile.TemporaryDirectory(prefix=".asr-", dir=DESKTOP_ROOT) as temp:
                             stage = Path(temp)
@@ -28496,17 +28521,21 @@ class Handler(BaseHTTPRequestHandler):
 
         # Best-effort transcript reconstruction from yt-dlp's
         # subtitles/automatic_captions map (when present).
-        from library_lookup import is_light_capture
         sidecar_path = folder / f"{folder.name}.json"
-        transcript_entries = (light_facts["transcript"] if light
+        transcript_entries = (light_facts["transcript"] if "transcript" in light_facts
                               else _extract_generic_transcript(metadata))
         transcript_entries, held_lines = transcript_review.partition(
             transcript_entries, whisper=light_facts.get("transcript_source") == "asr")
-        if existing and not light and is_light_capture(existing):
-            # A full save after a light one ends up full: the light marker goes
-            # and the new captions are read. The light save's words (already
-            # reviewed) stay only when the new extract has none; its comments stay.
-            previous = read_checked_json(DESKTOP_ROOT, sidecar_path)
+        if existing and not light:
+            # Any full re-save: never marked light, and the new captions are
+            # read above. When they have no spoken words, the stored words
+            # (already reviewed, with their held lines) stay, and stored
+            # comments always stay: this path never fetches comments.
+            try:
+                previous = read_checked_json(DESKTOP_ROOT, sidecar_path)
+            except (OSError, ValueError):
+                previous = {}
+            previous = previous if isinstance(previous, dict) else {}
             if not _sidecar_has_words({"transcript": transcript_entries}) and _sidecar_has_words(previous):
                 light_facts.update({key: previous[key] for key in
                                     ("transcript_source", "asr_fallback", "caption_kind") if key in previous})
