@@ -8,14 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
-## [Unreleased]
+## [3.20.0] - 2026-12-11
 
 ### Added
 
 - Save a link on Research and then on Clocks to keep it on both shelves. A complete save can gain a shelf without another download or copy. Library filters, counts and exports find it on either shelf.
 - Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
 - Audit a shelf with `uoink audit --shelf NAME` to count words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
-
 - Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
 - Set `agent_default_detail` to `light` to use light video saves by default in the CLI and MCP.
 - Single saves report whether the item is complete and which content is missing.
@@ -27,10 +26,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - During a YouTube pause, adding a video to a session queues it for that session. The extension button shows Queued when the video has to wait.
 - Older helpers leave new queue entries for 3.20 to finish. Uoink backs up the index before upgrading an existing queue.
 - Use `uoink jobs` to see active captures and cancel work by ID.
-
 - Check YouTube views and channel subscribers with an optional Data API key. Research can use the same counts to find videos with unusually high views for their channel.
 - See the most replayed ranges when a video's ordinary metadata includes a heatmap. Captures save those ranges alongside the transcript.
-- MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
+- The MCP server now exposes 100 tools by default, 36 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`. The new one is `uoink_has`: check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
 - `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. A YouTube video costs one request, and YouTube lookups wait out a bot-check pause instead of sending anything.
@@ -44,10 +42,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Page saves keep the article when a site uses footer or sidebar names for its page layout, including arXiv and MDN. Hidden text and navigation are still excluded.
-
 - Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
 - Saving a video from another site again keeps its stored words and comments when the site's captions have none.
-
 - Unlisted pages use the usual web ports. Uoink refuses DNS answers that point to a private address, this computer or its public IPv6 /64. The static fetch checks redirects and preview images. Use the extension for pages that need JavaScript.
 - IPv6 site-local addresses (fec0::/10), the PCP and TURN anycast addresses and the old 6to4 relay range are refused like other private addresses, and so is a DNS answer that is not an address.
 - A page save stops after 45 seconds and its preview image after 20, however slowly the site answers, and a redirect's body is never downloaded. Agents can run at most 4 page saves at once; the next one is told to try again (`busy`).
