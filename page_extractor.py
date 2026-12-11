@@ -38,6 +38,7 @@ Transport (HTTP + MCP) is owned by server.py + uoink_mcp_tools.py."""
 
 from __future__ import annotations
 
+import json
 import contextlib
 import contextvars
 import hashlib
@@ -620,9 +621,20 @@ def normalize_page_site_settings(raw) -> dict:
         return _closed_settings()
 
 
-def page_site_settings() -> dict:
+def read_site_settings_file(path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("settings.json is not a JSON object")
+    return raw
+
+
+def page_site_settings(reader=None) -> dict:
     """Read one policy snapshot, suspending capture on read or validation failure."""
-    reader = _settings_reader
+    reader = reader or _settings_reader
     if reader is None:
         return normalize_page_site_settings({})
     try:
@@ -673,10 +685,10 @@ def busy_result(url: str) -> dict:
                       "Try again in a moment.")}
 
 
-def dispatch_refusal(url: str) -> dict | None:
+def dispatch_refusal(url: str, *, reader=None, hn_item=False) -> dict | None:
     """Before a link goes to a special extractor (Hacker News): the block list
     for the link's own host and for the provider Uoink would contact."""
-    settings = page_site_settings()
+    settings = page_site_settings(reader)
     if settings["settings_unreadable"]:
         return _unreadable_policy_result()
     blocked = settings["page_blocked_sites"]
@@ -686,7 +698,7 @@ def dispatch_refusal(url: str) -> dict | None:
     if host_is_blocked(link, blocked):
         return host_blocked_result(link)
     import hn_extractor  # lazy: keeps this module's import graph flat
-    if hn_extractor.item_id(url):
+    if hn_item or hn_extractor.item_id(url):
         provider = f"https://{hn_extractor.API_HOST}/"
         if host_is_blocked(provider, blocked):
             return host_blocked_result(provider)
@@ -1659,7 +1671,7 @@ def persist_page_yoink(idx, extract_result: dict, *,
     metadata = extract_result.get("metadata") or {}
     provenance = {key: extract_result[key] for key in (
         "extraction_engine", "extraction_version", "fetched_at", "fetched_url", "final_url", "extraction_attempts",
-        "article_status", "article_text_length", "output_truncated", "diagnostic")
+        "article_status", "article_text_length", "output_truncated", "diagnostic", "comments_captured")
         if key in extract_result}
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
     video_id = f"{slug_prefix}_{digest[:11]}"

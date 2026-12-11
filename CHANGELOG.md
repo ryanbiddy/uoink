@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Save a link on Research and then on Clocks to keep it on both shelves. A complete save can gain a shelf without another download or copy. Library filters, counts and exports find it on either shelf.
 - Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
-- Audit a shelf with `uoink audit --shelf NAME` to count words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
+- Audit a shelf with `uoink audit --shelf NAME` to count items with words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
 - Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
 - Set `agent_default_detail` to `light` to use light video saves by default in the CLI and MCP.
 - Single saves report whether the item is complete and which content is missing.
@@ -31,10 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The MCP server now exposes 100 tools by default, 36 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`. The new one is `uoink_has`: check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
-- `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. A YouTube video costs one request, and YouTube lookups wait out a bot-check pause instead of sending anything.
+- `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. Without an API key, a video check makes up to three scraper requests. During a shared cooldown, scraper checks return a retry delay. Video and Short checks with a YouTube Data API key can continue.
 - An outlier score, views divided by subscribers (counting a channel under 1,000 subscribers as 1,000), shows on `uoink check` results and on research candidates. `uoink research --sort outlier` lists and captures the highest first.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
-- With the FxTwitter switch on, saving any post of an X thread also saves the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
+- A new whole-thread switch in Settings, Capture sends each saved X post ID to FxTwitter. It starts off, including after upgrade, and requires the existing long-post and Article switch. With both on, Uoink looks up the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
 - An X post save says how complete it is: `posts_saved`, `cut_off_reason`, `later_posts_checked` and a plain `notice` that says what is missing and how to get it.
 - Web pages you save from the dashboard or the extension now come from any public site without adding the site first. Your site list stays. Agents (MCP, the CLI, the phone inbox, other apps) still save only from listed sites; to let them save any public page, set `agent_page_capture` to `public` in settings. To keep your own saves to the list too, set `page_capture_sites` to `listed`.
 - Block sites from page capture with `page_blocked_sites` in settings. A blocked site is refused (`host_blocked`), also when a page redirects to it, for its preview image, and for Hacker News links.

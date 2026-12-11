@@ -6865,7 +6865,10 @@
               <p class="setting-copy">From a pasted link, X gives Uoink only the first 280 or so characters of a long post and none of an X Article. Saving from the open post with the extension reads the whole text from your own page and hands it to Uoink on this computer. Like any X save, Uoink still asks X for the post by its ID to get its links and media.</p>
               <label class="inline-row"><input id="fxtwitterToggle" type="checkbox" data-reveal-focus aria-describedby="fxtwitterToggleSaveStatus fxtwitterCopy"> Get full long posts and Articles through FxTwitter</label>
               <div class="setting-feedback"><span class="setting-status" id="fxtwitterToggleSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="fxtwitterToggleSaveRetry" type="button" data-setting-retry="fxtwitterToggle">Retry save</button></div>
-              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When this is on, each X post you save asks FxTwitter for its thread, by the post's ID. Uoink may also ask, by ID, for a post in it that X cut short. Only post IDs are sent. FxTwitter sees them and your computer's internet address, never your library or your X account.</p>
+              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When X cuts a post short or only shows a link to an Article, Uoink asks FxTwitter for the full text. Only post IDs are sent. FxTwitter sees them and your computer's internet address, never your library or your X account.</p>
+              <label class="inline-row"><input id="fxtwitterThreadToggle" type="checkbox" aria-describedby="fxtwitterThreadToggleSaveStatus fxtwitterThreadCopy"> Get whole X threads through FxTwitter</label>
+              <div class="setting-feedback"><span class="setting-status" id="fxtwitterThreadToggleSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="fxtwitterThreadToggleSaveRetry" type="button" data-setting-retry="fxtwitterThreadToggle">Retry save</button></div>
+              <p class="setting-copy" id="fxtwitterThreadCopy">Off by default. With both FxTwitter settings on, every X post you save sends its post ID to FxTwitter to fetch the whole thread.</p>
             </div>
 
             <div class="setting-block" id="rediscover-shelves">
@@ -21154,6 +21157,7 @@
       autoUoinkToggle: ["auto_uoink_enabled", false],
       sourceAvailabilityToggle: ["source_availability_check_enabled", true],
       fxtwitterToggle: ["fxtwitter_enrichment_enabled", false],
+      fxtwitterThreadToggle: ["fxtwitter_thread_lookup", false],
       pageCaptureSites: ["page_capture_sites", "public"],
       agentPageCapture: ["agent_page_capture", "listed"],
       rediscoverShelvesToggle: ["rediscover_shelves_enabled", true],

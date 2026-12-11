@@ -14,7 +14,7 @@ is unclear, email us (see *Contact* below).
 Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details.
 
 Uoink has no account or cloud library. It runs on your own machine. It contacts a source service when you ask it to capture
-that source, the GitHub release API only when you click **Check now** or turn
+or check that source, the GitHub release API only when you click **Check now** or turn
 on the daily update check (off by default), and
 Anthropic only with your own API key: for automatic AI analysis you turn on,
 a key test, or an AI action that you or a connected agent start on demand.
@@ -23,9 +23,9 @@ with your key only after you enable it and authorize the call. The optional
 phone inbox contacts only the relay address you set, on your own Render
 account, after you turn it on. Optional podcast suggestions (off by default)
 send a few topic words to Apple's podcast search about once a day after you
-turn them on. The optional FxTwitter switch (off by default) sends only post
-IDs: the ID of each X post you save, and the IDs of posts in its thread that X
-cut short or that link to an Article. The rest of
+turn them on. The optional FxTwitter setting sends post IDs for cut-off text
+and Articles. A second switch sends each saved X post ID for whole-thread
+lookup. Both default off. The rest of
 this document names those requests, browser visits from dashboard links,
 and the local data they create.
 
@@ -71,12 +71,45 @@ Uoink makes these outbound requests:
   For an episode link, it also requests the show's latest 200 episode listings
   and matches the episode on your computer. A web-page capture also requests
   the preview image the page names for its thumbnail, which can be on another
-  host. Import a list reads the list you paste from its source: HackerTube's
+  host. For page saves, the site rules apply to the page, redirects and its
+  preview image. The dashboard and extension can open public sites by
+  default. Agents and queued page saves use the agent setting, which starts
+  with listed sites only. A blocked site is refused in either mode.
+  Import a list reads the list you paste from its source: HackerTube's
   public API at `hackertube.org`, the Algolia Hacker News API at
   `hn.algolia.com`, Reddit's public JSON, or YouTube through yt-dlp; it sends
   only the list's address. Those services receive the ordinary
   request metadata needed to answer, such as your IP address and Uoink's user
   agent, and may redirect the request to their own CDN.
+- **Checking links before a save.** Running `uoink check` asks each source
+  about the links you supplied. The requests carry your IP address and the
+  request headers needed by the site.
+  - For an X post, Uoink sends the post ID, a public token calculated from
+    that ID and the language code `en` to `cdn.syndication.twimg.com`.
+    For Reddit, it requests the thread path as JSON from `www.reddit.com`.
+    For Hacker News, it sends the item ID to `hn.algolia.com`. Blocking
+    either the Hacker News site or Algolia also blocks this check.
+  - For a web page, Uoink sends a HEAD request to the supplied address only
+    if its site is listed and allowed. It does not follow redirects.
+    Unreadable site settings suspend both page and Hacker News checks.
+  - For playlists and channels, yt-dlp asks YouTube for the first page by
+    list ID or channel address. For videos and Shorts without an API key,
+    it requests the watch page by video ID. A video
+    check can make up to two additional requests to YouTube for missing
+    metadata. The shared scraper cooldown applies.
+- **Followed YouTube channels and playlists.** When you follow a channel or
+  playlist, Uoink checks its public feed at `www.youtube.com/feeds/videos.xml`
+  using the channel or playlist ID. A later check can send the feed's previous
+  ETag or modification date so YouTube can tell whether it has changed. These
+  requests share the YouTube scraper cooldown.
+- **Optional YouTube Data API.** If you set `UOINK_YOUTUBE_API_KEY`, video
+  and Short checks send up to 50 video IDs per batch to
+  `youtube.googleapis.com/youtube/v3/videos`. Uoink requests subscriber
+  counts by channel ID from `youtube.googleapis.com/youtube/v3/channels`.
+  Both requests carry your key in the `X-Goog-Api-Key` header. Research
+  discovery uses the same requests for YouTube search results only when
+  you have also allowed YouTube in `research_network_sources` and run a
+  YouTube search.
 - **Hacker News availability checks.** When source checks are enabled, Uoink
   sends the saved story ID to `hn.algolia.com` to check whether the story
   is still public. A save made from a comment link uses its parent story ID.
@@ -167,11 +200,12 @@ Uoink makes these outbound requests:
   off by default (Settings, Capture, "Get full long posts and Articles
   through FxTwitter"). X's public endpoint cuts long posts short and does not
   give Article bodies or the author's later posts in a thread. With the switch
-  on, Uoink asks FxTwitter, a free community service, only these requests,
-  and sends only post IDs:
-  - each X post you save (from the dashboard, the extension, the CLI or a
-    connected agent): one request to `api.fxtwitter.com/2/thread/<post ID>`
-    for the post and the author's own thread around it.
+  on, Uoink sends post IDs to FxTwitter, a free community service, in the
+  following cases.
+  - Only if you also turn on "Get whole X threads through FxTwitter"
+    (`fxtwitter_thread_lookup`), every X post you save from the dashboard,
+    extension, CLI or connected agent sends its ID to `api.fxtwitter.com/2/thread/<post ID>`
+    for the author's thread. This second switch stays off on upgrade.
   - a post in that save that X cut short or that only links to an Article,
     when the thread answer did not cover it: one request to
     `api.fxtwitter.com/2/status/<post ID>` for that post.
@@ -362,7 +396,8 @@ host), Anthropic for enabled automatic analysis, key tests or AI actions that
 you or a connected agent start with your key, ScrapeCreators for authorized
 discovery or balance checks after you enable it, the relay you deploy to your
 own Render account if you turn on the phone inbox, Apple when you paste an
-Apple Podcasts link or turn on podcast suggestions, FxTwitter if you turn on full long X posts,
+Apple Podcasts link or turn on podcast suggestions, Google for the optional
+YouTube Data API, FxTwitter for text or whole threads when you enable those lookups,
 Hugging Face for model
 loading during requested speaker labeling, and GitHub when you request an
 update check. Their handling of request data is governed by their own

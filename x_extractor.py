@@ -16,7 +16,7 @@ Honest scope, stated rather than papered over: the syndication endpoint
 serves one post at a time and only links UPWARD (each post names its
 parent). Starting from the shared URL we walk the author's own chain to
 the root; posts BELOW the shared one are not reachable from X's public
-endpoint. 3.20: with the same FxTwitter opt-in, one request to FxTwitter's
+endpoint. 3.20: with the additional whole-thread opt-in, one request to FxTwitter's
 thread lookup (/2/thread/<id>) returns the author's own thread around the
 shared post, so a thread saved from its first post also gets the later
 posts, and every post's full text. With the switch off, a thread captured
@@ -376,15 +376,16 @@ _fx_clock = time.monotonic  # tests move it forward instead of waiting
 # registers a reader of fxtwitter_enrichment_enabled at import. Unset (or a
 # reader that fails) means off, so nothing reaches FxTwitter by accident.
 _fxtwitter_gate = None
+_fxtwitter_thread_gate = None
 
 
-def set_fxtwitter_gate(gate) -> None:
-    global _fxtwitter_gate
-    _fxtwitter_gate = gate
+def set_fxtwitter_gate(gate, thread_gate=None) -> None:
+    global _fxtwitter_gate, _fxtwitter_thread_gate
+    _fxtwitter_gate, _fxtwitter_thread_gate = gate, thread_gate
 
 
-def fxtwitter_allowed() -> bool:
-    gate = _fxtwitter_gate
+def fxtwitter_allowed(*, thread=False) -> bool:
+    gate = _fxtwitter_thread_gate if thread else _fxtwitter_gate
     if gate is None:
         return False
     try:
@@ -423,7 +424,7 @@ def fetch_fxtwitter_status(tweet_id: str, *, timeout: int = 20, thread: bool = F
 
     ``thread`` (3.20, use fetch_fxtwitter_thread) asks FxTwitter's thread
     lookup instead and answers with the list of status records it gives."""
-    if not fxtwitter_allowed():
+    if not fxtwitter_allowed() or (thread and not fxtwitter_allowed(thread=True)):
         raise XFetchError(FXTWITTER_SWITCHED_OFF, "disabled")
     if not is_post_id(tweet_id):
         raise XFetchError("That isn't an X post id.", "unavailable")
@@ -823,11 +824,7 @@ def _thread_tweet(status: dict) -> dict:
 # Why an upward walk stopped that the thread answer can make up for.
 _THREAD_FILLS = frozenset({CHAIN_TIME_LIMIT_REASON, "unavailable or request failed",
                            "unavailable or invalid response"})
-# 3.20: the owner may limit the FxTwitter thread lookup. True asks it on
-# every X post save with the switch on (later posts are found under short
-# first posts too). False asks it only for saves that already needed
-# FxTwitter: a post or quoted post X cut short, or a post that only links to
-# an X Article.
+# With whole-thread consent, callers can still restrict lookup to cut posts and Articles.
 THREAD_LOOKUP_ON_EVERY_SAVE = True
 # X cuts a long post near 275 weighted characters (real cut copies measured
 # 276 and 278). A parent X embeds without its long-post marker is asked for
@@ -873,7 +870,7 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
     walk without failing the capture: you still get everything below it.
     ``dom_post`` (the open tab's text) only ever applies to the shared post.
 
-    With ``fxtwitter`` (the user's opt-in), one FxTwitter thread lookup for
+    With enrichment and whole-thread lookup on, one FxTwitter thread lookup for
     the shared post adds the author's later posts in the thread, fills in
     earlier posts X would not serve in time, and gives the full text of
     every post. Only entries by the account X names are used.
@@ -892,7 +889,8 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         if thread["status"] is not None:
             return
         shared = x_evidence.shape(data)
-        if not THREAD_LOOKUP_ON_EVERY_SAVE and not (_needs_full_text(shared) or linked_article(shared)):
+        if not fxtwitter_allowed(thread=True) or (
+                not THREAD_LOOKUP_ON_EVERY_SAVE and not (_needs_full_text(shared) or linked_article(shared))):
             thread["status"] = "not needed"
             return
         if deadline - _chain_clock() < 1:
@@ -1310,7 +1308,7 @@ def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: 
     if reason == "time_limit":
         text = (f"X took longer than {CHAIN_TIME_BUDGET_SEC} seconds, so some earlier posts in this "
                 "thread were not saved. Save the link again later to add them.")
-        return text if fxtwitter else text + f" With {SWITCH_NAME} on, one request can get the whole thread."
+        return text
     if reason == "later_posts":
         return ("Some of the author's later posts were left out: they answered one post more than once, "
                 "or the thread is longer than Uoink keeps in one save. Save the link to a later post "
@@ -1321,7 +1319,7 @@ def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: 
         return None  # the thread lookup was not part of this save
     if fxtwitter and fxtwitter_thread == "not needed":
         return ("If the author continued the thread below this post, those posts were not saved, "
-                "because Uoink only asks FxTwitter about posts X cut short. Save the link to the "
+                "because whole-thread lookup is off. Save the link to the "
                 "thread's last post, which brings the earlier posts with it.")
     if fxtwitter and fxtwitter_thread != "switched off":
         why = f" ({fxtwitter_thread})" if fxtwitter_thread and fxtwitter_thread != "captured" else ""
@@ -1329,8 +1327,8 @@ def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: 
                 "continued the thread below this post, those posts were not saved. Save it again "
                 "later, or save the link to the thread's last post, which brings the earlier posts with it.")
     return ("X's public copy does not list later posts. If the author continued the thread below this "
-            "post, those posts were not saved. To save them too, turn on " + SWITCH_NAME +
-            ", or save the link to the thread's last post, which brings the earlier posts with it.")
+            "post, those posts were not saved. To save them too, turn on both FxTwitter settings "
+            "in Settings, Capture, or save the link to the thread's last post, which brings the earlier posts with it.")
 
 
 def article_capture(tweet_id: str, *, timeout: int = 15) -> dict | None:
@@ -1609,6 +1607,7 @@ def keep_fuller(result: dict, saved: dict | None) -> dict:
     rebuilt = _thread_result(
         tweets, tweet_id, later_posts_checked=checked or bool(old_meta.get("later_posts_checked")),
         fxtwitter_thread=meta.get("fxtwitter_thread"), fxtwitter=meta.get("fxtwitter_thread") is not None,
-        later_posts_left_out=meta.get("cut_off_reason") == "later_posts")
+        later_posts_left_out=(meta.get("cut_off_reason") == "later_posts" or
+                              (not checked and old_meta.get("cut_off_reason") == "later_posts")))
     rebuilt["url"] = result["url"]  # same item: the link it was saved under
     return rebuilt

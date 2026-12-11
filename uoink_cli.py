@@ -742,14 +742,19 @@ def _youtube_refusal(server, error, *, warnings=False):
 def _youtube_lookup(server, kind, target):
     """One light yt-dlp call through the helper's YouTube slot and bot-check counter."""
     import subprocess
+    import capture_queue
     listing = kind in ("playlist", "channel")
     cmd = [*server.YTDLP_CMD, *(CHECK_LIST_ARGS if listing else CHECK_VIDEO_ARGS), "--", target]
     try:
         server.source_subscriptions.check_public_http_url(target)
         # _run_subprocess holds the shared YouTube slot (one child at a time,
         # a pause after each) and counts a refused call toward the cooldown.
-        done = server._run_subprocess(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                      encoding="utf-8", errors="replace", timeout=CHECK_YOUTUBE_TIMEOUT_SEC)
+        with capture_queue.capture_scope() as scope:
+            scope["stop_on_cooldown"] = True
+            done = server._run_subprocess(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                          encoding="utf-8", errors="replace", timeout=CHECK_YOUTUBE_TIMEOUT_SEC)
+    except capture_queue.PacerWait as exc:
+        return {"code": exc.reason, "retryable": True, "retry_after_seconds": exc.seconds, "error": str(exc)}
     except subprocess.CalledProcessError as exc:
         # The ERROR line decides a failed run: a 404 or 410 that only a WARNING
         # mentions came from a side request and must not hide a 5xx or a timeout.
@@ -983,6 +988,13 @@ def _check_page(url, patterns):
             "error": f"The page answered HTTP {status}."}
 
 
+def _check_site_settings():
+    import _platform
+    import page_extractor
+    path = isolation.data_root(_platform.user_data_dir()) / "settings.json"
+    return page_extractor.read_site_settings_file(path)
+
+
 def _check_others(family, rows, sleep):
     """X, Hacker News, Reddit and web pages. After a site says slow down, the
     rest of its links in this run are not sent to it (per host for pages)."""
@@ -997,6 +1009,12 @@ def _check_others(family, rows, sleep):
             continue
         if family in ("x", "reddit") and sent:
             sleep(CHECK_SPACING_SEC)
+        if family in ("page", "hn"):
+            import page_extractor
+            refusal = page_extractor.dispatch_refusal(row["url"], reader=_check_site_settings, hn_item=family == "hn")
+            if refusal:
+                row.update(code=refusal["code"], error=refusal["error"])
+                continue
         facts = _check_page(target, patterns) if family == "page" else look(target)
         sent += facts.get("code") != "not_checked"
         row.update(facts)

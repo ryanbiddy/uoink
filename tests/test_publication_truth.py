@@ -76,7 +76,7 @@ def publication(capture, tmp_path):
     })
     _load(ROOT / "server.py", {
         "PlaylistJobCancelled", "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
-        "_capture_folder_removed", "_publication_retry_superseded",
+        "_research_library_transcript", "_capture_folder_removed", "_publication_retry_superseded",
         "_publication_retry_superseded_locked", "_record_single_extract_job",
         "_public_job", "_sanitize_single_job_result", "_index_job_row", "_persist_jobs_locked",
         "_add_job_record", "_supersede_terminal_single_jobs_locked", "_make_job_id",
@@ -340,7 +340,7 @@ def test_refresh_publication_retry_keeps_previous_backup(phase6_refresh, tmp_pat
     })
     _load(ROOT / "server.py", {
         "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
-        "_capture_folder_removed", "_publication_retry_superseded",
+        "_research_library_transcript", "_capture_folder_removed", "_publication_retry_superseded",
         "_publication_retry_superseded_locked", "_make_job_id",
     }, scope)
     with monkeypatch.context() as patch:

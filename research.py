@@ -785,7 +785,7 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
             else:
                 pending_id, inserted = index.enqueue_pending_once(
                     url, interval, retry_after=queue_now(),
-                    long_video_mode="lite" if args["transcript_only"] else "full")
+                    long_video_mode="lite" if args["transcript_only"] else "full", require_transcript=True)
             pending_row = index.get_pending(pending_id)
             captures[key] = {**(previous if reuse else {}), **item,
                 "url": url, "video_id": video_id, "pending_id": pending_id,
@@ -895,7 +895,7 @@ def status(data_root: Path, args: dict, *, index, library_transcript, publicatio
         return result
 
 
-def active_research_pending_ids(data_root: Path, *, now=None) -> dict[int, bool | None]:
+def active_research_pending_ids(data_root: Path, *, now=None, include_older=False) -> dict[int, bool | None]:
     """Recent run membership, cached by each run file's mtime/size; no queue I/O."""
     root = Path(data_root).resolve() / "research"
     current = _utc(now)
@@ -917,7 +917,7 @@ def active_research_pending_ids(data_root: Path, *, now=None) -> dict[int, bool 
                            for c in run.get("captures", {}).values()
                            if type(c.get("pending_id")) is int}
                     cached = _ACTIVE_RUN_CACHE[path] = (signature, created, ids)
-                if 0 <= (current - cached[1]).total_seconds() <= ACTIVE_RUN_DAYS * 86400:
+                if include_older or 0 <= (current - cached[1]).total_seconds() <= ACTIVE_RUN_DAYS * 86400:
                     for pending_id, expected in cached[2].items():
                         previous = result.get(pending_id, False)
                         result[pending_id] = (True if previous is True or expected is True else

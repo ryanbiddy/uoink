@@ -94,8 +94,9 @@ def net(monkeypatch, helper):  # noqa: F811
     x_extractor.reset_fxtwitter_state()
 
 
-def switch(state, on):
-    settings = {"x_text_capture_enabled": True, "fxtwitter_enrichment_enabled": on}
+def switch(state, on, *, thread=True):
+    settings = {"x_text_capture_enabled": True, "fxtwitter_enrichment_enabled": on,
+                "fxtwitter_thread_lookup": on and thread}
     server.SETTINGS_PATH.write_text(json.dumps(settings), encoding="utf-8")
     state["calls"].clear()
     x_extractor.reset_fxtwitter_state()

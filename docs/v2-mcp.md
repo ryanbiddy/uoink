@@ -1667,7 +1667,7 @@ Arguments: `image_base64`, `mime`, `filename`, `caption`, `source_url`, `author`
 
 ### uoink_x
 
-Capture an X post and the author's earlier chain as a local corpus item. Requires x_text_capture_enabled, which defaults on.
+Save an X post and its author's earlier posts. With both FxTwitter switches on, Uoink also checks for later posts. The reply includes `posts_saved`, `cut_off_reason`, `later_posts_checked` and a `notice` explaining any gap. Requires x_text_capture_enabled, which defaults on.
 
 Arguments: `url`. The registry schema in `tools/list` defines required fields and bounds.
 

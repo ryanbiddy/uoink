@@ -131,14 +131,18 @@ _INDEXED_WORDS = """EXISTS (SELECT 1 FROM citations c WHERE c.video_id=y.video_i
     AND c.kind='transcript_chunk' AND trim(c.text, char(9,10,11,12,13,32,160)) <> '')"""
 
 
-def saved_item_completeness(row, get_index):
+def uses_indexed_words(meta, kind):
+    return kind not in ("note", "image") and "has_transcript_words" not in meta and "has_body" not in meta
+
+
+def saved_item_completeness(row, get_index, *, db=None):
     """For an old row, use the same positive citation evidence as a batch lookup."""
     meta = _object(row.get("metadata_json"))
     words = False
-    if ("metadata_json" in row and "has_transcript_words" not in meta and "has_body" not in meta
-            and row.get("source_type") not in ("note", "image")):
+    if "metadata_json" in row and uses_indexed_words(meta, row.get("source_type")):
         try:
-            with get_index().read_snapshot() as conn:
+            from contextlib import nullcontext
+            with (nullcontext(db) if db is not None else get_index().read_snapshot()) as conn:
                 evidence = conn.execute(f"SELECT {_INDEXED_WORDS} FROM yoinks y WHERE y.video_id=?",
                                         (row["video_id"],)).fetchone()
                 words = bool(evidence and evidence[0])
@@ -155,6 +159,7 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
     kind = row["source_type"] or "video"
     posts = _object(meta.get("x_capture")).get("posts")
     posts = [post for post in posts if isinstance(post, dict)] if isinstance(posts, list) else []
+    indexed_words = indexed_words and uses_indexed_words(meta, kind)
     media = kind in ("video", "short_video", "episode", "podcast") or "has_transcript_words" in meta or indexed_words
     missing = []
     health = _object(row["health_score_json"]) if "health_score_json" in row.keys() else {}
@@ -181,7 +186,7 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
         # Note and image writers validate their contents before indexing.
         body = True if kind in ("note", "image") else None
     cut = meta.get("text_cut_off")
-    if ((cut and not _object(cut).get("saved_as"))
+    if (meta.get("cut_off_reason") == "later_posts" or (cut and not _object(cut).get("saved_as"))
             or x_evidence.marker_cut_off(_object(meta.get("x_text")))
             or any(post.get("text_completeness") == "truncated"
                    or _object(post.get("quote")).get("text_completeness") == "truncated"
@@ -224,6 +229,19 @@ def _same_capture(previous, current):
     return before == after
 
 
+def saved_video_fields(side):
+    entries = side.get("transcript") or []
+    return {"screenshot_count": len(side.get("screenshots") or []),
+            "caption_count": len(entries) if side.get("transcript_source") == "captions" else 0,
+            "transcript_segment_count": len(entries), "transcript_source": side.get("transcript_source"),
+            "transcript_note": side.get("transcript_note"), "asr_fallback": side.get("asr_fallback"),
+            "captions_skipped_reason": side.get("captions_skipped_reason"),
+            "captions_refused": side.get("captions_skipped_reason") == "captions_rate_limited",
+            "long_video_mode": side.get("long_video_mode"), "long_video_chunks": side.get("long_video_chunks") or [],
+            "processed_media_seconds": side.get("processed_media_seconds"),
+            "source_duration_seconds": side.get("duration_seconds")}
+
+
 def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=False):
     """Reuse only a complete matching capture that gains a new membership.
     A request for a shelf it already holds still reaches the normal extractor."""
@@ -236,7 +254,8 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                                resolve_sidecar_roots=lambda _: [storage_root])
         if not match["ok"]:
             return None
-        items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds]
+        items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds or
+                 ("generic" in kinds and capture_kind(item) == "page")]
         if len(items) != 1 or items[0]["completeness"] != "complete":
             return None
         item = items[0]
@@ -255,6 +274,9 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
             markdown = source.read()
         if not markdown.strip() or (not light and side.get("long_video_mode") == "agent_light"):
             return None
+        generic = side.get("extraction_mode") == "generic"
+        if capture_kind(item) not in kinds and not ("generic" in kinds and generic):
+            return None
         if capture_kind(item) in ("video", "short_video"):
             shots = checked_path(storage_root, corpus.parent / "screenshots")
             screenshots = [str(path) for path in sorted(shots.glob("shot_*.jpg")) if not path.is_symlink()]
@@ -272,17 +294,36 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
              "corpus_path": str(corpus),
              "metadata": side.get("metadata") or dict(metadata), "source_type": row["source_type"]}
     if capture_kind(item) in ("video", "short_video"):
-        reply.update(corpus_md=markdown, yoink_md=markdown, screenshots=screenshots,
-                     transcript_source=side.get("transcript_source"),
-                     captions_skipped_reason=side.get("captions_skipped_reason"))
+        reply.update(corpus_md=markdown, yoink_md=markdown, screenshots=screenshots, corpus_md_paste=None,
+                     requested_long_video_mode=side.get("requested_long_video_mode"), **saved_video_fields(side))
     else:
         if row["source_type"] != "x_thread":
             reply["markdown"] = markdown
-        reply.update({k: side[k] for k in ("links", "images", "screenshot_path", "extraction_engine") if k in side})
+        reply.update({k: side[k] for k in (
+            "links", "images", "screenshot_path", "extraction_engine", "extracted_at", "extraction_version",
+            "fetched_at", "fetched_url", "final_url", "extraction_attempts", "article_status",
+            "article_text_length", "output_truncated", "diagnostic", "comments_captured") if k in side})
         reply.update({k: metadata[k] for k in ("comments_captured", "text_cut_off", "cut_off_reason",
                                                "posts_saved", "later_posts_checked", "notice") if k in metadata})
+        if row["source_type"] == "x_article":
+            reply.update(image_count=reply["metadata"].get("image_count", len(side.get("images") or [])),
+                         tweets_captured=1, posts_saved=1, cut_off_reason=None, later_posts_checked=False,
+                         text_cut_off=None, notice=None)
         if row["source_type"] == "x_thread":
-            reply["tweets_captured"] = len(_object(metadata.get("x_capture")).get("posts") or [])
+            import x_extractor
+            posts = _object(metadata.get("x_capture")).get("posts") or []
+            reply.update(tweets_captured=len(posts), posts_saved=metadata.get("posts_saved", len(posts)),
+                         text_cut_off=metadata.get("text_cut_off"), cut_off_reason=metadata.get("cut_off_reason"),
+                         later_posts_checked=bool(metadata.get("later_posts_checked")))
+            last = posts[-1] if posts and isinstance(posts[-1], dict) else {}
+            reply["notice"] = x_extractor.cut_off_notice(
+                reply["cut_off_reason"], fxtwitter=bool(metadata.get("fxtwitter_thread")),
+                fxtwitter_thread=metadata.get("fxtwitter_thread"), later_posts_checked=reply["later_posts_checked"],
+                may_have_later=last.get("id") == x_extractor.tweet_id_from_url(url) and
+                _object(last.get("engagement")).get("replies") != 0)
+    if generic:
+        reply.update(mode="generic", platform=side.get("platform"), host=side.get("host"),
+                     transcript_segments=len(side.get("transcript") or []), has_thumbnail=bool(side.get("thumbnail_url")))
     if not idx.sync_capture_shelves(item_id, root=storage_root):
         reply["files_not_updated"] = [item_id]
     return reply
@@ -551,8 +592,7 @@ def audit_library(*, shelf=None):
     for row in rows:
         row["source_type"] = row["source_type"] or "video"
         meta = _object(row.get("metadata_json"))
-        indexed = (bool(row["indexed_words"]) and "has_transcript_words" not in meta and "has_body" not in meta
-                   and row["source_type"] not in ("note", "image"))
+        indexed = bool(row["indexed_words"]) and uses_indexed_words(meta, row["source_type"])
         words = meta.get("has_transcript_words", meta.get("has_body"))
         words = words if isinstance(words, bool) else (True if indexed else None)
         facts = item_completeness(row, meta, indexed_words=indexed)

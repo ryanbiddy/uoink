@@ -317,6 +317,7 @@ def test_the_supplement_for_a_post_only_gets_the_time_left(monkeypatch):
     # 3.20: the switch is set here, not read from this computer's settings,
     # and the thread lookup it now makes gets only the time left too.
     monkeypatch.setattr(x_extractor, "_fxtwitter_gate", lambda: True)
+    monkeypatch.setattr(x_extractor, "_fxtwitter_thread_gate", lambda: True)
     x_extractor.reset_fxtwitter_state()
     lookups = []
 

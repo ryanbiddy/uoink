@@ -187,6 +187,7 @@ def saved_match(root, url, *, video=False, db=None):
 
 def needs_refresh(item, row, shelf, detail):
     return ((detail != "light" and library_lookup.is_light_capture(row))
+            or (row and library_lookup._object(row.get("metadata_json")).get("cut_off_reason") == "later_posts")
             or (bool(shelf) and item.get("completeness") in ("partial", "empty")))
 
 
@@ -205,17 +206,53 @@ def apply_pending_shelves(idx, db, pending_id, receipt, targets):
                 receipt.setdefault("files_not_updated", []).append(target)
 
 
-def finish_row(idx, pending_id, receipt, job_id=None):
+def settle_light_only(idx, db, pending_id, attempts, receipt):
+    if attempts < 3:
+        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL,"
+                   "attempt_count=attempt_count+1 WHERE pending_id=?", (pending_id,))
+        return "requeued"
+    apply_pending_shelves(idx, db, pending_id, receipt, [receipt["item_id"]])
+    db.execute("UPDATE pending_yoinks SET status='failed',succeeded_job_id=NULL,last_error=?,"
+               "last_error_code='light_only',result_json=? WHERE pending_id=?",
+               ("Only a light copy could be saved. The full save did not work after 3 tries.",
+                json.dumps(receipt), pending_id))
+    return "light_only"
+
+
+def requires_transcript(entry, root, pending_id):
+    if json.loads(entry["result_json"] or "{}").get("require_transcript"):
+        return True
+    # Research entries queued before the flag existed still belong to their saved run.
+    if not (shelf_router.lookup_key(entry["url"]) or "").startswith("yt:"):
+        return False
+    import research
+    return pending_id in research.active_research_pending_ids(root, include_older=True)
+
+
+def fail_missing_transcript(db, entry, root, pending_id, item_id, transcript_reader):
+    if not requires_transcript(entry, root, pending_id) or (item_id and transcript_reader and transcript_reader(item_id)):
+        return False
+    db.execute("UPDATE pending_yoinks SET status='failed',succeeded_job_id=NULL,last_error_code='missing_transcript',"
+               "last_error='The saved video has no usable transcript.' WHERE pending_id=?", (pending_id,))
+    return True
+
+
+def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None):
     with idx.write_transaction() as db:
-        state = db.execute("SELECT queue_status,detail,long_video_mode,result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
+        state = db.execute("SELECT queue_status,url,detail,long_video_mode,result_json,attempt_count FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
         if not state or state[0] not in ("running", "publishing"):
             return False
         item_id = receipt.get("item_id") or receipt.get("video_id")
         row = idx.get_yoink(item_id) if item_id else None
+        if row and receipt.get("already_saved"):
+            receipt["detail"] = "light" if library_lookup.is_light_capture(row) else "full"
+            receipt.update(library_lookup.saved_item_completeness(row, lambda: idx, db=db))
+
         if row and requires_full(state) and library_lookup.is_light_capture(row):
-            # Counts as an attempt, so the five-attempt rule still ends it.
-            db.execute("UPDATE pending_yoinks SET status='pending',detail='full',attempt_count=attempt_count+1 "
-                       "WHERE pending_id=?", (pending_id,))
+            receipt["item_id"] = item_id
+            settle_light_only(idx, db, pending_id, state["attempt_count"], receipt)
+            return True
+        if fail_missing_transcript(db, state, idx._path.parent, pending_id, item_id, transcript_reader):
             return True
         text_id = (receipt.get("x_text") or {}).get("video_id") or json.loads(state["result_json"] or "{}").get("text_item_id")
         if text_id and row:
@@ -252,7 +289,8 @@ def settle(server, idx, row):
                 with idx.write_transaction() as db:
                     db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=? AND queue_status='running'",
                                (json.dumps({"remaining_video_url": target, "text_item_id": text_id}), pending_id))
-            elif saved and needs_refresh(existing, saved, row["shelf"], row["detail"]):
+            elif saved and (needs_refresh(existing, saved, row["shelf"], row["detail"]) or
+                            (requires_transcript(row, server.DATA_ROOT, pending_id) and not server._research_library_transcript(item_id))):
                 repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
                 existing = None
         if row.get("session_id"):
@@ -264,7 +302,7 @@ def settle(server, idx, row):
             existing = saved_match(server.DATA_ROOT, continuation, video=True)
             saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
             if existing and not needs_refresh(existing, saved, row["shelf"], row["detail"]):
-                return finish_row(idx, pending_id, existing)
+                return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
             if saved:
                 repair[saved["video_id"]] = (saved.get("metadata_json"), saved.get("yoinked_at"))
             handler = object.__new__(server.Handler)
@@ -282,7 +320,7 @@ def settle(server, idx, row):
                         result = {"ok": True, "partial": True, "item_id": text_id, "video": result,
                                   "partial_reason": "The post text saved, but the video did not."}
         elif existing:
-            return finish_row(idx, pending_id, existing)
+            return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
         else:
             name, key = server._capture_tools()[row["source"]]
             args = {key: row["url"]}
@@ -300,7 +338,7 @@ def settle(server, idx, row):
                   "error": str(exc)}
     group = getattr(local, "capture", None) or {}
     if group.get("existing") and not row.get("session_id"):
-        return finish_row(idx, pending_id, group["existing"])
+        return finish_row(idx, pending_id, group["existing"], transcript_reader=server._research_library_transcript)
     stop = getattr(local, "stop", None)
     if stop is not None and stop.is_set() and idx.pending_status(pending_id) == "running":
         return idx.defer_pending(pending_id, server._now_iso())
@@ -308,14 +346,14 @@ def settle(server, idx, row):
     if pause:
         return idx.defer_pending(pending_id, pause.retry_at(datetime.now()))
     receipt = {k: result[k] for k in ("ok", "already_saved", "item_id", "title", "url", "shelf", "source_type",
-                                        "shelves", "files_not_updated", "x_text", "partial", "partial_reason", "code", "retryable", "queued") if k in result}
+                                        "detail", "completeness", "missing", "shelves", "files_not_updated", "x_text", "partial", "partial_reason", "code", "retryable", "queued") if k in result}
     video = result.get("video") or {}
     if video:
         receipt["video"] = {k: video[k] for k in ("ok", "queued", "pending_id", "reason", "code", "retryable")
                             if k in video}
     video_pending = video.get("queued") and video.get("pending_id") == pending_id
     if result.get("ok") and not result.get("queued") and not result.get("partial") and not video_pending:
-        return finish_row(idx, pending_id, receipt, result.get("job_id"))
+        return finish_row(idx, pending_id, receipt, result.get("job_id"), transcript_reader=server._research_library_transcript)
     code = result.get("code") or result.get("reason") or "save_failed"
     if code == "live_stream":
         due = datetime.now() + timedelta(seconds=server._LIVE_RETRY_INTERVAL_SEC)
@@ -327,15 +365,13 @@ def settle(server, idx, row):
     delay = RETRIES.get(code)
     retry = delay and attempts < 5
     when = datetime.now() + timedelta(seconds=delay[attempts - 1] if retry else 0)
-    stored = idx.get_pending(pending_id)
-    pending_result = json.loads((stored or {}).get("result_json") or "{}")
-    if pending_result.get("text_item_id"):
-        receipt["text_item_id"] = pending_result["text_item_id"]
-    remaining = pending_result.get("remaining_video_url")
-    if remaining:
-        receipt["remaining_video_url"] = remaining
     message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
     with idx.write_transaction() as db:
+        stored = db.execute("SELECT result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
+        pending_result = json.loads(stored[0] or "{}") if stored else {}
+        for key in ("require_transcript", "text_item_id", "remaining_video_url"):
+            if pending_result.get(key):
+                receipt[key] = pending_result[key]
         db.execute("UPDATE pending_yoinks SET status=?, attempt_count=?, last_error_code=?, "
                    "last_error=?, retry_after=?, result_json=? WHERE pending_id=? AND queue_status IN ('running','publishing')",
                    ("pending" if retry else "failed", attempts, "gave_up" if delay and not retry else code,
@@ -615,7 +651,8 @@ class YoutubePacer:
                         return
                 finally:
                     lock.release()
-            if not wait or interactive or ready is not None or getattr(local, "worker", False):
+            cooldown = reason in ("bot_check", "rate_limited") and group and group.get("stop_on_cooldown")
+            if cooldown or not wait or interactive or ready is not None or getattr(local, "worker", False):
                 pause = PacerWait(reason or "busy", delay)
                 if group:
                     group["defer"] = pause

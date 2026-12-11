@@ -1144,6 +1144,7 @@ def _default_settings() -> dict:
         # asked for X text only when the user turns this on. Long posts come
         # from X's own logged-out endpoints either way (x_fulltext).
         "fxtwitter_enrichment_enabled": False,
+        "fxtwitter_thread_lookup": False,
         # E-1 (Zing enabler): keep the downloaded media file for short-video
         # captures instead of deleting it after extraction, so a downstream
         # director tool (Zing) can analyze the actual clip (cuts / captions /
@@ -1361,6 +1362,7 @@ def _normalize_settings(data: dict) -> dict:
     clean["x_text_capture_enabled"] = bool(
         clean.get("x_text_capture_enabled", True)
     )
+    clean["fxtwitter_thread_lookup"] = clean.get("fxtwitter_thread_lookup") is True
     clean["fxtwitter_enrichment_enabled"] = clean.get("fxtwitter_enrichment_enabled") is True
     clean["keep_media"] = bool(clean.get("keep_media"))
     clean["keep_podcast_audio"] = bool(clean.get("keep_podcast_audio", True))
@@ -1404,14 +1406,7 @@ def _read_page_site_settings() -> dict:
     file is a new install ({}). A file that exists but cannot be read as a JSON
     object raises, so page capture pauses."""
     with _settings_lock:
-        try:
-            text = _settings_path().read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return {}
-        raw = json.loads(text)
-    if not isinstance(raw, dict):
-        raise ValueError("settings.json is not a JSON object")
-    return raw
+        return page_extractor.read_site_settings_file(_settings_path())
 
 
 # Page capture reads its site rules (open or listed, agents, block list) here.
@@ -2293,6 +2288,7 @@ def _public_settings(data: dict | None = None) -> dict:
         ),
         "auto_update_check": data.get("auto_update_check") is True,
         "suggest_podcasts": data.get("suggest_podcasts") is True,
+        "fxtwitter_thread_lookup": data.get("fxtwitter_thread_lookup") is True,
         "fxtwitter_enrichment_enabled": data.get("fxtwitter_enrichment_enabled") is True,
         # E-1 (Zing enabler): opt-in short-video media retention, default
         # OFF. Backend setting only for now -- no dashboard control yet.
@@ -9662,7 +9658,8 @@ def _retry_publication_one() -> bool:
                     record["pending_id"], None if superseded else job_id,
                     expected_status="publishing",
                     published={"item_id": sidecar.get("video_id"),
-                               "light": sidecar.get("long_video_mode") == "agent_light"})
+                               "light": sidecar.get("long_video_mode") == "agent_light"},
+                    transcript_reader=_research_library_transcript)
                 if not settled:
                     raise RuntimeError("download queue row changed during publication")
                 # A full request that only produced a light capture waits for
@@ -9795,19 +9792,10 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event):
                      (json.dumps(facts), row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
-    entries = sidecar.get("transcript") or []
+    from library_lookup import saved_video_fields
     return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
             "video_slug": folder.name, "yoink_md": md, "corpus_md_paste": None,
-            "topic": sidecar.get("topic"), "long_video_mode": sidecar.get("long_video_mode"),
-            "requested_long_video_mode": "agent_light", "screenshot_count": len(sidecar.get("screenshots") or []),
-            "caption_count": len(entries) if sidecar.get("transcript_source") == "captions" else 0,
-            "transcript_segment_count": len(entries), "transcript_source": sidecar.get("transcript_source"),
-            "transcript_note": sidecar.get("transcript_note"), "asr_fallback": sidecar.get("asr_fallback"),
-            "captions_skipped_reason": sidecar.get("captions_skipped_reason"),
-            "captions_refused": sidecar.get("captions_skipped_reason") == CAPTIONS_RATE_LIMITED,
-            "long_video_chunks": sidecar.get("long_video_chunks") or [],
-            "processed_media_seconds": sidecar.get("processed_media_seconds"),
-            "source_duration_seconds": sidecar.get("duration_seconds")}
+            "topic": sidecar.get("topic"), "requested_long_video_mode": "agent_light", **saved_video_fields(sidecar)}
 
 
 @uoink_usage.capture(lambda url, *args, **kwargs: {"youtube": "youtube", "twitter": "x"}.get(_detect_platform_from_url(url), "other"))
@@ -16236,6 +16224,20 @@ def _find_job_for_start(start_id: str) -> dict | None:
     return None
 
 
+def _fetch_youtube_atom(url, headers):
+    import capture_queue
+    pacer = _get_youtube_pacer()
+    try:
+        with pacer.request(wait=False):
+            response = source_subscriptions.default_http_fetch(url, headers)
+            if response.status == 429:
+                retry = source_subscriptions._retry_after_ms(response.headers)
+                pacer.refused("rate_limited", retry / 1000 if retry is not None else None)
+            return response
+    except capture_queue.PacerWait as exc:
+        raise source_subscriptions.ServiceError(exc.reason, str(exc), retry_after_ms=exc.seconds * 1000) from exc
+
+
 def _source_service() -> "source_subscriptions.SourceSubscriptionService":
     """The one service instance behind HTTP, MCP, the dashboard and the tick."""
     global _source_service_instance
@@ -16243,6 +16245,7 @@ def _source_service() -> "source_subscriptions.SourceSubscriptionService":
         if _source_service_instance is None:
             _source_service_instance = source_subscriptions.SourceSubscriptionService(
                 index=_get_index(), backend=_ServerCaptureBackend(),
+                adapters=source_subscriptions.default_adapters(youtube_fetch=_fetch_youtube_atom),
                 instance_id=_source_instance_id(),
                 jitter=lambda: random.randint(0, 30_000))
         return _source_service_instance
@@ -18816,9 +18819,10 @@ def _retry_pending_one(source_class=None) -> bool:
                 saved = idx.get_yoink(match["item_id"])
                 with idx.read_snapshot() as db:
                     requested = idx.pending_capture_shelves(db, pending_id)
-                if not capture_queue.needs_refresh(match, saved, requested,
-                                                   "light" if long_video_mode == "agent_light" else "full"):
-                    return capture_queue.finish_row(idx, pending_id, match)
+                needs_words = capture_queue.requires_transcript(row, DATA_ROOT, pending_id) and not _research_library_transcript(match["item_id"])
+                if not needs_words and not capture_queue.needs_refresh(
+                        match, saved, requested, "light" if long_video_mode == "agent_light" else "full"):
+                    return capture_queue.finish_row(idx, pending_id, match, transcript_reader=_research_library_transcript)
                 repair_row = saved
         if row.get("source"):
             with capture_queue.capture_scope() as timing:
@@ -18879,6 +18883,8 @@ def _retry_pending_one(source_class=None) -> bool:
             # AS-03 (run AT-4): the capture this row waited behind completed;
             # reuse it, no fetch, no second acquisition.
             repair_needed = repair_row and idx.get_yoink(repair_row["video_id"]) == repair_row
+            if ownership.completed_while_waiting and ownership.reused and capture_queue.requires_transcript(row, DATA_ROOT, pending_id):
+                repair_needed = repair_needed or not _research_library_transcript(ownership.reused.get("video_id"))
             result = ownership.reused if (not repair_needed and ownership.completed_while_waiting
                                           and ownership.reused and (long_video_mode == "agent_light"
                                           or not getattr(ownership, "reused_light", False))) else None
@@ -19060,7 +19066,7 @@ def _retry_pending_one(source_class=None) -> bool:
                 if reused:
                     published = {"item_id": result["video_id"], "light": is_light_capture(reused)}
             settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected,
-                                                 published=published)
+                                                 published=published, transcript_reader=_research_library_transcript)
         except Exception:
             log.exception("retry worker: mark_pending_succeeded failed")
         if settled is False or cancel_event.is_set():
@@ -19950,17 +19956,19 @@ def _x_fxtwitter_kwargs(settings: dict) -> dict:
     return {"fxtwitter": True} if settings.get("fxtwitter_enrichment_enabled") is True else {}
 
 
-def _fxtwitter_switch_on() -> bool:
+def _fxtwitter_switch_on(*, thread=False) -> bool:
     """The user's FxTwitter switch, read fresh from settings."""
     try:
-        return (_read_settings() or {}).get("fxtwitter_enrichment_enabled") is True
+        settings = _read_settings() or {}
+        return settings.get("fxtwitter_enrichment_enabled") is True and (
+            not thread or settings.get("fxtwitter_thread_lookup") is True)
     except Exception:
         return False
 
 
 # x_extractor reads this before every FxTwitter request, whatever its
 # caller asked for, so turning the switch off stops requests at once.
-x_extractor.set_fxtwitter_gate(_fxtwitter_switch_on)
+x_extractor.set_fxtwitter_gate(_fxtwitter_switch_on, lambda: _fxtwitter_switch_on(thread=True))
 
 
 def _clean_dom_post(value) -> dict | None:
@@ -25652,6 +25660,7 @@ class Handler(BaseHTTPRequestHandler):
             "usage_sharing_prompt_seen",
             "auto_update_check",            # daily GitHub release check (default OFF)
             "suggest_podcasts",             # 3.17 podcast suggestions (default OFF)
+            "fxtwitter_thread_lookup",
             "fxtwitter_enrichment_enabled",  # 3.18 FxTwitter for X text (default OFF)
             "keep_podcast_audio",
             "keep_media",                   # E-1 Zing enabler -- keep
@@ -28426,7 +28435,13 @@ class Handler(BaseHTTPRequestHandler):
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
-        playlist, err, status = _fetch_playlist_preview(url)
+        import capture_queue
+        try:
+            with capture_queue.capture_scope(interactive=True):
+                playlist, err, status = _fetch_playlist_preview(url)
+        except capture_queue.PacerWait as exc:
+            return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
+                                         "error": str(exc)})
         if err:
             return self._send_json(status, {"ok": False, "error": err})
         self._send_json(200, {"ok": True, "playlist": playlist})
@@ -28439,7 +28454,13 @@ class Handler(BaseHTTPRequestHandler):
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
-        playlist, err, status = _fetch_playlist_preview(url)
+        import capture_queue
+        try:
+            with capture_queue.capture_scope(interactive=True):
+                playlist, err, status = _fetch_playlist_preview(url)
+        except capture_queue.PacerWait as exc:
+            return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
+                                         "error": str(exc)})
         if err:
             return self._send_json(status, {"ok": False, "error": err})
 
@@ -28992,7 +29013,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(*_capture_x_post_any(self, body))
             return self._handle_extract(body)
 
-        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("video", "short_video"),
+        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("video", "short_video", "generic"),
                                                               light=getattr(self, "agent_light", False))):
             return self._send_json(200, saved)
         if _platform.sys.platform == "darwin" and _platform.mac_bundle_contents() is not None:

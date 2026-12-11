@@ -235,6 +235,44 @@ def test_status_states_sources_counts_and_reservation_reconciliation(helper):
     assert status(run)["items"][0]["error"] == "rate_limited"
 
 
+@pytest.mark.parametrize("api", ["finish", "publish"])
+@pytest.mark.parametrize("words", [False, True])
+def test_research_settlement_requires_saved_words(helper, api, words):
+    import capture_queue
+    item = candidate(1)
+    run = run_with(helper, [item])
+    pid = capture(run, top=1)["queued"][0]["pending_id"]
+    save_library(helper, item, transcript=words)
+    assert helper.idx.mark_pending_running(pid)
+    receipt = {"ok": True, "item_id": item["key"][3:]}
+    if api == "finish":
+        capture_queue.finish_row(helper.idx, pid, receipt, transcript_reader=helper.server._research_library_transcript)
+    else:
+        helper.idx.mark_pending_succeeded(pid, None, expected_status="running", published=receipt,
+                                          transcript_reader=helper.server._research_library_transcript)
+    assert helper.idx.get_pending(pid)["last_error_code"] == (None if words else "missing_transcript")
+    assert helper.idx.pending_status(pid) == ("succeeded" if words else "failed")
+
+
+@pytest.mark.parametrize("old_entry", [False, True])
+def test_worker_requires_words_for_research(helper, monkeypatch, old_entry):
+    import capture_queue
+    item = candidate(1)
+    run = run_with(helper, [item])
+    save_library(helper, item, transcript=False)
+    pid = capture(run, top=1)["queued"][0]["pending_id"]
+    if old_entry:
+        with helper.idx.write_transaction() as db:
+            db.execute("UPDATE pending_yoinks SET result_json=NULL WHERE pending_id=?", (pid,))
+    monkeypatch.setattr(capture_queue.local, "worker", True, raising=False)
+    attempted = Mock(side_effect=ValueError("fixture capture stopped"))
+    monkeypatch.setattr(helper.server, "_fetch_metadata", attempted)
+    monkeypatch.setattr(helper.server._platform, "require_media", lambda: None)
+    helper.server._retry_pending_one("video")
+    assert attempted.called
+    assert helper.idx.pending_status(pid) != "succeeded"
+
+
 def test_status_empty_and_missing_pending(helper, monkeypatch):
     run = run_with(helper, [candidate(1)])
     assert status(run)["done"] and status(run)["ready_count"] == 0
@@ -529,8 +567,11 @@ def test_only_unrefused_caption_success_authorizes_burst(helper, monkeypatch, so
     monkeypatch.setattr(server, "_classify_topic", lambda metadata: "Test")
     monkeypatch.setattr(server, "_video_capture_folder", lambda *a: helper.root / "output")
     monkeypatch.setattr(server, "_record_single_extract_job", Mock())
-    monkeypatch.setattr(server, "_run_extraction", Mock(return_value={
-        "ok": True, "transcript_source": source, "captions_refused": refused}))
+    def extract(*args, **kwargs):
+        save_library(helper, candidate(1), source=source)
+        return {"ok": True, "video_id": candidate(1)["key"][3:], "transcript_source": source,
+                "captions_refused": refused}
+    monkeypatch.setattr(server, "_run_extraction", extract)
     path = helper.root / "research" / run["run_id"] / "run.json"
     before = path.read_bytes(), path.stat().st_mtime_ns
     assert server._retry_pending_one() is True

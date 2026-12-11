@@ -3639,7 +3639,8 @@ class Index:
 
     # ---- rate-limit retry queue (Sprint 19 / C4) ------------------------
     def enqueue_pending_once(self, url: str, interval: int,
-                             retry_after: str, long_video_mode: str = "full") -> tuple[int, bool]:
+                             retry_after: str, long_video_mode: str = "full", *,
+                             require_transcript: bool = False) -> tuple[int, bool]:
         """Return (pending_id, inserted), reusing an active row for this URL.
 
         The helper and stdio server have separate connections and locks.
@@ -3658,15 +3659,18 @@ class Index:
                 ).fetchone()
                 if row is not None:
                     self.add_pending_shelf(self._conn, row["pending_id"], url, long_video_mode)
+                    if require_transcript:
+                        self._conn.execute("UPDATE pending_yoinks SET result_json=json_set(coalesce(result_json,'{}'),"
+                                           "'$.require_transcript',1) WHERE pending_id=?", (row["pending_id"],))
                     self._conn.commit()
                     return row["pending_id"], False
-                return self.enqueue_pending(url, interval, retry_after, long_video_mode), True
+                return self.enqueue_pending(url, interval, retry_after, long_video_mode, require_transcript), True
             except BaseException:
                 self._conn.rollback()
                 raise
 
     def enqueue_pending(self, url: str, interval: int,
-                        retry_after: str, long_video_mode: str = "full") -> int:
+                        retry_after: str, long_video_mode: str = "full", require_transcript: bool = False) -> int:
         """Add a rate-limited URL to the queue with status='pending' and
         attempt_count=0. Returns the new pending_id.
 
@@ -3698,10 +3702,10 @@ class Index:
             cur = self._conn.execute(
                 "INSERT INTO pending_yoinks "
                 "(url, interval_seconds, queued_at, retry_after, "
-                " attempt_count, status, long_video_mode,lookup_key) "
-                "VALUES (?, ?, ?, ?, 0, 'pending', ?,capture_lookup_key(?))",
+                " attempt_count, status, long_video_mode,lookup_key,result_json) "
+                "VALUES (?, ?, ?, ?, 0, 'pending', ?,capture_lookup_key(?),?)",
                 (url, int(interval or 30), _now_iso(), retry_after,
-                 str(long_video_mode or "full"), url),
+                 str(long_video_mode or "full"), url, json.dumps({"require_transcript": True}) if require_transcript else None),
             )
             self.add_pending_shelf(self._conn, cur.lastrowid, url, long_video_mode)
             self._conn.commit()
@@ -3831,7 +3835,7 @@ class Index:
     def mark_pending_succeeded(self, pending_id: int,
                                 succeeded_job_id: str | None, *,
                                 expected_status: str | None = None,
-                                published: dict | None = None) -> bool | str:
+                                published: dict | None = None, transcript_reader=None) -> bool | str:
         """Mark a pending row terminally succeeded and record the resulting
         single-extract job_id (so the UI can deep-link to the result).
 
@@ -3848,7 +3852,7 @@ class Index:
         attempt actually published. Callers that know it pass it, so another
         saved row for the same link can never decide the outcome. A requeue
         counts as an attempt, so a capture that keeps coming back light ends
-        succeeded after the usual three attempts instead of looping."""
+        failed with light_only after three requeues instead of looping."""
         with self.write_transaction() as db:
             cur = db.execute(
                 "UPDATE pending_yoinks "
@@ -3860,7 +3864,7 @@ class Index:
             if cur.rowcount and expected_status:
                 import capture_queue
                 from library_lookup import is_light_capture
-                entry = db.execute("SELECT url,detail,long_video_mode,attempt_count FROM pending_yoinks "
+                entry = db.execute("SELECT url,detail,long_video_mode,attempt_count,result_json FROM pending_yoinks "
                                    "WHERE pending_id=?", (pending_id,)).fetchone()
                 shelves = self.pending_capture_shelves(db, pending_id)
                 needs_full = capture_queue.requires_full(entry)
@@ -3872,19 +3876,10 @@ class Index:
                     match = capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
                     light = bool(match) and is_light_capture(self.get_yoink(match["item_id"]))
                 if match and needs_full and light:
-                    if (entry["attempt_count"] or 0) < 3:
-                        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL,"
-                                   "attempt_count=attempt_count+1 WHERE pending_id=?", (pending_id,))
-                        return "requeued"
-                    # Out of tries: say so. The light copy stays in the library
-                    # with its shelves; the full request ends as a failure.
-                    if shelves:
-                        capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
-                    db.execute("UPDATE pending_yoinks SET status='failed',succeeded_job_id=NULL,last_error=?,"
-                               "last_error_code='light_only' WHERE pending_id=?",
-                               ("Only a light copy could be saved. The full save did not work after 3 tries.",
-                                pending_id))
-                    return "light_only"
+                    return capture_queue.settle_light_only(self, db, pending_id, entry["attempt_count"], match)
+                if capture_queue.fail_missing_transcript(db, entry, self._path.parent, pending_id, (match or {}).get("item_id"),
+                                                         transcript_reader):
+                    return "missing_transcript"
                 if match and shelves:
                     capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
                     db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",

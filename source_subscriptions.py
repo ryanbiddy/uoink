@@ -1332,7 +1332,8 @@ class HttpFeedAdapter:
         try:
             response = self.fetch(self.feed_url(source), headers)
         except ServiceError as exc:
-            return AdapterResult("error", error_code=exc.code, error_message=exc.message)
+            return AdapterResult("error", error_code=exc.code, error_message=exc.message,
+                                 retry_after_ms=exc.details.get("retry_after_ms"))
         except (ET.ParseError, ValueError) as exc:
             return self.parse_error(exc)
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
@@ -1498,11 +1499,11 @@ class PodcastRssAdapter(HttpFeedAdapter):
         return result
 
 
-def default_adapters(fetch: Callable[..., FetchResponse] | None = None) -> dict:
+def default_adapters(fetch: Callable[..., FetchResponse] | None = None, *, youtube_fetch=None) -> dict:
     return {
         "podcast_rss_v1": PodcastRssAdapter(fetch),
-        "youtube_channel_rss_v1": YouTubeAtomAdapter(fetch),
-        "youtube_playlist_flat_v1": YouTubeAtomAdapter(fetch),
+        "youtube_channel_rss_v1": YouTubeAtomAdapter(youtube_fetch or fetch),
+        "youtube_playlist_flat_v1": YouTubeAtomAdapter(youtube_fetch or fetch),
     }
 
 
