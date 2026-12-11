@@ -7,6 +7,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | Command | What it does |
 |---|---|
 | `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf` and `--text`. |
+| `check URL ...` | Looks up links without saving them: there or gone, what each is, its numbers and whether it is saved. Accepts `--file`, `--max`, `--fail-on-dead` and `--text`. |
 | `shelves counts` | Counts live items on each shelf, largest first. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
 | `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save. |
@@ -38,8 +39,8 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
 | 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
-| 3 | Missing link | At least one input to `has` is missing. The lookup itself succeeded. |
-| 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. |
+| 3 | Missing link | At least one input to `has` is missing. The lookup itself succeeded. `check --fail-on-dead` also exits 3 when a link is gone. |
+| 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. `check` exits 4 when some link has `retryable: true`. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
@@ -81,6 +82,68 @@ uoink shelves counts
 ```
 
 Counts include unshelved items under the library's fallback name, usually Uncategorized.
+
+## Check links before saving
+
+`check` tells you, before you spend a save on a link, whether the link is real, what it is and whether it is already saved. It never saves anything and never changes library items, the index or the retry queue. Like other commands that load the helper code (YouTube lookups do), it may write to Uoink's own log. It takes links the same way `has` does: positional links, `--file` with one link per line, or both. Each distinct link is looked up once, so two spellings of one video cost one lookup.
+
+```sh
+uoink check https://youtu.be/abcdefghijk
+```
+
+```json
+{"ok": true, "results": [{"url": "https://youtu.be/abcdefghijk", "key": "yt:abcdefghijk", "kind": "video", "alive": true, "title": "Tide tables explained", "author": "Harbor Fixture", "channel": "Harbor Fixture", "published": "2026-01-02", "duration_seconds": 754, "views": 250000, "subscribers": 1200, "outlier_score": 208.33, "saved": false, "items": [], "code": null, "error": null, "retryable": false}], "summary": {"checked": 1, "alive": 1, "dead": 0, "unknown": 0, "saved": 0, "youtube_lookups": 1, "max_youtube_lookups": 50}}
+```
+
+These answers came from test fixtures. `--text` prints one line per link and a count:
+
+```text
+uoink check --file links.txt --text
+alive | video | not saved | Tide tables explained | Harbor Fixture | 250,000 views, 1,200 subscribers, outlier 208.33
+gone | video | not saved | not_found | https://www.youtube.com/watch?v=zzzzzzzzzzz
+1 alive, 1 gone, 0 unknown. 2 YouTube lookups.
+```
+
+How each kind of link is looked up:
+
+- A YouTube video or Short costs one request: its watch page. If YouTube leaves data out of the page, yt-dlp may ask twice more, so never more than three. yt-dlp does not retry a failed request. No streams, comments, thumbnails or captions are fetched. A playlist or channel costs one request for its first page.
+- YouTube lookups use the same queue as saves: one at a time, with a short pause after each. While a YouTube bot-check pause is on, in this command or in the running Uoink, `check` sends nothing to YouTube. Those links come back with `code: bot_check` and `retry_after_seconds`. After YouTube answers one lookup with a bot check or a rate limit, the rest of the run's YouTube links get the same answer without a request.
+- `--max N` caps the YouTube lookups in one run, from 0 to 500 (default 50). Links past the cap come back `not_checked` with `retryable: true`. Run `check` again for them later. With `--max 0` they come back `retryable: false`, since running the same command again would not look them up either.
+- An X post costs one request to X's public post endpoint. A Hacker News item costs one request to Algolia. A Reddit thread costs one request for its JSON. Uoink waits a second between X posts and between Reddit threads, and stops asking a site once it says slow down (HTTP 429). X answers 404 for deleted, protected and refused posts alike, so a plain 404 comes back `alive: null` with `code: unconfirmed` and `retryable: false`. Only X's own "removed" answer counts as gone. Reddit's 403 comes back `reddit_blocked`, a finished answer, and does not stop the other threads.
+- A web page gets one HEAD request, and only when its site is on your list of sites Uoink may read and the address passes the same network checks a page save uses. Other pages come back `not_checked` with `retryable: false`. So do TikTok and Instagram links, X links that are not a post, and any YouTube link that is not a video, playlist or channel. No plain page request ever goes to a YouTube or X address. Redirects are not followed: a page that answers with one comes back `page_redirect`. A page that refuses (HTTP 401 or 403) comes back `blocked` with `alive: null`, since the site answered but not with the page.
+
+| Field | Meaning |
+|---|---|
+| `url` | The link as you gave it. |
+| `key` | The same lookup key `has` uses. Null when Uoink cannot read the link. |
+| `kind` | `video`, `short`, `post`, `thread`, `page`, `playlist`, `channel` or `unknown`. |
+| `alive` | True when the source answered with the item. False when it is gone (`not_found`) or a video will not be shown to Uoink (`blocked`: private, members only, paid, sign-in only, age or region limits). A stand-in record such as `[Deleted video]` is never alive. Null when Uoink could not tell. |
+| `title` | Title when known. For an X post, the start of its text. |
+| `author` | Who posted it: the channel, the X handle, the Hacker News or Reddit user. |
+| `channel` | The YouTube channel, or the subreddit for a Reddit thread. |
+| `published` | Publish date as YYYY-MM-DD when known. |
+| `duration_seconds` | Length of a video when known. |
+| `views` | View count when the source gives one. |
+| `subscribers` | The channel's subscriber count when the source gives one. For Reddit, the subreddit's member count. |
+| `outlier_score` | `views / max(subscribers, 1000)`, rounded to 2 places. Null when either count is unknown. A high score means far more views than the channel has subscribers. |
+| `saved` | Whether the library has this link, from the same lookup `has` uses. Null when the library cannot be read; `library_error` then says why. |
+| `items` | The saved items that match, as `has` lists them. |
+| `code` | Why the check did not get a plain answer, or null. Uses the save error codes, plus `not_checked` (Uoink did not look it up) and `unconfirmed` (X would not say). |
+| `error` | A short message to go with `code`, or null. |
+| `retryable` | True when the same check may work later: `bot_check`, `rate_limited`, `network` (a timeout, a dropped or refused connection, a DNS or SSL failure), a server error (HTTP 5xx), or `not_checked` past `--max`. False for everything else, which is a finished answer even when `alive` is null. When a YouTube lookup fails, its ERROR line decides: a 404 that only a warning mentions came from a side request. |
+| `retry_after_seconds` | Present when Uoink knows how long to wait. |
+
+`summary` counts `checked`, `alive`, `dead`, `unknown` and `saved` links, plus `youtube_lookups` made and `max_youtube_lookups` allowed.
+
+A gone link is a normal answer. `check` decides its exit in this order:
+
+1. 4 when any link has `retryable: true`. Wait, then check those links again. A finished unknown never exits 4, so a script that loops on 4 always comes to a stop.
+2. 3 with `--fail-on-dead` when any link is gone.
+3. 0 otherwise.
+
+A usage mistake exits 2. If yt-dlp cannot be started at all, the command fails: exit 1, with `ok: false`, `code: failed` and the rows it did check.
+
+`uoink research QUESTION --sort outlier` lists research candidates by the same score, highest first, and with `--yes` captures the top ones in that order. Research candidates carry `outlier_score` when their search results include both counts. YouTube search results include views but usually not subscribers, so most scores there are null.
 
 ## Single-save results
 

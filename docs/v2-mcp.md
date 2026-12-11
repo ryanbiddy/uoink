@@ -1758,6 +1758,9 @@ twice `max_sources` candidates, merged with prior discoveries by stable key.
 Each candidate includes metadata, source signals, a deterministic score with
 `why_ranked`, and an estimated capture cost. BM25 relevance, HN points, length,
 library/caption availability and HackerTube quality contribute to ranking.
+Each candidate also has `outlier_score`, views divided by the channel's
+subscribers (at least 1,000), rounded to 2 places. It is null unless the source
+gave both counts, and it does not change the ranking.
 When `since` is set, known older items are dropped and recency adds a bonus;
 unknown publication dates remain eligible. At most three candidates per named
 channel are returned; candidates without a channel are exempt. `capped_by_channel`
