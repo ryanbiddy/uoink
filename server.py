@@ -9530,6 +9530,7 @@ def _retry_publication_one() -> bool:
         if queue.is_settled(receipt_id):
             return False
         error = None
+        requeued = False
         obsolete = False
         failure_code = "publication_failed"
 
@@ -9606,10 +9607,14 @@ def _retry_publication_one() -> bool:
                 # The download handed off to this receipt. Complete its queue
                 # row before reporting success, so retry-now cannot download
                 # an already published capture again.
-                if not _get_index().mark_pending_succeeded(
-                        record["pending_id"], None if superseded else job_id,
-                        expected_status="publishing"):
+                settled = _get_index().mark_pending_succeeded(
+                    record["pending_id"], None if superseded else job_id,
+                    expected_status="publishing")
+                if not settled:
                     raise RuntimeError("download queue row changed during publication")
+                # A full request that only produced a light capture waits for
+                # its full pass; this publication is not that save.
+                requeued = settled == "requeued"
         except Exception as exc:
             error = f"Capture publication retry failed: {exc}. Files kept in {folder}."
             log.warning("%s", error)
@@ -9634,7 +9639,7 @@ def _retry_publication_one() -> bool:
             # interrupted. Activity still gets this attempt's real outcome;
             # that later pass then finds this newer job and leaves it alone.
             log.warning("publication retry %s outcome could not be saved: %s", receipt_id, exc)
-        if superseded:
+        if superseded or requeued:
             return True
         # Another attempt records its job after releasing capture ownership,
         # so one can land at any point up to here (during settlement too).

@@ -3849,13 +3849,21 @@ class Index:
                 "AND (? IS NULL OR queue_status=?)",
                 (succeeded_job_id, pending_id, expected_status, expected_status),
             )
-            if cur.rowcount and expected_status and self.pending_capture_shelves(db, pending_id):
+            if cur.rowcount and expected_status:
                 import capture_queue
                 from library_lookup import is_light_capture
                 entry = db.execute("SELECT url,detail,long_video_mode FROM pending_yoinks WHERE pending_id=?",
                                    (pending_id,)).fetchone()
-                match = capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
-                if match:
+                shelves = self.pending_capture_shelves(db, pending_id)
+                needs_full = capture_queue.requires_full(entry)
+                match = (capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
+                         if shelves or needs_full else None)
+                if match and not shelves:
+                    if needs_full and is_light_capture(self.get_yoink(match["item_id"])):
+                        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL "
+                                   "WHERE pending_id=?", (pending_id,))
+                        return "requeued"
+                elif match:
                     row = self.get_yoink(match["item_id"])
                     if capture_queue.requires_full(entry) and is_light_capture(row):
                         db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL "

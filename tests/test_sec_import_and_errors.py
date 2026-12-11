@@ -73,7 +73,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "machine_error_detail", "friendly_error", "_plain_error_from_text", "_missing_media_program",
         "_source_name_from_error", "ExtractionPhaseError", "_public_job",
         "_index_job_row", "_record_single_extract_job", "_add_job_record",
-        "_persist_jobs_locked", "_sanitize_single_job_result",
+        "_persist_jobs_locked", "_sanitize_single_job_result", "_serve_capture", "_handler_reply",
         "_update_job", "_podcast_transcription_worker", "_error_summary",
         "_redact_command_args", "_redact_error_credentials", "_redact_error_paths",
         "_ERROR_SANITIZE_INPUT_LIMIT", "_CREDENTIAL_FLAG_PATTERN",

@@ -422,3 +422,42 @@ def test_legacy_worker_does_not_record_a_requeued_row_as_saved():
     settle = source.index("settled = idx.mark_pending_succeeded(")
     body = source[settle:settle + 1500]
     assert body.index('settled == "requeued"') < body.index("_record_single_extract_job(")
+
+
+def test_full_request_without_shelves_on_a_light_capture_is_requeued(tmp_path):
+    import json as _json
+    import index
+    now = "2026-12-11T03:10:00"
+    with index.Index.open(tmp_path / "index.db") as db:
+        db.upsert_yoink({
+            "video_id": "light2", "slug": "light2", "title": "Light", "source_type": "video",
+            "yoinked_at": now, "corpus_path": "light.md", "sidecar_path": "light.json",
+            "metadata_json": _json.dumps({"url": "https://youtu.be/bbbbbbbbbbb", "long_video_mode": "agent_light",
+                                          "has_transcript_words": True}),
+        }, content="words")
+        full_id, _ = db.enqueue_pending_once("https://youtu.be/bbbbbbbbbbb", 30, now, "full")
+        with db.write_transaction() as conn:
+            conn.execute("UPDATE pending_yoinks SET status='running' WHERE pending_id=?", (full_id,))
+        assert db.mark_pending_succeeded(full_id, "job", expected_status="running") == "requeued"
+        assert db.pending_status(full_id) == "pending"
+        # A full capture already in the library settles normally.
+        db.upsert_yoink({
+            "video_id": "full1", "slug": "full1", "title": "Full", "source_type": "video",
+            "yoinked_at": now, "corpus_path": "f.md", "sidecar_path": "f.json",
+            "metadata_json": _json.dumps({"url": "https://youtu.be/ccccccccccc", "has_transcript_words": True}),
+        }, content="words")
+        other, _ = db.enqueue_pending_once("https://youtu.be/ccccccccccc", 30, now, "full")
+        with db.write_transaction() as conn:
+            conn.execute("UPDATE pending_yoinks SET status='running' WHERE pending_id=?", (other,))
+        assert db.mark_pending_succeeded(other, "job", expected_status="running") is True
+        assert db.pending_status(other) == "succeeded"
+
+
+def test_publication_retry_does_not_record_a_requeued_row_as_saved():
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+    assert 'requeued = settled == "requeued"' in source
+    assert "if superseded or requeued:" in source
+    start = source.index("def _retry_publication_one(")
+    body = source[start:source.index("\ndef ", start + 10)]
+    assert body.index("if superseded or requeued:") < body.index("recorded = _record_single_extract_job(")
