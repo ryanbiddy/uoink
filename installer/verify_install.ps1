@@ -86,6 +86,7 @@ $requiredFiles = @(
     'corpus_provider.py',
     'discovery_scrapecreators.py',
     'engagement_contract.py',
+    'youtube_metadata.py',
     'index.py',
     'library_analysis.py',
     'library_briefs.py',

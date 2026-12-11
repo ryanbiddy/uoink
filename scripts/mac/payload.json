@@ -22,6 +22,7 @@
     "defaults",
     "discovery_scrapecreators.py",
     "engagement_contract.py",
+    "youtube_metadata.py",
     "extension",
     "helper",
     "images.py",

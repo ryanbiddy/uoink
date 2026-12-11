@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Check YouTube views and channel subscribers with an optional Data API key. Research can use the same counts to find videos with unusually high views for their channel.
+- See the most replayed ranges when a video's ordinary metadata includes a heatmap. Captures save those ranges alongside the transcript.
 - MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.

@@ -85,7 +85,7 @@ Counts include unshelved items under the library's fallback name, usually Uncate
 
 ## Check links before saving
 
-`check` tells you, before you spend a save on a link, whether the link is real, what it is and whether it is already saved. It never saves anything and never changes library items, the index or the retry queue. Like other commands that load the helper code (YouTube lookups do), it may write to Uoink's own log. It takes links the same way `has` does: positional links, `--file` with one link per line, or both. Each distinct link is looked up once, so two spellings of one video cost one lookup.
+`check` tells you, before you spend a save on a link, whether the link is real, what it is and whether it is already saved. It never saves anything and never changes library items, the index or the retry queue. YouTube checks through yt-dlp load the helper code and may write to Uoink's own log. It takes links the same way `has` does: positional links, `--file` with one link per line, or both. Each distinct link is looked up once, so two spellings of one video cost one lookup.
 
 ```sh
 uoink check https://youtu.be/abcdefghijk
@@ -106,8 +106,10 @@ gone | video | not saved | not_found | https://www.youtube.com/watch?v=zzzzzzzzz
 
 How each kind of link is looked up:
 
-- A YouTube video or Short costs one request: its watch page. If YouTube leaves data out of the page, yt-dlp may ask twice more, so never more than three. yt-dlp does not retry a failed request. No streams, comments, thumbnails or captions are fetched. A playlist or channel costs one request for its first page.
-- YouTube lookups use the same queue as saves: one at a time, with a short pause after each. While a YouTube bot-check pause is on, in this command or in the running Uoink, `check` sends nothing to YouTube. Those links come back with `code: bot_check` and `retry_after_seconds`. After YouTube answers one lookup with a bot check or a rate limit, the rest of the run's YouTube links get the same answer without a request.
+- Without an API key, a YouTube video or Short costs one request: its watch page. If YouTube leaves data out of the page, yt-dlp may ask twice more, so never more than three. yt-dlp does not retry a failed request. No streams, comments, thumbnails or captions are fetched. A playlist or channel costs one request for its first page.
+- yt-dlp lookups use the same queue as saves. A bot-check pause in the command or the running helper stops those lookups and returns `bot_check` with `retry_after_seconds`.
+- To use your own YouTube Data API v3 quota, set `UOINK_YOUTUBE_API_KEY` in the environment of the CLI or helper that performs the lookup. Uoink sends video and channel IDs to Google in batches of up to 50. Video and Short checks work during a scrape pause. Playlists and channel pages still use yt-dlp. An API error stops further API requests in that command. Uoink reports it without fetching a watch page.
+- API rows carry `metadata_source: youtube_data_api`. An omitted video gets `alive: null` and `unconfirmed`. Hidden or missing counts are null. If the channel call fails, the row keeps the video facts. `invalid_api_key` means Google rejected the key or its restrictions. `api_quota` means the quota or rate limit was reached. `network` covers connection and server failures. Those last two can be retried later. `api_error` covers other refusals and `invalid_response` covers malformed or oversized replies.
 - `--max N` caps the YouTube lookups in one run, from 0 to 500 (default 50). Links past the cap come back `not_checked` with `retryable: true`. Run `check` again for them later. With `--max 0` they come back `retryable: false`, since running the same command again would not look them up either.
 - An X post costs one request to X's public post endpoint. A Hacker News item costs one request to Algolia. A Reddit thread costs one request for its JSON. Uoink waits a second between X posts and between Reddit threads, and stops asking a site once it says slow down (HTTP 429). X answers 404 for deleted, protected and refused posts alike, so a plain 404 comes back `alive: null` with `code: unconfirmed` and `retryable: false`. Only X's own "removed" answer counts as gone. Reddit's 403 comes back `reddit_blocked`, a finished answer, and does not stop the other threads.
 - A web page gets one HEAD request, and only when its site is on your list of sites Uoink may read and the address passes the same network checks a page save uses. Other pages come back `not_checked` with `retryable: false`. So do TikTok and Instagram links, X links that are not a post, and any YouTube link that is not a video, playlist or channel. No plain page request ever goes to a YouTube or X address. Redirects are not followed: a page that answers with one comes back `page_redirect`. A page that refuses (HTTP 401 or 403) comes back `blocked` with `alive: null`, since the site answered but not with the page.
@@ -123,17 +125,18 @@ How each kind of link is looked up:
 | `channel` | The YouTube channel, or the subreddit for a Reddit thread. |
 | `published` | Publish date as YYYY-MM-DD when known. |
 | `duration_seconds` | Length of a video when known. |
+| `replay_peaks` | Up to five nonoverlapping ranges from the heatmap yt-dlp already returned. Each has `start_seconds`, `end_seconds` and relative `intensity` from 0 to 1. Stronger ranges come first. Captures also store these in the sidecar and index metadata. An absent field means the ranges are unknown. |
 | `views` | View count when the source gives one. |
 | `subscribers` | The channel's subscriber count when the source gives one. For Reddit, the subreddit's member count. |
 | `outlier_score` | `views / max(subscribers, 1000)`, rounded to 2 places. Null when either count is unknown. A high score means far more views than the channel has subscribers. |
 | `saved` | Whether the library has this link, from the same lookup `has` uses. Null when the library cannot be read; `library_error` then says why. |
 | `items` | The saved items that match, as `has` lists them. |
-| `code` | Why the check did not get a plain answer, or null. Uses the save error codes, plus `not_checked` (Uoink did not look it up) and `unconfirmed` (X would not say). |
+| `code` | Why the check did not get a plain answer, or null. Uses the save error codes, plus `not_checked` (Uoink did not look it up) and `unconfirmed` (X could not confirm the post or Google omitted the video). |
 | `error` | A short message to go with `code`, or null. |
-| `retryable` | True when the same check may work later: `bot_check`, `rate_limited`, `network` (a timeout, a dropped or refused connection, a DNS or SSL failure), a server error (HTTP 5xx), or `not_checked` past `--max`. False for everything else, which is a finished answer even when `alive` is null. When a YouTube lookup fails, its ERROR line decides: a 404 that only a warning mentions came from a side request. |
+| `retryable` | True when the same check may work later: `bot_check`, `rate_limited`, `network` (a timeout, a dropped or refused connection, a DNS or SSL failure), a server error (HTTP 5xx), `api_quota`, or `not_checked` past `--max`. False for everything else, which is a finished answer even when `alive` is null. When a YouTube lookup fails, its ERROR line decides: a 404 that only a warning mentions came from a side request. |
 | `retry_after_seconds` | Present when Uoink knows how long to wait. |
 
-`summary` counts `checked`, `alive`, `dead`, `unknown` and `saved` links, plus `youtube_lookups` made and `max_youtube_lookups` allowed.
+`summary` counts `checked`, `alive`, `dead`, `unknown` and `saved` links, plus `youtube_lookups` made and `max_youtube_lookups` allowed. Each distinct video sent to Google counts as one lookup. When the API is configured for a lookup, `youtube_api_requests` counts HTTP attempts for videos and channels, including failed requests.
 
 A gone link is a normal answer. `check` decides its exit in this order:
 
@@ -143,7 +146,7 @@ A gone link is a normal answer. `check` decides its exit in this order:
 
 A usage mistake exits 2. If yt-dlp cannot be started at all, the command fails: exit 1, with `ok: false`, `code: failed` and the rows it did check.
 
-`uoink research QUESTION --sort outlier` lists research candidates by the same score, highest first, and with `--yes` captures the top ones in that order. Research candidates carry `outlier_score` when their search results include both counts. YouTube search results include views but usually not subscribers, so most scores there are null.
+`uoink research QUESTION --sort outlier` lists research candidates by the same score, highest first, and with `--yes` captures the top ones in that order. Research candidates carry `outlier_score` when their search results include both counts. With the optional key and consent for YouTube discovery, Uoink requests counts for distinct YouTube search hits, up to twice `max_sources` per discovery call and within the per-query limit. It records `signals.metadata_source`, `signals.view_count` and `signals.subscribers`. Google rounds public subscriber counts down to three significant figures. Missing counts leave the score null. Enrichment errors appear in `errors`. If the video request fails, research keeps previously observed counts. A successful response with a hidden subscriber count clears the old score.
 
 ## Single-save results
 
