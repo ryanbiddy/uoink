@@ -367,6 +367,8 @@ class YoutubePacer:
                         or any(not number(t, 0, now) for t in state.get("hits", []))
                         or ("updated" in state and not number(state["updated"], now - 86400, now))):
                     raise ValueError("invalid pacing values or clock change")
+            except FileNotFoundError:
+                state = {}
             except (OSError, ValueError, RecursionError) as exc:
                 logging.getLogger(__name__).warning("Ignoring YouTube pacing state (%s)", type(exc).__name__)
                 state = {}
