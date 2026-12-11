@@ -532,17 +532,27 @@ def lookup_command(ns):
 # player response and the page data (views, channel, subscribers), so the
 # lookup skips the other player clients, the player script and the stream
 # lists. With no streams asked for, yt-dlp reports an unplayable video as a
-# warning instead of an error, so the warnings are read as well.
+# warning instead of an error, so the warnings are read as well. No extractor
+# retries: a failed page is one request, and the runner decides when to retry.
 CHECK_VIDEO_ARGS = ("--dump-single-json", "--skip-download", "--no-playlist", "--ignore-no-formats-error",
-                    "--extractor-args",
+                    "--extractor-retries", "0", "--extractor-args",
                     "youtube:player_client=web_safari;player_skip=configs,js;skip=hls,dash,translated_subs")
 # Playlists and channels: their first page only, with no video entries opened.
-CHECK_LIST_ARGS = ("--dump-single-json", "--flat-playlist", "--playlist-end", "1")
+CHECK_LIST_ARGS = ("--dump-single-json", "--flat-playlist", "--playlist-end", "1", "--extractor-retries", "0")
 CHECK_YOUTUBE_TIMEOUT_SEC = 60
 CHECK_SPACING_SEC = 1.0  # between X posts and between Reddit threads
-CHECK_RETRYABLE = frozenset({"bot_check", "rate_limited", "network", "fetch_failed", "upstream_http_error"})
+# Only these say "the same check may work later". Everything else is a
+# finished answer, so a runner that loops on exit 4 always comes to a stop.
+CHECK_RETRYABLE = frozenset({"bot_check", "rate_limited", "network"})
 _CHECK_YOUTUBE_HOSTS = frozenset({"youtube.com", "m.youtube.com", "music.youtube.com",
                                   "youtube-nocookie.com", "youtu.be"})
+_CHECK_X_HOSTS = ("x.com", "twitter.com", "fixupx.com", "fxtwitter.com", "vxtwitter.com")
+# Which YouTube watch-page states mean the video will not be shown to Uoink.
+_CHECK_HIDDEN = frozenset({"private", "needs_auth", "premium_only", "subscriber_only"})
+_CHECK_PLACEHOLDERS = {"[private video]": "blocked", "[deleted video]": "not_found"}
+# Refusals the save classifier does not list yet; checked here only.
+_CHECK_BLOCKED_PHRASES = ("requires payment", "channel's members", "members on level", "sign in to view")
+_CHECK_GONE_PHRASES = ("has been terminated", "account associated with this video has been")
 _CHECK_CHANNEL_PATH = re.compile(
     r"/(@[\w.-]{1,100}|channel/UC[\w-]{22}|c/[\w.%-]{1,100}|user/[\w.%-]{1,100})"
     r"(?:/(?:videos|shorts|streams|featured|about))?/?", re.IGNORECASE)
@@ -573,22 +583,28 @@ def _check_target(url, key):
         short = parsed is not None and parsed.path.lower().startswith("/shorts/")
         return ("short" if short else "video"), "youtube", "https://www.youtube.com/watch?v=" + key[3:]
     if key.startswith("x:"):
-        return "post", "x", key[2:]
+        import x_extractor
+        return "post", ("x" if x_extractor.is_post_id(key[2:]) else "unsupported"), key[2:]
     if key.startswith("hn:"):
         return "thread", "hn", key[3:]
     if key.startswith("reddit:"):
         import reddit_extractor
         return "thread", ("reddit" if reddit_extractor.is_reddit_thread_url(raw) else None), raw
-    if host in _CHECK_YOUTUBE_HOSTS:
+    def on(*domains):
+        return any(host == domain or host.endswith("." + domain) for domain in domains)
+    if on("youtube.com", "youtu.be", "youtube-nocookie.com"):
         list_id = (parse_qs(parsed.query).get("list") or [""])[0]
-        if (host != "youtu.be" and list_id and _CHECK_PLAYLIST_ID.fullmatch(list_id)
+        if (host in _CHECK_YOUTUBE_HOSTS and host != "youtu.be" and list_id
+                and _CHECK_PLAYLIST_ID.fullmatch(list_id)
                 and parsed.path.rstrip("/") in ("", "/playlist", "/watch")):
             return "playlist", "youtube", "https://www.youtube.com/playlist?list=" + list_id
         channel = _CHECK_CHANNEL_PATH.fullmatch(parsed.path)
         if channel and host in ("youtube.com", "m.youtube.com"):
             return "channel", "youtube", f"https://www.youtube.com/{channel[1]}/videos"
-        return "unknown", None, None  # never a plain web request to YouTube
-    if host == "tiktok.com" or host.endswith(".tiktok.com") or host == "instagram.com":
+        return "unknown", None, None  # never a plain web request to any YouTube host
+    if on(*_CHECK_X_HOSTS):
+        return "page", None, raw  # profiles and Articles: only status links are looked up
+    if on("tiktok.com", "instagram.com"):
         return "short", None, raw
     import page_extractor
     target = page_extractor.normalize_page_url(raw)
@@ -628,23 +644,31 @@ def _youtube_refusal(server, error, *, warnings=False):
     code = facts.get("code")
     text = server._error_lines_or_text(server._refusal_diagnostic(error))
     lower = text.lower()
-    if code is None and warnings:
-        code = "rate_limited" if "try again later" in lower else None
-    elif code is None:
-        if "does not exist" in lower or re.search(r"\bhttp error (?:404|410)\b", lower):
+    if code is None:
+        if any(phrase in lower for phrase in _CHECK_BLOCKED_PHRASES):
+            code = "blocked"
+        elif any(phrase in lower for phrase in _CHECK_GONE_PHRASES):
+            code = "not_found"
+        elif "try again later" in lower:
+            code = "rate_limited"
+        elif warnings:
+            pass  # any other warning on a call that worked is a side note
+        elif "does not exist" in lower or re.search(r"\bhttp error (?:404|410)\b", lower):
             code = "not_found"
         elif "http error 403" in lower:
             code = "blocked"
-        elif "try again later" in lower:
-            code = "rate_limited"
+        elif re.search(r"\bhttp error 5\d\d\b", lower):
+            code = "network"
     if code is None:
         return None
     lines = server._error_lines(text) or [line for line in text.splitlines() if line.strip()]
     # yt-dlp often ends on a generic line ("Requested format is not available");
     # quote the line that says why.
+    phrases = "|".join(re.escape(p) for p in (*_CHECK_BLOCKED_PHRASES, *_CHECK_GONE_PHRASES))
     reason = next((line for line in reversed(lines) if server._bot_check_message(line)
                    or server._permanent_video_refusal(line)
-                   or re.search(r"\b429\b|try again later|does not exist", line, re.IGNORECASE)),
+                   or re.search(r"\b429\b|try again later|does not exist|http error 5\d\d|" + phrases,
+                                line, re.IGNORECASE)),
                   lines[-1] if lines else code)
     result = {"code": code, "alive": False if code in ("not_found", "blocked") else None,
               "retryable": code in CHECK_RETRYABLE, "error": server._sanitize_error(reason)}
@@ -665,8 +689,9 @@ def _youtube_lookup(server, kind, target):
         done = server._run_subprocess(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                       encoding="utf-8", errors="replace", timeout=CHECK_YOUTUBE_TIMEOUT_SEC)
     except subprocess.CalledProcessError as exc:
+        # An error nobody recognises is a finished unknown, not a reason to loop.
         return _youtube_refusal(server, exc) or {
-            "code": "fetch_failed", "retryable": True,
+            "code": "fetch_failed",
             "error": server._sanitize_error(server._error_lines_or_text(server._refusal_diagnostic(exc))
                                             or "yt-dlp could not read this link.")}
     except subprocess.TimeoutExpired:
@@ -674,23 +699,26 @@ def _youtube_lookup(server, kind, target):
     except server.source_subscriptions.ServiceError as exc:
         return {"code": "network", "retryable": True, "error": str(exc)}
     except OSError as exc:
-        return {"code": "failed", "error": f"Could not run yt-dlp: {exc}", "stop": True}
+        return {"code": "failed", "error": f"Could not run yt-dlp: {exc}", "fatal": True}
     # A watch page can answer with a refusal that yt-dlp prints as a warning.
+    # A 404 or 410 on a side request inside a warning is not about the video.
     notes = "\n".join(line for line in (done.stderr or "").splitlines()
-                      if line.lstrip().startswith(("WARNING:", "ERROR:")))
+                      if line.lstrip().startswith(("WARNING:", "ERROR:"))
+                      and not re.search(r"\bHTTP Error (?:404|410)\b", line, re.IGNORECASE))
     if notes:
         warned = subprocess.CalledProcessError(1, cmd, output="", stderr=notes)
+        if server._is_youtube_bot_check(warned):
+            # Count it first, so the third one reports the cooldown it starts.
+            server._note_youtube_bot_check()
         refused = _youtube_refusal(server, warned, warnings=True)
         if refused:
-            if server._is_youtube_bot_check(warned):
-                server._note_youtube_bot_check()
             return refused
     try:
         data = json.loads(done.stdout)
     except (TypeError, ValueError):
         data = None
     if not isinstance(data, dict):
-        return {"code": "fetch_failed", "retryable": True, "error": "YouTube sent an answer Uoink could not read."}
+        return {"code": "fetch_failed", "error": "YouTube sent an answer Uoink could not read."}
     return _youtube_facts(kind, data)
 
 
@@ -702,8 +730,20 @@ def _youtube_facts(kind, data):
         # A channel's tab is titled "Name - Videos"; the channel name reads better.
         title = channel = channel or title
     if not (title or channel):
-        return {"code": "fetch_failed", "retryable": True,
-                "error": "YouTube's answer had no details for this link."}
+        return {"code": "fetch_failed", "error": "YouTube's answer had no details for this link."}
+    if kind in ("video", "short"):
+        # yt-dlp fills in a stand-in record for a video it could not open.
+        placeholder = _CHECK_PLACEHOLDERS.get((title or "").casefold())
+        if placeholder:
+            return {"alive": False, "code": placeholder, "error": f"YouTube lists this video as {title}."}
+        availability = data.get("availability")
+        if availability in _CHECK_HIDDEN:
+            return {"alive": False, "code": "blocked",
+                    "error": f"YouTube will not show this video to Uoink ({availability.replace('_', ' ')})."}
+        if (not channel and title == f"youtube video #{data.get('id')}"
+                and all(data.get(k) is None for k in ("duration", "view_count", "upload_date", "timestamp"))):
+            return {"code": "fetch_failed",
+                    "error": "YouTube sent a stand-in record with no details, so Uoink cannot tell."}
     facts = {"alive": True, "title": title, "channel": channel, "author": channel,
              "subscribers": _check_count(data.get("channel_follower_count"))}
     if kind in ("video", "short"):
@@ -724,10 +764,19 @@ def _check_x(post_id):
     try:
         data = x_extractor.fetch_syndication_json(post_id, timeout=15)
     except x_extractor.XFetchError as exc:
+        message = str(exc)
+        if exc.kind == "gone" and "tombstone" not in message.lower():
+            # X answers 404 for deleted, protected and refused posts alike.
+            return {"code": "unconfirmed",
+                    "error": "X would not show this post. It may be deleted or protected, or X may be "
+                             "refusing the public lookup. Open it in a browser to tell."}
         code = {"gone": "not_found", "rate_limited": "rate_limited", "network": "network"}.get(
             exc.kind, "fetch_failed")
-        facts = {"code": code, "error": str(exc), "alive": False if code == "not_found" else None,
-                 "retryable": code in CHECK_RETRYABLE}
+        status = re.search(r"HTTP (\d{3})", message)
+        facts = {"code": code, "error": message, "alive": False if code == "not_found" else None,
+                 # X says an empty or non-JSON answer happens "sometimes"; a 4xx does not change.
+                 "retryable": code in CHECK_RETRYABLE or (
+                     code == "fetch_failed" and (status is None or int(status[1]) >= 500))}
         if exc.retry_after:
             facts["retry_after_seconds"] = int(math.ceil(exc.retry_after))
         return facts
@@ -753,13 +802,14 @@ def _check_hn(item_id):
         code = ("not_found" if status in (404, 410) else "rate_limited" if status == 429
                 else "upstream_http_error")
         return {"code": code, "error": exc.message, "alive": False if code == "not_found" else None,
-                "retryable": code in CHECK_RETRYABLE}
+                "retryable": code == "rate_limited" or not isinstance(status, int) or status >= 500}
     except ValueError as exc:
+        # Network trouble can clear; an oversize or unreadable thread will not.
         message = str(exc)
-        code = "network" if ("reach" in message or "too long" in message) else "fetch_failed"
-        return {"code": code, "error": message, "retryable": True}
+        network = "reach" in message or "too long" in message
+        return {"code": "network" if network else "fetch_failed", "error": message, "retryable": network}
     if not isinstance(data, dict):
-        return {"code": "fetch_failed", "retryable": True, "error": "Algolia sent an answer Uoink could not read."}
+        return {"code": "fetch_failed", "error": "Algolia sent an answer Uoink could not read."}
     if data.get("dead") or data.get("deleted"):
         return {"alive": False, "code": "not_found", "error": "This Hacker News item was deleted or flagged dead."}
     return {"alive": True, "title": research._text(data.get("title"), 500) or None,
@@ -776,14 +826,26 @@ def _check_reddit(url):
         if not isinstance(post, dict):
             raise TypeError
     except reddit_extractor._RedditBlocked as exc:
+        cause = exc.__cause__
+        if getattr(cause, "code", None) == 429:
+            import x_fulltext
+            facts = {"code": "rate_limited", "retryable": True,
+                     "error": "Reddit asked Uoink to slow down (HTTP 429)."}
+            wait = x_fulltext._retry_after(getattr(cause, "headers", None))
+            if wait:
+                facts["retry_after_seconds"] = int(math.ceil(wait))
+            return facts
+        # A 403 is Reddit's answer for this thread on this network: finished.
         return {"code": "reddit_blocked", "error": str(exc)}
     except ValueError as exc:
         message = str(exc)
         if "404" in message:
             return {"alive": False, "code": "not_found", "error": message}
-        return {"code": "network" if "reach" in message else "fetch_failed", "error": message, "retryable": True}
+        status = re.search(r"HTTP (\d{3})", message)
+        return {"code": "network" if "reach" in message else "fetch_failed", "error": message,
+                "retryable": "reach" in message or bool(status and int(status[1]) >= 500)}
     except (LookupError, TypeError):
-        return {"code": "fetch_failed", "retryable": True, "error": "Reddit sent an answer Uoink could not read."}
+        return {"code": "fetch_failed", "error": "Reddit sent an answer Uoink could not read."}
     author = research._text(post.get("author"), 100)
     return {"alive": True, "title": research._text(post.get("title"), 500) or None,
             "author": "u/" + author if author and author != "[deleted]" else None,
@@ -830,47 +892,56 @@ def _check_page(url, patterns):
         return {"code": "not_checked", "error": "Uoink's network rules do not allow this address."}
     except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         return {"code": "network", "retryable": True, "error": f"Could not reach the page: {exc}"}
-    if 200 <= status < 400:
+    if 200 <= status < 300:
         return {"alive": True}
+    if 300 <= status < 400:
+        # Redirects are not followed, so whatever is at the new address is unknown.
+        return {"code": "page_redirect", "http_status": status,
+                "error": f"The page sends visitors to another address (HTTP {status}). Check that address instead."}
     if status in (404, 410):
         return {"alive": False, "code": "not_found", "error": f"The page answered HTTP {status}."}
     if status == 429:
         return {"code": "rate_limited", "retryable": True, "error": "The site asked Uoink to slow down (HTTP 429)."}
     if status in (401, 403):
-        return {"code": "blocked", "error": f"The site refused the request (HTTP {status})."}
+        # The site answered, but not with the page: unknown, and finished.
+        return {"code": "blocked", "http_status": status, "error": f"The site refused the request (HTTP {status})."}
     return {"code": "upstream_http_error", "retryable": status >= 500, "http_status": status,
             "error": f"The page answered HTTP {status}."}
 
 
 def _check_others(family, rows, sleep):
-    """X, Hacker News, Reddit and web pages. After a site says slow down or
-    refuses, the rest of its links in this run are not sent to it."""
+    """X, Hacker News, Reddit and web pages. After a site says slow down, the
+    rest of its links in this run are not sent to it (per host for pages)."""
+    from urllib.parse import urlsplit
     look = {"x": _check_x, "hn": _check_hn, "reddit": _check_reddit}.get(family)
     patterns = _allowed_site_patterns() if family == "page" else None
-    stop, sent = None, 0
+    stops, sent = {}, 0
     for row, target in rows:
-        if stop is not None:
-            row.update(stop)
+        site = (urlsplit(target).hostname or "").lower() if family == "page" else family
+        if site in stops:
+            row.update(stops[site])
             continue
         if family in ("x", "reddit") and sent:
             sleep(CHECK_SPACING_SEC)
         facts = _check_page(target, patterns) if family == "page" else look(target)
         sent += facts.get("code") != "not_checked"
         row.update(facts)
-        if facts.get("code") in ("rate_limited", "reddit_blocked"):
-            stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
-                                                                         "retry_after_seconds")}
+        if facts.get("code") == "rate_limited":
+            stops[site] = {key: value for key, value in facts.items() if key in (
+                "code", "error", "retryable", "retry_after_seconds")}
     return sent
 
 
 def _check_youtube(rows, max_lookups, load_backend):
     """YouTube lookups, one at a time through the helper's slot. While a
     bot-check pause is on, none are sent."""
-    lookups, stop, server = 0, None, None
+    lookups, stop, server, fatal = 0, None, None, None
     for row, target in rows:
         if stop is None and lookups >= max_lookups:
-            row.update(code="not_checked", retryable=True,
-                       error=f"Over this run's limit of {max_lookups} YouTube lookups. Check it in a later run.")
+            # Past a real cap a later run can finish these; with --max 0 no rerun ever would.
+            row.update(code="not_checked", retryable=max_lookups > 0,
+                       error=(f"Over this run's limit of {max_lookups} YouTube lookups. Check it in a later run."
+                              if max_lookups else "YouTube lookups were turned off with --max 0."))
             continue
         if server is None:
             server = load_backend()
@@ -884,12 +955,13 @@ def _check_youtube(rows, max_lookups, load_backend):
             continue
         lookups += 1
         facts = _youtube_lookup(server, row["kind"], target)
-        finish = facts.pop("stop", False)
+        if facts.pop("fatal", False):
+            fatal = facts["error"]
         row.update(facts)
-        if finish or facts.get("code") in ("bot_check", "rate_limited"):
+        if fatal or facts.get("code") in ("bot_check", "rate_limited"):
             stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
                                                                          "retry_after_seconds")}
-    return lookups
+    return lookups, fatal
 
 
 def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep=None):
@@ -906,7 +978,7 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         kind, family, target = _check_target(url, key)
         row = _check_row(url, key, kind)
         rows.append(row)
-        if key is None:
+        if key is None or family == "unsupported":
             row.update(code="unsupported_url", error="Uoink can't read this link.")
         elif key in first:
             continue
@@ -916,7 +988,7 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
             families.setdefault(family, []).append((row, target))
         if key is not None:
             first[key] = row
-    lookups = _check_youtube(families.get("youtube", []), max_lookups, load_backend)
+    lookups, fatal = _check_youtube(families.get("youtube", []), max_lookups, load_backend)
     for family in ("x", "hn", "reddit", "page"):
         _check_others(family, families.get(family, []), sleep)
     shared = ("url", "saved", "items")
@@ -937,6 +1009,9 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         "dead": sum(r["alive"] is False for r in rows), "unknown": sum(r["alive"] is None for r in rows),
         "saved": sum(r["saved"] is True for r in rows), "youtube_lookups": lookups,
         "max_youtube_lookups": max_lookups}
+    if fatal:
+        # yt-dlp would not start: the command itself failed (exit 1).
+        payload.update(ok=False, code="failed", error=fatal)
     return payload
 
 
@@ -953,16 +1028,18 @@ def check_command(ns):
 
 
 def check_exit(payload, fail_on_dead=False):
+    """4 when some link can still be retried, then 3 for --fail-on-dead and a
+    gone link, else 0. Finished unknowns never exit 4, so a loop ends."""
     results = payload.get("results") or []
+    if any(row["retryable"] is True for row in results):
+        return EXIT_PENDING
     if fail_on_dead and any(row["alive"] is False for row in results):
         return EXIT_MISSING
-    if any(row["alive"] is None and row["code"] != "unsupported_url" for row in results):
-        return EXIT_PENDING
     return EXIT_SUCCESS
 
 
 def check_text(payload):
-    lines = []
+    lines = [] if payload.get("ok") is True else [terminal_label(error_text(payload))]
     for row in payload["results"]:
         state = {True: "alive", False: "gone", None: "unknown"}[row["alive"]]
         saved = {True: "saved", False: "not saved", None: "library unknown"}[row["saved"]]
@@ -1422,7 +1499,8 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
         progress(f"Capture the top {top}? [y/N]")
         confirmed = stdin.readline().strip().casefold() in {"y", "yes"}
     if not top or not confirmed:
-        picks = (f"keys={json.dumps([c['key'] for c in candidates[:top]], separators=(',', ':'))}"
+        # Quoted so a shell keeps the JSON list as one argument.
+        picks = (f"'keys={json.dumps([c['key'] for c in candidates[:top]], separators=(',', ':'))}'"
                  if by_outlier else f"top={top}")
         result["next_step"] = (f"No capture started. Continue this run with: uoink call research_capture "
                                f"run_id={run_id} {picks}. Use --yes to capture without a TTY on a new run."

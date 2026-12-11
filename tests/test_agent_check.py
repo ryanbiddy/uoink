@@ -15,6 +15,7 @@ import server
 import source_subscriptions
 import uoink_cli as cli
 
+REAL_OPEN = source_subscriptions.public_http_open
 YT = "abcdefghijk"
 WATCH = "https://www.youtube.com/watch?v=" + YT
 DEAD = "zzzzzzzzzzz"
@@ -82,7 +83,8 @@ def library(tmp_path, monkeypatch):
                              "yoinked_at": "2026-01-01", "corpus_path": "x.md", "sidecar_path": "x.json",
                              "metadata_json": json.dumps({"url": url})}, content="")
         with db.write_transaction() as conn:
-            conn.execute("INSERT INTO allowed_sites (url_pattern, added_at) VALUES ('example.test', '2026-01-01')")
+            for site in ("example.test", "other.test", "inside.test", "instagram.com"):
+                conn.execute("INSERT INTO allowed_sites (url_pattern, added_at) VALUES (?, '2026-01-01')", (site,))
     return path
 
 
@@ -133,7 +135,11 @@ def others(monkeypatch):
         if post_id == "999":
             raise x_extractor.XFetchError("X is rate-limiting (429).", "rate_limited", 30)
         if post_id == "404":
-            raise x_extractor.XFetchError("X returned 404 for this post.", "gone")
+            raise x_extractor.XFetchError("X returned 404 for this post. That can mean deleted, protected "
+                                          "account, or X refusing the public endpoint right now.", "gone")
+        if post_id == "410":
+            raise x_extractor.XFetchError("X served a tombstone: this post is unavailable "
+                                          "(deleted, restricted, or withheld).", "gone")
         return {"text": "Low tide at noon, high tide at six", "user": {"screen_name": "harborfixture"},
                 "created_at": "2026-02-03T10:00:00.000Z"}
 
@@ -142,11 +148,20 @@ def others(monkeypatch):
         if item == "53":
             raise source_subscriptions.ServiceError("fetch_failed", "Algolia could not find this item.",
                                                     http_status=404)
+        if item == "54":
+            raise source_subscriptions.ServiceError("fetch_failed", "Algolia returned HTTP 403.", http_status=403)
+        if item == "55":
+            raise ValueError("This Hacker News thread exceeds the download limit.")
         return {"id": 52, "type": "story", "title": "Show HN: Tide tables", "author": "fixturehn",
                 "created_at": "2026-03-04T05:06:07.000Z"}
 
     def reddit_fetch(url, timeout=20):
         calls["reddit"].append(url)
+        for status, headers in ((429, {"Retry-After": "120"}), (403, {})):
+            if f"/comments/r{status}/" in url:
+                refused = reddit_extractor._RedditBlocked(f"Reddit refused this request ({status}).")
+                refused.__cause__ = urllib.error.HTTPError(url, status, "refused", headers, None)
+                raise refused
         return [{"data": {"children": [{"data": {"title": "Tide tables thread", "author": "fixtureuser",
                                                   "subreddit": "fixture", "created_utc": 1767225600,
                                                   "subreddit_subscribers": 4200}}]}}, {"data": {}}]
@@ -162,8 +177,11 @@ def others(monkeypatch):
 
     def head(url, **kwargs):
         calls["page"].append((url, kwargs.get("method"), kwargs.get("follow_redirects")))
-        if url.endswith("/gone"):
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        for path, status in (("/gone", 404), ("/forbidden", 403), ("/nohead", 405), ("/down", 503),
+                             ("/moved", 302), ("/slow", 429)):
+            if url.endswith(path):
+                raise urllib.error.HTTPError(url, status, "answer", {"Location": "https://example.test/login"},
+                                             None)
         return Response()
 
     monkeypatch.setattr(x_extractor, "fetch_syndication_json", x_fetch)
@@ -189,7 +207,8 @@ def by_url(payload):
 @pytest.mark.parametrize("views, subscribers, expected", [
     (250000, 1200, 208.33), (1_000_000, 10_000, 100.0), (5000, 10, 5.0), (5000, 0, 5.0),
     (999, 1000, 1.0), (0, 50000, 0.0), (None, 1200, None), (250000, None, None), (None, None, None),
-    (True, 1000, None), (-5, 1000, None), (float("nan"), 1000, None)])
+    (True, 1000, None), (-5, 1000, None), (float("nan"), 1000, None),
+    ("5000", "1000", 5.0), ("lots", 1000, None), (10**400, 1000, None), (5000, 10**400, None)])
 def test_outlier_score_floors_tiny_channels_and_knows_unknowns(views, subscribers, expected):
     assert research.outlier_score(views, subscribers) == expected
 
@@ -240,11 +259,13 @@ def test_youtube_lookup_is_one_light_call(library, youtube, others, capsys):
                   "--write-auto-subs", "-f ", "--format", "--list-formats"):
         assert heavy not in flags
     assert "player_skip=configs,js" in flags and "skip=hls,dash" in flags
+    for call in (video, listing):  # no hidden retries behind the one-request promise
+        assert call[call.index("--extractor-retries") + 1] == "0"
 
 
 def test_dead_and_private_are_answers_and_fail_on_dead_exits_3(library, youtube, others, capsys):
     links = ["https://www.youtube.com/watch?v=" + DEAD, "https://www.youtube.com/watch?v=" + PRIVATE,
-             "https://x.com/harborfixture/status/404", "https://news.ycombinator.com/item?id=53",
+             "https://x.com/harborfixture/status/410", "https://news.ycombinator.com/item?id=53",
              "https://example.test/gone"]
     status, payload = check(capsys, *links)
     assert status == 0
@@ -331,8 +352,9 @@ def test_max_caps_youtube_lookups(library, youtube, others, capsys, monkeypatch)
     assert payload["summary"]["youtube_lookups"] == 2 and payload["summary"]["max_youtube_lookups"] == 2
     monkeypatch.setattr(cli, "backend", lambda: pytest.fail("--max 0 loaded the helper"))
     status, payload = check(capsys, *links, X, "--max", "0")
-    assert status == 4 and len(youtube.calls) == 2
-    assert [r["code"] for r in payload["results"]] == ["not_checked"] * 3 + [None]
+    assert status == 0 and len(youtube.calls) == 2  # rerunning --max 0 would never help
+    assert [(r["code"], r["retryable"]) for r in payload["results"]] == [("not_checked", False)] * 3 + [
+        (None, False)]
     for bad in ("-1", "501"):
         assert cli.main(["check", WATCH, "--max", bad]) == 2
 
@@ -357,26 +379,38 @@ def test_file_input_follows_has_rules(library, youtube, others, capsys, tmp_path
 
 
 def test_links_nobody_looks_up(library, youtube, others, capsys):
-    links = [TIKTOK, OTHER_SITE, "not a url", "https://www.youtube.com/results?search_query=tides"]
+    links = [TIKTOK, OTHER_SITE, "not a url", "https://www.youtube.com/results?search_query=tides",
+             # youtube.com, x.com and instagram.com are on the allowed-sites list, but no page
+             # request may reach them outside their own handlers.
+             "https://studio.youtube.com/video/abcdefghijk", "https://gaming.youtube.com/watch?v=abcdefghijk",
+             "https://x.com/harborfixture", "https://x.com/i/article/123", "https://m.instagram.com/reel/abc",
+             "https://x.com/a/status/" + "1" * 30]
     status, payload = check(capsys, *links)
-    assert status == 4
+    assert status == 0  # finished answers: a runner that loops on exit 4 stops here
     assert [(r["kind"], r["alive"], r["code"], r["retryable"]) for r in payload["results"]] == [
         ("short", None, "not_checked", False), ("page", None, "not_checked", False),
-        ("unknown", None, "unsupported_url", False), ("unknown", None, "not_checked", False)]
-    assert youtube.calls == [] and others["page"] == []
+        ("unknown", None, "unsupported_url", False), ("unknown", None, "not_checked", False),
+        ("unknown", None, "not_checked", False), ("unknown", None, "not_checked", False),
+        ("page", None, "not_checked", False), ("page", None, "not_checked", False),
+        ("short", None, "not_checked", False), ("post", None, "unsupported_url", False)]
+    assert youtube.calls == [] and others["page"] == [] and others["x"] == []
     # A link Uoink cannot read at all is an answer, not a reason to wait.
     assert cli.main(["check", "not a url"]) == 0
 
 
-def test_nothing_is_written(library, youtube, others, capsys, tmp_path):
-    def snapshot(root):
-        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    before, data_before = snapshot(tmp_path), sorted(p.name for p in server.DATA_ROOT.iterdir())
-    status, _ = check(capsys, WATCH, "https://www.youtube.com/watch?v=" + DEAD, PLAYLIST, CHANNEL, X, HN, RD,
-                      PAGE, TIKTOK)
-    assert status == 4
-    assert snapshot(tmp_path) == before
-    assert sorted(p.name for p in server.DATA_ROOT.iterdir()) == data_before
+def test_library_items_index_and_queue_are_unchanged(library, youtube, others, capsys):
+    """The promise in docs/cli.md: no item, index byte or queue row changes. Loading the
+    helper code may write Uoink's own log, as for any command that loads it."""
+    def state():
+        with sqlite3.connect(library) as db:
+            items = db.execute("SELECT * FROM yoinks ORDER BY video_id").fetchall()
+            queue = db.execute("SELECT * FROM pending_yoinks ORDER BY pending_id").fetchall()
+        return library.read_bytes(), items, queue
+    before = state()
+    status, payload = check(capsys, WATCH, "https://www.youtube.com/watch?v=" + DEAD, PLAYLIST, CHANNEL, X, HN,
+                            RD, PAGE, TIKTOK)
+    assert status == 0 and payload["summary"]["alive"] == 7
+    assert state() == before and len(before[1]) == 2
 
 
 def test_unreadable_library_still_checks(tmp_path, monkeypatch, youtube, others, capsys):
@@ -390,7 +424,7 @@ def test_unreadable_library_still_checks(tmp_path, monkeypatch, youtube, others,
 def test_text_lists_one_line_per_link(library, youtube, others, capsys):
     status = cli.main(["check", WATCH, "https://www.youtube.com/watch?v=" + DEAD, TIKTOK, "--text"])
     lines = capsys.readouterr().out.splitlines()
-    assert status == 4
+    assert status == 0
     assert lines == [
         "alive | video | saved | Tide tables explained | Harbor Fixture | 250,000 views, 1,200 subscribers, "
         "outlier 208.33",
@@ -482,3 +516,128 @@ def test_research_sort_needs_a_question(tmp_path):
     ns = cli.parser().parse_args(["research", "list", "--sort", "outlier"])
     with pytest.raises(cli.UsageError):
         cli.research_action(ns)
+
+
+def test_research_outlier_next_step_quotes_the_keys_for_a_shell(tmp_path):
+    import io
+    tools = Tools([{"key": "yt:aaaaaaaaaaa", "outlier_score": 2.5}, {"key": "yt:ccccccccccc", "outlier_score": 40}])
+    ns = cli.parser().parse_args(["research", "tides", "--sort", "outlier"])
+    result = cli.research_command(ns, SimpleNamespace(DATA_ROOT=tmp_path), call_tool=tools,
+                                  progress=lambda _m: None, stdin=io.StringIO())
+    assert """'keys=["yt:ccccccccccc","yt:aaaaaaaaaaa"]'""" in result["next_step"]
+
+
+# ---- review fixes: exit 4 only for retryable rows, alive only for the item -----
+
+def test_exit_4_only_when_some_row_can_be_retried(library, youtube, others, capsys):
+    finished = ["https://example.test/forbidden", "https://example.test/nohead", "https://example.test/moved",
+                "https://news.ycombinator.com/item?id=54", "https://news.ycombinator.com/item?id=55"]
+    status, payload = check(capsys, *finished)
+    assert status == 0
+    assert [(r["alive"], r["code"], r["retryable"]) for r in payload["results"]] == [
+        (None, "blocked", False), (None, "upstream_http_error", False), (None, "page_redirect", False),
+        (None, "upstream_http_error", False), (None, "fetch_failed", False)]
+    status, payload = check(capsys, "https://example.test/down")
+    assert status == 4 and payload["results"][0]["retryable"] is True
+
+
+def test_fail_on_dead_waits_for_retryable_rows_first(library, youtube, others, capsys):
+    dead = "https://www.youtube.com/watch?v=" + DEAD
+    youtube.answers[WATCH] = ("", "ERROR: [youtube] abcdefghijk: HTTP Error 429: Too Many Requests", 1)
+    assert cli.main(["check", dead, WATCH, "--fail-on-dead"]) == 4
+    assert cli.main(["check", dead, "https://example.test/forbidden", "--fail-on-dead"]) == 3
+    assert cli.main(["check", dead, "https://example.test/forbidden"]) == 0
+
+
+def test_yt_dlp_that_cannot_start_fails_the_command(library, youtube, others, capsys, monkeypatch):
+    def missing(cmd, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+    monkeypatch.setattr(subprocess, "Popen", missing)
+    status, payload = check(capsys, WATCH, PLAYLIST, X)
+    assert status == 1
+    assert payload["ok"] is False and payload["code"] == "failed" and "yt-dlp" in payload["error"]
+    assert [r["code"] for r in payload["results"]] == ["failed", "failed", None]
+
+
+def test_a_stray_404_warning_does_not_make_a_video_gone(library, youtube, others, capsys):
+    youtube.answers[WATCH] = (json.dumps(VIDEO), "WARNING: [youtube] abcdefghijk: Unable to download API page: "
+                              "HTTP Error 404: Not Found\nWARNING: [youtube] abcdefghijk: HTTP Error 410: Gone", 0)
+    status, payload = check(capsys, WATCH, "--fail-on-dead")
+    assert status == 0 and payload["results"][0]["alive"] is True
+
+
+@pytest.mark.parametrize("record, warning, expected", [
+    ({"title": "[Private video]"}, "", (False, "blocked")),
+    ({"title": "[Deleted video]"}, "", (False, "not_found")),
+    ({**VIDEO, "availability": "private"}, "", (False, "blocked")),
+    ({**VIDEO, "availability": "needs_auth"}, "", (False, "blocked")),
+    ({**VIDEO, "availability": "premium_only"}, "", (False, "blocked")),
+    ({**VIDEO, "availability": "subscriber_only"}, "", (False, "blocked")),
+    ({"title": "youtube video #abcdefghijk"}, "", (None, "fetch_failed")),
+    ({"title": "youtube video #abcdefghijk"}, "WARNING: [youtube] abcdefghijk: This video requires payment "
+                                              "to watch", (False, "blocked")),
+    ({"title": "youtube video #abcdefghijk"}, "WARNING: [youtube] abcdefghijk: This video is available to "
+                                              "this channel's members on level: Crew", (False, "blocked")),
+    ({"title": "youtube video #abcdefghijk"}, "WARNING: [youtube] abcdefghijk: Sign in to view this video",
+     (False, "blocked")),
+    ({"title": "youtube video #abcdefghijk"}, "WARNING: [youtube] abcdefghijk: This video is no longer "
+                                              "available because the YouTube account associated with this "
+                                              "video has been terminated.", (False, "not_found")),
+    ({**VIDEO, "availability": "public"}, "", (True, None)),
+    ({**VIDEO, "availability": "unlisted"}, "", (True, None))])
+def test_placeholders_and_paywalls_are_not_alive(library, youtube, others, capsys, record, warning, expected):
+    youtube.answers[WATCH] = (json.dumps({"id": YT, **record}), warning, 0)
+    status, payload = check(capsys, WATCH)
+    row = payload["results"][0]
+    assert (row["alive"], row["code"]) == expected
+    assert row["retryable"] is False and status == 0
+
+
+def test_third_bot_check_reports_the_cooldown_it_starts(library, youtube, others, capsys):
+    server._youtube_bot_check_hits.extend([990.0, 995.0])
+    youtube.answers[WATCH] = (json.dumps(VIDEO), BOT, 0)
+    status, payload = check(capsys, WATCH, PLAYLIST)
+    assert status == 4
+    assert [r.get("retry_after_seconds") for r in payload["results"]] == [1800, 1800]
+
+
+def test_reddit_429_is_retryable_and_403_is_an_answer(library, youtube, others, capsys):
+    slow = "https://www.reddit.com/r/fixture/comments/r429/slow"
+    shut = "https://www.reddit.com/r/fixture/comments/r403/shut"
+    status, payload = check(capsys, slow, RD)
+    assert status == 4 and len(others["reddit"]) == 1  # no more Reddit calls after it said slow down
+    assert [(r["code"], r["retryable"], r.get("retry_after_seconds")) for r in payload["results"]] == [
+        ("rate_limited", True, 120)] * 2
+    status, payload = check(capsys, shut, RD)
+    assert status == 0 and len(others["reddit"]) == 3  # one closed thread does not stop the others
+    assert [(r["alive"], r["code"], r["retryable"]) for r in payload["results"]] == [
+        (None, "reddit_blocked", False), (True, None, False)]
+
+
+def test_x_tombstone_is_gone_and_a_bare_404_is_unconfirmed(library, youtube, others, capsys):
+    gone, unclear = "https://x.com/harborfixture/status/410", "https://x.com/harborfixture/status/404"
+    status, payload = check(capsys, gone, unclear)
+    assert status == 0
+    assert [(r["alive"], r["code"], r["retryable"]) for r in payload["results"]] == [
+        (False, "not_found", False), (None, "unconfirmed", False)]
+    assert cli.main(["check", unclear, "--fail-on-dead"]) == 0
+
+
+def test_one_sites_429_does_not_stop_another_site(library, youtube, others, capsys):
+    status, payload = check(capsys, "https://example.test/slow", "https://example.test/more",
+                            "https://other.test/tides")
+    assert status == 4
+    assert [(r["alive"], r["code"]) for r in payload["results"]] == [
+        (None, "rate_limited"), (None, "rate_limited"), (True, None)]
+    assert [url for url, _m, _r in others["page"]] == ["https://example.test/slow", "https://other.test/tides"]
+
+
+def test_page_check_keeps_the_network_guards(library, youtube, others, capsys, monkeypatch):
+    import socket
+    monkeypatch.setattr(source_subscriptions, "public_http_open", REAL_OPEN)
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 0))])
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("connected"))
+    status, payload = check(capsys, "https://inside.test/admin")
+    row = payload["results"][0]
+    assert (status, row["alive"], row["code"], row["retryable"]) == (0, None, "not_checked", False)
