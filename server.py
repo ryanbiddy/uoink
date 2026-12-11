@@ -9615,8 +9615,8 @@ def _retry_publication_one() -> bool:
                 if not settled:
                     raise RuntimeError("download queue row changed during publication")
                 # A full request that only produced a light capture waits for
-                # its full pass; this publication is not that save.
-                requeued = settled == "requeued"
+                # its full pass (or has ended light_only); this publication is not that save.
+                requeued = isinstance(settled, str)
         except Exception as exc:
             error = f"Capture publication retry failed: {exc}. Files kept in {folder}."
             log.warning("%s", error)
@@ -19000,15 +19000,22 @@ def _retry_pending_one(source_class=None) -> bool:
                 if item_id:
                     published = {"item_id": item_id,
                                  "light": result["long_video_mode"] == "agent_light"}
+            elif isinstance(result, dict) and result.get("video_id"):
+                # A reused capture carries its id but not its mode: read the row.
+                from library_lookup import is_light_capture
+                reused = idx.get_yoink(result["video_id"])
+                if reused:
+                    published = {"item_id": result["video_id"], "light": is_light_capture(reused)}
             settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected,
                                                  published=published)
         except Exception:
             log.exception("retry worker: mark_pending_succeeded failed")
         if settled is False or cancel_event.is_set():
             return True
-        if settled == "requeued":
-            # The save stayed light; the row waits for its full pass with its shelves.
-            log.info("retry worker: pending #%d requeued for a full save", pending_id)
+        if isinstance(settled, str):
+            # The save stayed light: the row waits for its full pass with its
+            # shelves, or ended light_only after its tries.
+            log.info("retry worker: pending #%d %s", pending_id, settled)
             return True
         _record_single_extract_job(url, started_at, result=result, job_id=job_id)
         _pending_long_video_mode(pending_id, remove=True)

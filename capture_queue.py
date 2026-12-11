@@ -213,7 +213,9 @@ def finish_row(idx, pending_id, receipt, job_id=None):
         item_id = receipt.get("item_id") or receipt.get("video_id")
         row = idx.get_yoink(item_id) if item_id else None
         if row and requires_full(state) and library_lookup.is_light_capture(row):
-            db.execute("UPDATE pending_yoinks SET status='pending',detail='full' WHERE pending_id=?", (pending_id,))
+            # Counts as an attempt, so the five-attempt rule still ends it.
+            db.execute("UPDATE pending_yoinks SET status='pending',detail='full',attempt_count=attempt_count+1 "
+                       "WHERE pending_id=?", (pending_id,))
             return True
         text_id = (receipt.get("x_text") or {}).get("video_id") or json.loads(state["result_json"] or "{}").get("text_item_id")
         if text_id and row:

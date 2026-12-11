@@ -421,7 +421,7 @@ def test_legacy_worker_does_not_record_a_requeued_row_as_saved():
     source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
     settle = source.index("settled = idx.mark_pending_succeeded(")
     body = source[settle:settle + 1500]
-    assert body.index('settled == "requeued"') < body.index("_record_single_extract_job(")
+    assert body.index('isinstance(settled, str)') < body.index("_record_single_extract_job(")
 
 
 def test_full_request_without_shelves_on_a_light_capture_is_requeued(tmp_path):
@@ -456,7 +456,7 @@ def test_full_request_without_shelves_on_a_light_capture_is_requeued(tmp_path):
 def test_publication_retry_does_not_record_a_requeued_row_as_saved():
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
-    assert 'requeued = settled == "requeued"' in source
+    assert 'requeued = isinstance(settled, str)' in source
     assert "if superseded or requeued:" in source
     start = source.index("def _retry_publication_one(")
     body = source[start:source.index("\ndef ", start + 10)]
@@ -500,7 +500,10 @@ def test_a_capture_that_stays_light_cannot_requeue_forever(tmp_path):
                 conn.execute("UPDATE pending_yoinks SET status='running' WHERE pending_id=?", (pid,))
             outcomes.append(db.mark_pending_succeeded(pid, "job", expected_status="running",
                                                       published={"item_id": "aaa_light", "light": True}))
-            if outcomes[-1] is True:
+            if outcomes[-1] != "requeued":
                 break
-        assert outcomes[:3] == ["requeued"] * 3 and outcomes[-1] is True
-        assert db.pending_status(pid) == "succeeded"
+        assert outcomes == ["requeued"] * 3 + ["light_only"]
+        assert db.pending_status(pid) == "failed"
+        with db.read_snapshot() as conn:
+            code = conn.execute("SELECT last_error_code FROM pending_yoinks WHERE pending_id=?", (pid,)).fetchone()[0]
+        assert code == "light_only"

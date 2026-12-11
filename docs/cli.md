@@ -168,7 +168,7 @@ Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their origina
 
 A video queued from a session keeps its `session_id`. When it finishes, Uoink adds it to that session. If you already closed the session, open its saved notes to see the video. Cancelling the session cancels its waiting videos.
 
-Each row includes its `queue_state` (waiting, running, done, failed or cancelled), shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. Bulk changes report `changed`, the number of rows affected.
+Each row includes its `queue_state` (waiting, running, done, failed or cancelled), shelf, detail, priority, source, attempt count, last error message and code, next retry, and creation, start and update times. A busy slot, network failure, 429 or bot check schedules another try. Five retryable failures end a list entry with `gave_up`. Permanent failures keep the save's code. A full request that only ever produces a light copy is retried three times, then ends failed with `light_only`. The light copy stays in your library on the shelves you asked for. Bulk changes report `changed`, the number of rows affected.
 
 Uoink backs up the library index before upgrading an existing queue. A helper from before 3.20 can still process its older video retries. It leaves the new queue entries for 3.20 to finish.
 

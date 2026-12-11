@@ -3841,7 +3841,8 @@ class Index:
         longer matches. Returns "requeued" when a full request produced only a
         light capture: the row goes back to pending with detail='full' and
         keeps its requested shelves for the real full pass. That is not a
-        finished save, so callers must not record it as one.
+        finished save, so callers must not record it as one. Returns "light_only"
+        when the requeues are used up: the row ends failed with that code.
 
         ``published`` is {"item_id": ..., "light": bool} for the capture this
         attempt actually published. Callers that know it pass it, so another
@@ -3870,10 +3871,20 @@ class Index:
                 elif shelves or needs_full:
                     match = capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
                     light = bool(match) and is_light_capture(self.get_yoink(match["item_id"]))
-                if match and needs_full and light and (entry["attempt_count"] or 0) < 3:
-                    db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL,"
-                               "attempt_count=attempt_count+1 WHERE pending_id=?", (pending_id,))
-                    return "requeued"
+                if match and needs_full and light:
+                    if (entry["attempt_count"] or 0) < 3:
+                        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL,"
+                                   "attempt_count=attempt_count+1 WHERE pending_id=?", (pending_id,))
+                        return "requeued"
+                    # Out of tries: say so. The light copy stays in the library
+                    # with its shelves; the full request ends as a failure.
+                    if shelves:
+                        capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
+                    db.execute("UPDATE pending_yoinks SET status='failed',succeeded_job_id=NULL,last_error=?,"
+                               "last_error_code='light_only' WHERE pending_id=?",
+                               ("Only a light copy could be saved. The full save did not work after 3 tries.",
+                                pending_id))
+                    return "light_only"
                 if match and shelves:
                     capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
                     db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
