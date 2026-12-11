@@ -19507,11 +19507,105 @@ _SAVES_BACKOFF = (60, 300, 900)
 _saves_capture_lock = threading.Lock()
 
 
+_X_REPAIR_LOCK_WAIT_SEC = 5
+
+
+def _x_save_lock_key(tweet_id) -> str:
+    return f"x-thread:{int(tweet_id)}"
+
+
+def _x_repair_identity_lock(row):
+    url = x_text_repair._url_of(row)
+    tweet_id = x_extractor.tweet_id_from_url(url)
+    if not tweet_id and row.get("sidecar_path"):
+        sidecar = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"]))
+        tweet_id = x_extractor.tweet_id_from_url(x_text_repair._url_of({}, sidecar))
+    if not x_extractor.is_post_id(tweet_id):
+        raise ValueError("The saved X post has no status ID.")
+    lock = source_subscriptions.CaptureLock.acquire(
+        DATA_ROOT, _x_save_lock_key(tweet_id), timeout=_X_REPAIR_LOCK_WAIT_SEC)
+    if lock is None:
+        raise source_subscriptions.CaptureOwnershipUnavailable("Another save of this X post is still running.")
+    return lock
+
+
+def _extract_and_save_x_thread(url, options, *, topic=None):
+    """Hold the post's lock from before the first request through the thread write."""
+    tweet_id = x_extractor.tweet_id_from_url(url)
+    if not x_extractor.is_post_id(tweet_id):
+        return x_extractor.extract_x_thread(url, **options), None
+    lock = source_subscriptions.CaptureLock.try_acquire(DATA_ROOT, _x_save_lock_key(tweet_id))
+    if lock is None:
+        raise source_subscriptions.CaptureOwnershipUnavailable(
+            "Another save of this X post is still running. Try again in a moment.")
+    with lock:
+        result = x_extractor.extract_x_thread(url, **options)
+        if not result.get("ok") or result.get("source_type") == x_article_extractor.SOURCE_TYPE:
+            return result, None
+        return result, _persist_x_thread(result, topic=topic)
+
+
 def _persist_x_thread(result: dict, *, topic: str | None = None):
-    return page_extractor.persist_page_yoink(
-        _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
-        source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
-        topic_classifier=_route_topic)
+    """Merge and write the thread while the caller holds its cross-process lock."""
+    tweet_id = x_extractor.tweet_id_from_url(result.get("url") or "")
+    with _corpus_update_lock:
+        existing_url, saved = _saved_x_thread(tweet_id)
+        if existing_url and existing_url != result.get("url"):
+            result["url"] = existing_url  # same item, even if the handle's spelling changed
+        try:
+            fuller = x_extractor.keep_fuller(result, saved)
+        except Exception:  # an odd earlier save never blocks a new one
+            log.warning("x thread re-save: earlier save not merged", exc_info=True)
+            fuller = result
+        if fuller is not result:
+            result.clear()
+            result.update(fuller)
+        return page_extractor.persist_page_yoink(
+            _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
+            source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
+            topic_classifier=_route_topic)
+
+
+def _x_save_completeness(result: dict) -> dict:
+    """The keys an X post save answers with to say how complete it is:
+    text_cut_off (null, or the reader's {reason, open_url}), cut_off_reason,
+    posts_saved, later_posts_checked and a plain notice (null when whole)."""
+    return {"text_cut_off": result.get("text_cut_off") or None,
+            "cut_off_reason": result.get("cut_off_reason"),
+            "posts_saved": result.get("posts_saved", result.get("tweets_captured", 0)),
+            "later_posts_checked": bool(result.get("later_posts_checked")),
+            "notice": result.get("notice")}
+
+
+def _saved_x_thread(tweet_id) -> tuple[str | None, dict | None]:
+    """(link, sidecar) of the x_thread item already saved for this post id,
+    or (None, None). Found by the post id, so a handle spelled another way
+    still reaches the same item."""
+    if not x_extractor.is_post_id(tweet_id):
+        return None, None
+    try:
+        with _get_index().read_snapshot() as conn:
+            rows = conn.execute(
+                "SELECT video_id, metadata_json, sidecar_path FROM yoinks WHERE source_type=? "
+                "AND deleted_at IS NULL AND metadata_json LIKE ? ORDER BY yoinked_at",
+                (x_extractor.SOURCE_TYPE, f"%/status/{tweet_id}%")).fetchall()
+        for row in rows:
+            try:
+                url = json.loads(row["metadata_json"] or "{}").get("url")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not isinstance(url, str) or x_extractor.tweet_id_from_url(url) != str(tweet_id):
+                continue
+            if row["video_id"] != "x_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:11]:
+                continue
+            try:
+                saved = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"])) if row["sidecar_path"] else None
+            except Exception:  # an unreadable earlier save keeps its item, not its text
+                saved = None
+            return url, saved if isinstance(saved, dict) else None
+    except Exception:
+        log.warning("x thread re-save: earlier save not found", exc_info=True)
+    return None, None
 
 
 def _persist_x_article(result: dict, *, topic: str | None = None):
@@ -19650,7 +19744,8 @@ def _get_x_text_repair_job():
         if _x_text_repair_job is None:
             _x_text_repair_job = x_text_repair.RepairJob(
                 data_root=DATA_ROOT, index_getter=_get_index, fxtwitter_getter=_fxtwitter_switch_on,
-                corpus_lock=_corpus_update_lock, persist_article=_persist_x_article)
+                corpus_lock=_corpus_update_lock, identity_lock=_x_repair_identity_lock,
+                persist_article=_persist_x_article)
         return _x_text_repair_job
 
 
@@ -19721,6 +19816,9 @@ def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
             return _handler_reply(handler, handler._handle_extract, body)
         return status, text
     saved = {k: text.get(k) for k in ("video_id", "title", "tweets_captured")}
+    # 3.20: the text save says how complete it is, also beside a saved video.
+    saved.update({k: text[k] for k in ("text_cut_off", "cut_off_reason", "posts_saved",
+                                       "later_posts_checked", "notice") if k in text})
     video_url = x_extractor.video_post_url(text.get("metadata"), body["url"])
     if video_url:
         video_status, video = _capture_x_video(handler, body, video_url)
@@ -19795,8 +19893,8 @@ def _saves_capture_one(now=None) -> bool:
                 # A bookmarked post that is cut off, or only links to an X
                 # Article, keeps what X gave (marked cut off) unless the
                 # FxTwitter opt-in can fetch the rest.
-                result = x_extractor.extract_x_thread(
-                    item["url"], **_x_fxtwitter_kwargs(_read_settings() or {}))
+                result, video_id = _extract_and_save_x_thread(
+                    item["url"], _x_fxtwitter_kwargs(_read_settings() or {}), topic=folder)
                 if result.get("ok") and result.get("source_type") == x_article_extractor.SOURCE_TYPE:
                     video_id = page_extractor.persist_page_yoink(
                         _get_index(), result, data_root=DESKTOP_ROOT,
@@ -19804,7 +19902,6 @@ def _saves_capture_one(now=None) -> bool:
                         subfolder="X", slug_prefix="x-article",
                         topic=folder, topic_classifier=_route_topic)
                 elif result.get("ok"):
-                    video_id = _persist_x_thread(result, topic=folder)
                     if video_id:
                         _save_x_video_poster(video_id, result)
                 else:
@@ -25903,25 +26000,24 @@ class Handler(BaseHTTPRequestHandler):
         if dom_post:
             options["dom_post"] = dom_post
             _remember_dom_post(dom_post)
-        result = x_extractor.extract_x_thread(url, **options)
+        try:
+            result, video_id = _extract_and_save_x_thread(url, options, topic=shelf)
+        except source_subscriptions.CaptureOwnershipUnavailable as exc:
+            return self._send_json(503, {"ok": False, "code": "busy", "error": str(exc)})
+        except Exception:
+            log.exception("/extract/x save failed")
+            return self._send_json(500, {
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
         if not result.get("ok"):
             log.info("POST /extract/x -> %s", result.get("code"))
-            return self._send_json(200, {
-                "ok": False, "error": result.get("error"),
-                "code": result.get("code")})
+            return self._send_json(200, {k: result[k] for k in ("ok", "error", "code", "retry_after_seconds")
+                                         if k in result})
         if result.get("source_type") == x_article_extractor.SOURCE_TYPE:
             # A post that only links to an X Article, read with the user's
             # FxTwitter opt-in: it lands like an extension Article capture.
             if shelf:
                 _remember_capture_shelf(result["url"], shelf, by_hand=body.get("shelf") is not None)
             return self._handle_extract_x_article_result(result, shelf)
-        try:
-            video_id = _persist_x_thread(result, topic=shelf)
-        except Exception:
-            log.exception("/extract/x persist failed")
-            return self._send_json(500, {
-                "ok": False,
-                "code": "save_failed", "error": "Captured the posts but couldn't save them locally."})
         if not video_id:
             return self._send_json(500, {
                 "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
@@ -25934,10 +26030,9 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "tweets_captured": result.get("tweets_captured", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: how complete the save is, for people and agents alike.
+            **_x_save_completeness(result),
         }
-        if result.get("text_cut_off"):
-            # Saved what X gave. The caller shows the two ways to get the rest.
-            reply["text_cut_off"] = result["text_cut_off"]
         return self._send_json(200, reply)
 
     @uoink_usage.capture("x", response=True)
@@ -25986,6 +26081,10 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "image_count": result.get("image_count", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: the same completeness keys as an X post save. The whole
+            # Article body is in this save.
+            "text_cut_off": None, "cut_off_reason": None, "posts_saved": 1,
+            "later_posts_checked": False, "notice": None,
         })
 
     @uoink_usage.capture("note", response=True)

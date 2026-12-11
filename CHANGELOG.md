@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. A YouTube video costs one request, and YouTube lookups wait out a bot-check pause instead of sending anything.
 - An outlier score, views divided by subscribers (counting a channel under 1,000 subscribers as 1,000), shows on `uoink check` results and on research candidates. `uoink research --sort outlier` lists and captures the highest first.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
+- With the FxTwitter switch on, saving any post of an X thread also saves the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
+- An X post save says how complete it is: `posts_saved`, `cut_off_reason`, `later_posts_checked` and a plain `notice` that says what is missing and how to get it.
 
 ### Fixed
 
@@ -42,6 +44,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `uoink status` shows when the helper will try YouTube again after a bot check.
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
+- `uoink_x` now uses your FxTwitter setting like the dashboard does, so an agent gets the same full text.
+- Saving an X post again updates the same item, even if the handle is spelled another way. Text X cut short this time never replaces fuller saved text, and an edited post takes its new words.
+- Re-saving an X thread keeps earlier posts if X returns 404 for a parent. A confirmed removal ends the chain.
+- X thread saves check the author and clean third-party text and quotes before writing the Markdown.
+- A second save of the same X post returns `busy` before fetching. Video downloads can run alongside text saves.
+- A temporary X server error, timeout or rate limit can be retried. When X gives a wait time, the CLI and agents include it.
+- If a thread omits the pasted post, Uoink can still capture an earlier post's video and skips videos from later posts.
+- An X Article link sent to `uoink_x` or `uoink_url` says right away to open it on X and click Uoink this article.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
 - Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.
 - `uoink capture` and the `uoink_url` tool save an X post's text instead of failing with "This X post has no video to save". A post with a video saves the text and the video, like the dashboard paste box.

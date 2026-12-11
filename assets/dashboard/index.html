@@ -6863,7 +6863,7 @@
               <p class="setting-copy">From a pasted link, X gives Uoink only the first 280 or so characters of a long post and none of an X Article. Saving from the open post with the extension reads the whole text from your own page and hands it to Uoink on this computer. Like any X save, Uoink still asks X for the post by its ID to get its links and media.</p>
               <label class="inline-row"><input id="fxtwitterToggle" type="checkbox" data-reveal-focus aria-describedby="fxtwitterToggleSaveStatus fxtwitterCopy"> Get full long posts and Articles through FxTwitter</label>
               <div class="setting-feedback"><span class="setting-status" id="fxtwitterToggleSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="fxtwitterToggleSaveRetry" type="button" data-setting-retry="fxtwitterToggle">Retry save</button></div>
-              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When this is on and X cuts a post short, Uoink asks FxTwitter for that one post. FxTwitter sees the post's ID and your computer's internet address, never your library or your X account.</p>
+              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When this is on, each X post you save asks FxTwitter for its thread, by the post's ID. Uoink may also ask, by ID, for a post in it that X cut short. Only post IDs are sent. FxTwitter sees them and your computer's internet address, never your library or your X account.</p>
             </div>
 
             <div class="setting-block" id="rediscover-shelves">
@@ -10223,7 +10223,7 @@
       open.href = openUrl;
       open.textContent = article ? "Open the Article on X" : "Open the post on X";
       document.getElementById("yoinkXCutOffStatus").textContent = xCutOff.message
-        || (fxOn ? "" : "FxTwitter is a free community service. Turning it on lets Uoink send it the ID of a post X cut short.");
+        || (fxOn ? "" : "FxTwitter is a free community service. Turning it on lets Uoink send it the ID of each X post you save.");
     }
 
     // The fix runs in the helper's background worker. Ask how it went
@@ -13319,13 +13319,24 @@
     function xPostVideoUrl(data, url) {
       // Same rule as x_extractor.video_post_url and UoinkUI.xVideoPostUrl.
       const meta = (data && data.metadata) || {};
-      const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
+      const saved = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
       const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
         && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
-      // A video in the post it quotes: the video capture saves it from the pasted link.
-      if (!meta.has_video) return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+      const pasted = (String(url).match(/\/status(?:es)?\/(\d+)/i) || [])[1] || "";
+      // A saved thread can hold later posts too: only the pasted post and
+      // the posts before it decide the video.
+      const at = saved.findIndex((post) => post && String(post.id) === pasted);
+      let posts = at >= 0 ? saved.slice(0, at + 1) : saved;
+      if (pasted && saved.length && at < 0) {
+        if (pasted.length > 25) return "";
+        posts = saved.filter((post) => post && /^\d{1,25}$/.test(String(post.id)) && BigInt(post.id) < BigInt(pasted));
+        if (!posts.length) return "";
+      }
       const withVideo = posts.filter(hasVideo);
-      const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+      // A video in the post it quotes: the video capture saves it from the pasted link.
+      if (!meta.has_video || (posts.length && !withVideo.length)) {
+        return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+      }
       if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
       const holder = withVideo[withVideo.length - 1];
       const link = String(holder.url || "");
