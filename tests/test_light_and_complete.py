@@ -10,7 +10,7 @@ import library_lookup
 import server
 import uoink_cli as cli
 import uoink_mcp_tools as tools
-from tests.test_agent_has import library
+from tests.test_agent_has import RD as RD_HAS, WEB as WEB_HAS, library
 from tests.test_agent_saves import PAGE, X, YT, helper, media, offline
 from tests.test_mcp_has import env, stdio
 from tests.test_shelf_hand_set import page_result
@@ -44,6 +44,8 @@ def video_fixture(video_env, monkeypatch):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(comments), "")
         if "--write-info-json" in cmd:
             env.calls.append(cmd)
+            if env.behaviour.get("comments_worker_fails"):
+                raise subprocess.CalledProcessError(1, cmd, stderr=b"comments unavailable")
             template = Path(cmd[cmd.index("-o") + 1])
             (template.parent / "showep00001_yoink_comments.info.json").write_text(
                 json.dumps({"comments": comments}), encoding="utf-8")
@@ -164,6 +166,17 @@ def test_resave_preserves_full_artifacts(video_fixture):
     assert {name: after[name] for name in full} == full
 
 
+@pytest.mark.parametrize("stored", ["", "{not json", None])
+def test_light_resave_of_legacy_row_with_bad_metadata(video_fixture, stored):
+    env, folder, save = video_fixture
+    save("full")
+    with env.idx.write_transaction() as conn:
+        conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (stored, "showep00001"))
+    save("agent_light")
+    meta = json.loads(env.idx.get_yoink("showep00001")["metadata_json"])
+    assert meta["has_transcript_words"] is True
+
+
 def test_full_adds_to_light(video_fixture):
     env, folder, save = video_fixture
     light = save("agent_light")
@@ -176,6 +189,23 @@ def test_full_adds_to_light(video_fixture):
     assert files["top-comments.json"] == before["top-comments.json"]
     assert "screenshots/shot_0001.jpg" in files and "thumbnail.jpg" in files
     assert "showep00001_yoink_comments.info.json" in files
+
+
+@pytest.mark.parametrize("refetch", ["fails", "works"])
+def test_full_after_light_keeps_comments_until_refetched(video_fixture, refetch):
+    env, folder, save = video_fixture
+    light = save("agent_light")
+    assert len(light["comments"]) == 20
+    env.behaviour["comments_worker_fails"] = refetch == "fails"
+    full = save("full")
+    corpus = (folder / "episode.md").read_text(encoding="utf-8")
+    comments = corpus.split(server.COMMENTS_START_MARK, 1)[1].split(server.COMMENTS_END_MARK, 1)[0]
+    assert full["comments_status"] == "fetched"
+    if refetch == "fails":
+        assert full["comments"] == light["comments"]
+        assert "> Comment 26" in comments and "> Comment 7" in comments and "> Comment 6" not in comments
+    else:
+        assert len(full["comments"]) == 27 and "> Comment 0" in comments
 
 
 def test_light_keeps_existing_asr_settings(video_fixture, monkeypatch):
@@ -203,18 +233,70 @@ def test_empty_caption_is_offered_by_backfill(video_fixture, monkeypatch):
     assert [item["key"] for item in server._transcript_backfill_scan()["items"]] == ["showep00001"]
 
 
-def test_backfill_checks_legacy_caption_health(video_fixture):
+SPOKEN = ("welcome back to the show", "today we talk about tide pools")
+
+
+def _legacy_empty_cue_markdown(md, layout):
+    """The corpus a pre-3.20 save left for a caption track of empty cues."""
+    if layout == "media":  # Phase 6 renderer: the cue headings stay, the text line is blank
+        for line in SPOKEN:
+            assert md.count(f"\n{line}\n") == 1
+            md = md.replace(f"\n{line}\n", "\n\n")
+        return md
+    start, end = server._corpus_transcript_bounds(md)  # v1 renderer: "[0:00] " lines
+    return md[:start] + "## Transcript\n\n[0:01] \n[0:03] \n\n" + md[end:]
+
+
+@pytest.mark.parametrize("layout", ["media", "v1"])
+def test_backfill_checks_legacy_caption_health(video_fixture, layout):
     env, folder, save = video_fixture
     save("full")
     sidecar_path = folder / "episode.json"
     sidecar = json.loads(sidecar_path.read_bytes())
     sidecar["transcript"] = [{"start": 0, "end": 2, "text": ""}]
     sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
-    (folder / "episode.md").write_text("## Transcript\n", encoding="utf-8")
+    corpus = folder / "episode.md"
+    md = corpus.read_text(encoding="utf-8")
+    assert server._corpus_has_words(md)
+    corpus.write_text(_legacy_empty_cue_markdown(md, layout), encoding="utf-8")
     with env.idx.write_transaction() as conn:
         conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
                      (json.dumps({"url": URL}), "showep00001"))
-    assert [item["key"] for item in server._transcript_backfill_scan()["items"]] == ["showep00001"]
+        # An empty cue indexed no spoken text either.
+        conn.execute("UPDATE citations SET text='' WHERE video_id=? AND kind='transcript_chunk'",
+                     ("showep00001",))
+    item, = server._transcript_backfill_scan()["items"]
+    assert item["key"] == "showep00001"
+    assert server._transcript_backfill_apply(item, [(0., 2., "Fresh words")], "asr") == "applied"
+    assert server._corpus_has_words(corpus.read_text(encoding="utf-8"))
+
+
+def test_backfill_scan_skips_indexed_words_without_opening_sidecars(video_fixture, monkeypatch):
+    env, folder, save = video_fixture
+    save("full")
+    with env.idx.write_transaction() as conn:
+        conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
+                     (json.dumps({"url": URL}), "showep00001"))
+        spoken = conn.execute("SELECT count(*) FROM citations WHERE video_id=? AND kind='transcript_chunk' "
+                              "AND trim(text) <> ''", ("showep00001",)).fetchone()[0]
+    assert spoken
+    opened = []
+    read = server.read_checked_json
+    monkeypatch.setattr(server, "read_checked_json", lambda root, path, *a, **kw: (
+        opened.append(Path(path).name), read(root, path, *a, **kw))[1])
+    assert server._transcript_backfill_scan()["items"] == []
+    assert "episode.json" not in opened
+
+
+def test_corpus_words_need_text_after_the_stamp():
+    assert server._corpus_has_words("## Transcript\n\n[0:01] Words here\n\n---\n")
+    assert not server._corpus_has_words("## Transcript\n\n[0:01]   \n\n---\n")
+    assert server._corpus_has_words("## Transcript\n\n### Chapter: Intro (0:00)\n\n[0:00] Hi\n\n---\n")
+    phase6 = ("## Chapters\n\n- [0:00](https://example.test): Intro\n\n## Transcript\n\n"
+              "Speaker labels: diarization off\n\n### [00:00:00.000–00:00:02.000](https://example.test)\n\n"
+              "**Speaker provenance:** source metadata (fixture).\n\n{text}\n\n---\n")
+    assert server._corpus_has_words(phase6.format(text="Spoken words."))
+    assert not server._corpus_has_words(phase6.format(text="  "))
 
 
 def test_light_publication_retry_keeps_request_budget(video_fixture):
@@ -234,7 +316,7 @@ def test_generic_light_reads_caption_text_and_full_keeps_it(helper, monkeypatch)
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
     monkeypatch.setattr(server, "_capture_caption_entries",
                         lambda *a, **kw: ([(0, 9, "Words from the film.")], "uploaded", None))
-    for detail in ("full", "light", "full"):
+    for detail in ("light", "full"):
         result = tools.call_tool("uoink_url", {"url": url, "detail": detail})
         assert result["ok"], result
         if detail == "light":
@@ -259,6 +341,112 @@ def test_generic_light_preserves_stored_words_when_captions_disappear(helper, mo
     assert "Archived words." in Path(row["corpus_path"]).read_text(encoding="utf-8")
 
 
+GENERIC = "https://video.example.test/fixture-talk"
+
+
+@pytest.fixture
+def generic(helper, monkeypatch):
+    """The /extract/any generic path with recorded caption requests."""
+    state = {"meta": {"title": "Fixture talk", "description": "A talk."}, "captions": [], "cues": [],
+             "caption_calls": 0}
+    monkeypatch.setattr(server, "_fetch_metadata", lambda url, **kw: dict(state["meta"]))
+    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+    monkeypatch.setattr(server, "_read_settings", lambda: {"asr_fallback_enabled": False})
+    monkeypatch.setattr(server, "_extract_generic_transcript", lambda meta: [dict(c) for c in state["cues"]])
+
+    def captions(*a, **kw):
+        state["caption_calls"] += 1
+        return list(state["captions"]), "uploaded", None
+    monkeypatch.setattr(server, "_capture_caption_entries", captions)
+
+    def save(detail):
+        result = tools.call_tool("uoink_url", {"url": GENERIC, "detail": detail})
+        if not result["ok"]:
+            return result, None, None
+        row = helper.get_yoink(result["item_id"])
+        sidecar = json.loads(Path(row["sidecar_path"]).read_text(encoding="utf-8"))
+        return result, sidecar, json.loads(row["metadata_json"])
+    state["save"] = save
+    return state
+
+
+def _cues(*texts):
+    return [{"start": n, "end": n + 1, "text": text} for n, text in enumerate(texts)]
+
+
+def test_generic_light_resave_keeps_a_full_save(generic):
+    generic["cues"] = _cues("One.", "[Music]", "Two.", "Three.")
+    full, before, _ = generic["save"]("full")
+    assert [c["text"] for c in before["transcript"]] == ["One.", "Two.", "Three."]
+    assert before["held_transcript_lines"]
+    folder = Path(full["folder"])
+    files = _files(folder)
+    generic["captions"] = [(0, 1, "Only one.")]
+    generic["meta"]["comments"] = [{"id": "1", "text": "A comment", "like_count": 1}]
+    light, after, meta = generic["save"]("light")
+    assert light["ok"] and light["item_id"] == full["item_id"] and light["completeness"] == "complete"
+    assert generic["caption_calls"] == 0  # words are stored, so no caption request
+    assert after["transcript"] == before["transcript"]
+    assert after["held_transcript_lines"] == before["held_transcript_lines"]
+    assert "long_video_mode" not in after and "long_video_mode" not in meta
+    changed = _files(folder)
+    assert {name: changed[name] for name in files} == files
+    assert json.loads(changed["top-comments.json"])[0]["text"] == "A comment"
+
+
+def test_generic_light_resave_fills_missing_words(generic):
+    generic["cues"] = _cues("[Music]")
+    full, before, _ = generic["save"]("full")
+    assert full["completeness"] != "complete"
+    generic["captions"] = [(0, 1, "Spoken at last.")]
+    light, after, meta = generic["save"]("light")
+    assert light["completeness"] == "complete" and generic["caption_calls"] == 1
+    assert [c["text"] for c in after["transcript"]] == ["Spoken at last."]
+    # The shared backfill writer keeps the old held lines in the Restore backup.
+    assert before["held_transcript_lines"] and after["transcript_backup"]
+    assert "long_video_mode" not in after and "long_video_mode" not in meta
+
+
+def test_generic_light_resave_keeps_comments(generic):
+    generic["captions"] = [(0, 1, "Light words.")]
+    generic["meta"]["comments"] = [{"id": str(n), "text": f"Comment {n}", "like_count": n} for n in range(5)]
+    _, first, _ = generic["save"]("light")
+    assert len(first["comments"]) == 5 and first["long_video_mode"] == "agent_light"
+    generic["meta"]["comments"] = generic["meta"]["comments"][:2]
+    generic["captions"] = []
+    _, again, _ = generic["save"]("light")
+    assert again["comments"] == first["comments"] and again["transcript"] == first["transcript"]
+
+
+@pytest.mark.parametrize("new_cues, kept", [(_cues("New full words."), False), ([], True)])
+def test_generic_full_after_light_is_full(generic, new_cues, kept):
+    generic["captions"] = [(0, 1, "Light words.")]
+    generic["meta"]["comments"] = [{"id": "1", "text": "A comment", "like_count": 1}]
+    _, light, light_meta = generic["save"]("light")
+    assert light["long_video_mode"] == light_meta["long_video_mode"] == "agent_light"
+    generic["cues"] = new_cues
+    generic["meta"].pop("comments")
+    result, full, meta = generic["save"]("full")
+    assert result["ok"] and result["detail"] == "full" and result["completeness"] == "complete"
+    assert "long_video_mode" not in full and "long_video_mode" not in meta
+    assert [c["text"] for c in full["transcript"]] == (["Light words."] if kept else ["New full words."])
+    assert full["comments"] == light["comments"]
+
+
+def test_generic_light_stall_is_retryable(generic, monkeypatch, helper):
+    monkeypatch.setattr(server, "_light_transcript", lambda *a, **kw: (
+        [], None, {"status": "failed", "stopped": True, "error": "Transcription stopped making progress."}))
+    result, _, _ = generic["save"]("light")
+    assert not result["ok"] and result["retryable"] and "Transcription stopped" in result["error"]
+    assert not helper.list_capture_sources()
+    generic["cues"] = _cues("[Music]")
+    full, before, _ = generic["save"]("full")
+    files = _files(Path(full["folder"]))
+    result, _, _ = generic["save"]("light")
+    assert not result["ok"] and result["retryable"]
+    assert _files(Path(full["folder"])) == files
+
+
 @pytest.mark.parametrize("tool", ["uoink_video", "uoink_url"])
 @pytest.mark.parametrize("setting,explicit,expected", [
     (None, None, "full"), ("light", None, "light"), ("light", "full", "full"),
@@ -280,6 +468,21 @@ def test_agent_video_detail(media, monkeypatch, tool, setting, explicit, expecte
     assert modes == ["agent_light" if expected == "light" else "full"]
 
 
+def test_explicit_long_video_mode_beats_agent_setting(media, monkeypatch):
+    server.SETTINGS_PATH.write_text(json.dumps({"agent_default_detail": "light"}), encoding="utf-8")
+    modes = []
+    save = server._run_extraction
+
+    def record(*args, **kwargs):
+        modes.append(kwargs.get("long_video_mode", "full"))
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_run_extraction", record)
+    reply = tools.call_tool("uoink_url", {"url": YT, "long_video_mode": "lite"})
+    assert reply["ok"] and reply["detail"] == "full"
+    assert modes == ["lite"]
+
+
 def test_capture_light_and_queue(media, monkeypatch, helper, capsys):
     monkeypatch.setattr(cli, "backend", lambda: server)
     media.busy = "A fixture save holds the slot."
@@ -287,6 +490,25 @@ def test_capture_light_and_queue(media, monkeypatch, helper, capsys):
     queued = json.loads(capsys.readouterr().out)
     assert queued["queued"] and queued["detail"] == "light"
     assert helper.get_pending(queued["pending_id"])["long_video_mode"] == "agent_light"
+
+
+def test_queued_answer_reports_the_saved_row_or_none(media, helper):
+    media.busy = "A fixture save holds the slot."
+    first = tools.call_tool("uoink_video", {"url": YT})
+    assert first["queued"] and (first["completeness"], first["missing"]) == ("none", [])
+    media.busy = None
+    saved = tools.call_tool("uoink_video", {"url": YT})
+    with helper.write_transaction() as conn:  # the fixture's save has words
+        conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
+                     (json.dumps({"url": YT, "has_transcript_words": True}), saved["item_id"]))
+    media.busy = "A fixture save holds the slot."
+    again = tools.call_tool("uoink_video", {"url": YT, "detail": "light"})
+    assert again["queued"] and (again["completeness"], again["missing"]) == ("complete", [])
+
+
+def test_failed_answer_without_a_row_is_none(media):
+    failed = tools.call_tool("uoink_video", {"url": YT, "shelf": "   "})
+    assert not failed["ok"] and (failed["completeness"], failed["missing"]) == ("none", [])
 
 
 def test_overlapping_full_upgrade_owns_the_extraction_slot(helper, monkeypatch):
@@ -323,17 +545,44 @@ def test_agent_detail_setting_on_upgrade():
     assert server._normalize_settings({"agent_default_detail": "light"})["agent_default_detail"] == "light"
 
 
-def test_has_complete_retries_an_old_video(library, capsys):
+def test_has_complete_leaves_an_unjudged_old_video_alone(library, capsys):
     assert cli.main(["has", YT]) == 0
     ordinary = json.loads(capsys.readouterr().out)
-    assert cli.main(["has", YT, "--complete"]) == 3
+    assert cli.main(["has", YT, "--complete"]) == 0
+    complete = json.loads(capsys.readouterr().out)
+    assert cli.main(["has", YT, "--strict"]) == 3
     strict = json.loads(capsys.readouterr().out)
-    assert ordinary["results"] == strict["results"]
+    assert ordinary["results"] == complete["results"] == strict["results"]
     item = strict["results"][0]
-    assert item["saved"] and not item["complete"]
+    assert item["saved"] and item["complete"] is None
     assert item["items"][0]["completeness"] == "unknown"
-    assert ordinary["summary"]["missing"] == 0
-    assert strict["summary"]["missing"] == strict["summary"]["partial"] == 1
+    for answer in (ordinary, complete):
+        assert answer["summary"]["missing"] == answer["summary"]["partial"] == 0
+        assert answer["summary"]["unknown"] == 1
+    assert strict["summary"]["missing"] == strict["summary"]["unknown"] == 1
+
+
+def test_has_summary_adds_up(library, capsys):
+    import index
+    with index.Index.open(library) as db, db.write_transaction() as conn:
+        for vid, meta in [("abcdefghijk", {"has_transcript_words": True}),
+                          ("web_id", {"url": WEB_HAS, "has_body": False})]:
+            conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (json.dumps(meta), vid))
+    links = [YT, WEB_HAS, RD_HAS, "https://example.test/never-saved"]
+    expected = {(): (3, 1), ("--complete",): (2, 2), ("--strict",): (1, 3)}
+    for flags, (saved, missing) in expected.items():
+        assert cli.main(["has", *links, *flags]) == 3
+        answer = json.loads(capsys.readouterr().out)
+        assert [r["complete"] for r in answer["results"]] == [True, False, None, False]
+        assert [r["saved"] for r in answer["results"]] == [True, True, True, False]
+        summary = answer["summary"]
+        assert (summary["saved"], summary["missing"], summary["partial"], summary["unknown"]) == (
+            saved, missing, 1, 1)
+        assert summary["checked"] == summary["saved"] + summary["missing"] == 4
+    for links, flags, code in [([YT, RD_HAS], ["--complete"], 0), ([YT, RD_HAS], ["--strict"], 3),
+                               ([YT, WEB_HAS], ["--complete"], 3), ([YT, WEB_HAS], [], 0)]:
+        assert cli.main(["has", *links, *flags]) == code
+        capsys.readouterr()
 
 
 def test_light_and_complete_stdio(stdio):
@@ -341,12 +590,29 @@ def test_light_and_complete_stdio(stdio):
     schemas = {item["name"]: item["inputSchema"]["properties"] for item in listing}
     for name in ("uoink_video", "uoink_url"):
         assert set(schemas[name]["detail"]["enum"]) == {"full", "light"}
-    args = {"urls": [YT], "complete_only": True}
-    reply = stdio.request(12, "tools/call", {"name": "uoink_has", "arguments": args})["result"]
-    assert not reply["isError"]
-    result = json.loads(reply["content"][0]["text"])
-    assert result["results"][0]["saved"] and not result["results"][0]["complete"]
-    assert result["summary"]["missing"] == result["summary"]["partial"] == 1
+    assert schemas["uoink_has"]["strict"]["type"] == "boolean"
+    for request_id, extra, missing in [(12, {}, 0), (13, {"strict": True}, 1)]:
+        args = {"urls": [YT], "complete_only": True, **extra}
+        reply = stdio.request(request_id, "tools/call", {"name": "uoink_has", "arguments": args})["result"]
+        assert not reply["isError"]
+        result = json.loads(reply["content"][0]["text"])
+        assert result["results"][0]["saved"] and result["results"][0]["complete"] is None
+        assert result["summary"]["missing"] == missing and result["summary"]["unknown"] == 1
+
+
+def test_docs_name_every_completeness_value_and_exit_3():
+    root = Path(__file__).resolve().parents[1]
+    reference = (root / "docs/cli.md").read_text(encoding="utf-8")
+    row = next(line for line in reference.splitlines() if line.startswith("| `completeness` |"))
+    enum = tools.OUTPUT_SCHEMAS["uoink_note"]["properties"]["completeness"]["enum"]
+    assert set(enum) == {"complete", "partial", "empty", "unknown", "none"}
+    assert all(f"`{value}`" in row for value in enum)
+    assert "Every `uoink_video` and `uoink_url` answer carries `detail`" in reference
+    assert "--strict" in reference and "`checked` is `saved` plus `missing`" in reference
+    for path in ("skills/uoink", "agent-kit/skills/uoink", "agent-kit/plugins/uoink/skills/uoink"):
+        skill = (root / path / "SKILL.md").read_text(encoding="utf-8")
+        assert "with `--complete`, also a link with only partial or empty saves" in skill
+        assert "with `--strict`" in skill
 
 
 def assert_saved_facts(result, url, expected, missing, tmp_path, monkeypatch):
@@ -376,6 +642,15 @@ def test_page_body_without_generated_title(helper, tmp_path, monkeypatch, body, 
     ("A reply", {"x_capture": {"posts": [{"text": "A reply", "missing_parent":
                                           {"id": "1001", "reason": "outside same-author scope"}}]}},
      "complete", []),
+    ("", {"x_capture": {"posts": [{"text": "", "media": [{"type": "photo"}], "quote": None,
+                                   "attachments": {}}]}}, "complete", []),
+    ("", {"x_capture": {"posts": [{"text": "", "media": [], "quote": None,
+                                   "attachments": {"poll": {"options": ["Yes", "No"]}}}]}}, "complete", []),
+    ("", {"x_capture": {"posts": [{"text": "", "media": [], "quote": None,
+                                   "attachments": {"card": {"title": "Fixture card"}}}]}}, "complete", []),
+    ("A long post", {"x_capture": {"posts": [{"text": "A long post"}]},
+                     "x_text": {"long_post": True, "text_completeness": "unknown", "quote_complete": True}},
+     "partial", ["thread"]),
 ])
 def test_thread_facts_survive_lookup(helper, tmp_path, monkeypatch, text, metadata, status, missing):
     monkeypatch.setattr(server.x_extractor, "extract_x_thread", lambda url, **kw: {
@@ -421,6 +696,19 @@ def test_legacy_page_facts_do_not_open_sidecar(helper, tmp_path, monkeypatch):
     assert (item["completeness"], item["missing"]) == ("unknown", [])
 
 
+def test_podcast_blank_cue_never_reaches_the_index():
+    """episode_to_corpus sets has_transcript_words from segments this loader
+    returns, and the loader refuses a blank cue, so a blank-only episode is
+    never published as having words."""
+    import podcasts
+    blank = json.dumps({"segments": [{"start": 0, "end": 1, "text": "   "}]}).encode()
+    with pytest.raises(ValueError, match="invalid timing or text"):
+        podcasts._transcript_from_bytes(blank)
+    _, segments = podcasts._transcript_from_bytes(
+        json.dumps({"segments": [{"start": 0, "end": 1, "text": " Spoken. "}]}).encode())
+    assert [s["text"] for s in segments] == ["Spoken."]
+
+
 @pytest.mark.parametrize("kind", ["video", "short_video", "episode"])
 def test_indexed_media_words(kind):
     row = {"source_type": kind, "metadata_json": json.dumps({"has_transcript_words": False})}
@@ -436,6 +724,15 @@ def test_thread_without_posts_or_comments(helper, kind, engine, header, section)
     md = f"# {title}\n\n{header}\n\n**Source:** {PAGE}\n\n## Top comments\n\n{section}\n"
     extracted = {**page_result(PAGE, title, md), "metadata": {"comments_captured": 0},
                  "extraction_engine": engine}
+    item = page_extractor.persist_page_yoink(helper, extracted, source_type=kind, data_root=server.DESKTOP_ROOT)
+    assert library_lookup.item_completeness(helper.get_yoink(item)) == {"completeness": "empty", "missing": ["body"]}
+
+
+@pytest.mark.parametrize("kind", ["page", "x_article"])
+@pytest.mark.parametrize("heading", ["# AI_2026 [Draft]", "# AI\\_2026 \\[Draft\\]"])
+def test_title_only_page_has_no_body(helper, kind, heading):
+    import page_extractor
+    extracted = page_result(PAGE, "AI_2026 [Draft]", heading + "\n")
     item = page_extractor.persist_page_yoink(helper, extracted, source_type=kind, data_root=server.DESKTOP_ROOT)
     assert library_lookup.item_completeness(helper.get_yoink(item)) == {"completeness": "empty", "missing": ["body"]}
 
@@ -490,7 +787,8 @@ def test_repaired_x_video_marker_updates_completeness(helper, tmp_path, monkeypa
     url = json.loads(row["metadata_json"])["url"]
     with helper.write_transaction() as db:
         db.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (json.dumps({
-            "url": url, "has_transcript_words": True, "x_text": {"text_completeness": "truncated"}}), vid))
+            "url": url, "has_transcript_words": True,
+            "x_text": {"long_post": True, "text_completeness": "truncated", "quote_complete": True}}), vid))
     row = helper.get_yoink(vid)
     assert library_lookup.item_completeness(row)["missing"] == ["thread"]
     record = {"text": MEDIA["full_text"], "description": MEDIA["full_text"], "text_completeness": "complete",
@@ -498,3 +796,23 @@ def test_repaired_x_video_marker_updates_completeness(helper, tmp_path, monkeypa
     assert x_text_repair.rewrite_video(row, record, index=helper)["outcome"] == "fixed"
     result = tools._single_save_result("uoink_video", {"url": url}, {"ok": True, "video_id": vid})
     assert_saved_facts(result, url, "complete", [], tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("stored", [None, "{not json"])
+def test_x_repair_of_row_without_readable_metadata(helper, tmp_path, stored):
+    """A row whose index metadata can't be read never held a cut-off marker,
+    so lookup can't say "thread" before or after the file repair."""
+    from tests.test_x_text_repair import MEDIA, video_save
+    import x_text_repair
+    vid = video_save(helper, tmp_path / "library", "fixture-video", MEDIA["tweet_id"],
+                     MEDIA["syndication"]["text"], title="Fixture")
+    with helper.write_transaction() as db:
+        db.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (stored, vid))
+    row = helper.get_yoink(vid)
+    assert "thread" not in library_lookup.item_completeness(row)["missing"]
+    record = {"text": MEDIA["full_text"], "description": MEDIA["full_text"], "text_completeness": "complete",
+              "long_post": True, "provider": "fixture"}
+    assert x_text_repair.rewrite_video(row, record, index=helper)["outcome"] == "fixed"
+    row = helper.get_yoink(vid)
+    assert row["metadata_json"] == stored
+    assert "thread" not in library_lookup.item_completeness(row)["missing"]

@@ -1055,7 +1055,9 @@ def persist_page_yoink(idx, extract_result: dict, *,
     # A thread renderer can return a whole page of headings even when the
     # source supplied neither a post body nor a single public comment.
     first, _, rest = md.strip().partition("\n")
-    body = rest.strip() if first == "# " + article_extractor._escape(title) else md.strip()
+    # The title heading may be Markdown-escaped or written as is.
+    title_heading = first.strip() in ("# " + article_extractor._escape(title), "# " + str(title).strip())
+    body = rest.strip() if title_heading else md.strip()
     if extract_result.get("extraction_engine") in ("reddit-json", "hn-algolia"):
         # Both renderers start with a title. Reddit does not escape that
         # title as Markdown, so it need not match the generic page heading.

@@ -502,7 +502,8 @@ def uoink_has(args: dict[str, Any]) -> dict[str, Any]:
     shelf = args.get("shelf")
     if shelf is not None and not shelf_router.clean_shelf_name(shelf):
         return _err("shelf must be a valid shelf name", code="invalid_shelf")
-    return lookup_library(args["urls"], shelf=shelf, complete_only=args.get("complete_only", False))
+    return lookup_library(args["urls"], shelf=shelf, complete_only=args.get("complete_only", False),
+                          strict=args.get("strict", False))
 
 
 def list_recent_uoinks(args: dict[str, Any]) -> dict[str, Any]:
@@ -4678,8 +4679,9 @@ def _save_output(completed_fields=None):
         "code": _field(nullable, "Failure code, including video_failed when only the post text was saved. Null on a complete or queued save."),
         "queued": _field("boolean", "Whether this save is waiting in the queue."),
         "partial": _field("boolean", "Whether the post text was saved and its video failed."),
-        "completeness": _field("string", "How much usable content the saved row contains.",
-                               enum=["complete", "partial", "empty", "unknown"]),
+        "completeness": _field("string", "How much usable content the saved row contains. unknown: an "
+                               "older save the index can't judge. none: nothing is saved for this link.",
+                               enum=["complete", "partial", "empty", "unknown", "none"]),
         "missing": _field("array", "Content missing from this save.", items={"type": "string"}),
         "partial_reason": _field("string", "What was saved and what failed."),
         "retry_after_seconds": _field("integer", "Seconds remaining in the known YouTube cooldown.", minimum=0),
@@ -6801,7 +6803,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                      "minItems": 1, "maxItems": 100,
                      "items": {"type": "string", "minLength": 1, "maxLength": 2048}},
             "shelf": {"type": "string", "description": "Limit matches to this shelf (case-insensitive)."},
-            "complete_only": {"type": "boolean", "description": "Count a link as missing unless it has a complete save."},
+            "complete_only": {"type": "boolean", "description": "Count a link as missing unless it has a complete save. "
+                              "Older saves the index can't judge (complete: null) still count as saved."},
+            "strict": {"type": "boolean", "description": "Like complete_only, and also count links whose saves "
+                       "the index can't judge as missing."},
         }, ["urls"]),
         handler=uoink_has, rate_limiter=_RateLimiter(60),
     ),
@@ -7040,7 +7045,7 @@ def _saved_row(name, args, result, item_id, slug):
 
 
 def _single_save_result(name, args, raw):
-    from library_lookup import saved_item_completeness
+    from library_lookup import link_completeness, saved_item_completeness
 
     result = dict(raw)
     queued = result.get("queued") is True
@@ -7090,7 +7095,12 @@ def _single_save_result(name, args, raw):
                   title=row.get("title") or (result.get("title") if queued and result.get("ok") else None),
                   source_type=row.get("source_type"), shelf=row.get("topic"), requested_url=requested, code=code,
                   queued=queued, partial=partial, retryable=retryable)
-    result.update(saved_item_completeness(row, lambda: _b()._get_index()))
+    if row:
+        result.update(saved_item_completeness(row, lambda: _b()._get_index()))
+    else:
+        # Queued or failed with no row of its own: describe what the library
+        # already holds for this link, or "none" when nothing is saved.
+        result.update(link_completeness(args.get("url"), lambda: _b()._get_index()))
     if name in ("uoink_video", "uoink_url"):
         result["detail"] = "light" if args.get("detail") == "light" else "full"
     result.setdefault("error", None if result.get("ok") else "The capture failed.")
@@ -7099,7 +7109,10 @@ def _single_save_result(name, args, raw):
 
 def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
               origin: str = "", session_hash: str = "") -> dict[str, Any]:
-    if name in ("uoink_video", "uoink_url") and isinstance(arguments, dict) and "detail" not in arguments:
+    # The setting applies only when the caller chose neither detail nor a
+    # long-video mode: an explicit choice always wins.
+    if (name in ("uoink_video", "uoink_url") and isinstance(arguments, dict)
+            and "detail" not in arguments and "long_video_mode" not in arguments):
         read_settings = getattr(_backend, "_read_settings", None)
         if read_settings and (read_settings() or {}).get("agent_default_detail") == "light":
             arguments = dict(arguments, detail="light")

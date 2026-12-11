@@ -86,6 +86,8 @@ def parser():
     has.add_argument("--file", type=Path, help="read one link per line")
     has.add_argument("--shelf", help="only match items on this shelf")
     has.add_argument("--complete", action="store_true", help="count a link as missing until it has a complete save")
+    has.add_argument("--strict", action="store_true",
+                     help="like --complete, and also count older saves Uoink can't judge as missing")
     recent = command("recent", help="list the newest items in your library")
     recent.add_argument("--limit", type=int, default=20, help="most items to show (default 20)")
     queue = command("queue", help="list saves waiting to retry, with the next try and the reason")
@@ -508,7 +510,7 @@ def lookup_command(ns):
         raise UsageError("provide at least one URL or a file containing links")
     if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
         raise UsageError("--shelf must be a valid shelf name")
-    return lookup_library(urls, shelf=ns.shelf, complete_only=ns.complete,
+    return lookup_library(urls, shelf=ns.shelf, complete_only=ns.complete, strict=ns.strict,
                           resolve_sidecar_roots=_lookup_sidecar_roots)
 
 

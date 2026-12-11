@@ -199,8 +199,7 @@ def _video_candidate(row: dict) -> dict | None:
     marker = metadata.get("x_text") if isinstance(metadata, dict) else None
     if isinstance(marker, dict):
         # Captured or repaired by 3.18.0 or later: X said whether it is long.
-        main_cut = bool(marker.get("long_post")) and marker.get("text_completeness") != "complete"
-        if not main_cut and marker.get("quote_complete") is not False:
+        if not x_evidence.marker_cut_off(marker):
             return None
     else:
         try:

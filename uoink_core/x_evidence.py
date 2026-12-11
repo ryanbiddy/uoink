@@ -501,8 +501,17 @@ def slim_capture(capture):
 
 
 def has_content(post):
-    return bool(post["text"] or post["media"] or post["quote"]
-                or any(post.get("attachments", {}).values()))
+    attachments = post.get("attachments")
+    return bool(post.get("text") or post.get("media") or post.get("quote")
+                or (isinstance(attachments, dict) and any(attachments.values())))
+
+
+def marker_cut_off(marker):
+    """An X video save's ``x_text`` marker says its text was cut off: X marked
+    the post long and its full text was not read, or the quote was cut."""
+    return isinstance(marker, dict) and bool(
+        (marker.get("long_post") and marker.get("text_completeness") != "complete")
+        or marker.get("quote_complete") is False)
 
 
 def _attachment_lines(value, label):

@@ -5098,7 +5098,7 @@ def _start_backfill_thread() -> None:
 CAPTURE_INCOMPLETE_NAME = "capture-not-finished.txt"
 _TRANSCRIPT_BACKFILL_MEDIA_SUFFIXES = (".mp4", ".webm", ".mkv", ".mov", ".m4a",
                                        ".mp3", ".aac", ".opus", ".ogg", ".wav")
-_TRANSCRIPT_WORDS_LINE = re.compile(r"(?m)^(?:\[\d{1,2}:\d{2}(?::\d{2})?\]|### \[)")
+_TRANSCRIPT_WORDS_LINE = re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|### \[")
 _TRANSCRIPT_SECTION_HEADING = re.compile(r"(?m)^## (?:Chapters|Transcript)\n")
 _TRANSCRIPT_BACKFILL_SKIP_TYPES = {"episode", "note", "image", "page", "x_article"}
 _TRANSCRIPT_BACKFILL_GONE_TEXT = (
@@ -5217,8 +5217,24 @@ def _corpus_transcript_bounds(md: str) -> tuple[int, int] | None:
 
 
 def _corpus_has_words(md: str) -> bool:
+    """Spoken text in the corpus transcript. A timestamp alone is not speech:
+    a "[0:00] " line needs text after it, and a "### [...]" cue heading needs
+    a text line below it (not its speaker provenance)."""
     bounds = _corpus_transcript_bounds(md)
-    return bool(bounds and _TRANSCRIPT_WORDS_LINE.search(md, bounds[0], bounds[1]))
+    if not bounds:
+        return False
+    in_cue = False
+    for line in md[bounds[0]:bounds[1]].splitlines():
+        stamp = _TRANSCRIPT_WORDS_LINE.match(line)
+        if stamp and not line.startswith("#"):
+            if line[stamp.end():].strip():
+                return True
+            in_cue = False
+        elif line.startswith("#"):
+            in_cue = bool(stamp)
+        elif in_cue and line.strip() and not line.startswith("**Speaker provenance:**"):
+            return True
+    return False
 
 
 def _transcript_backfill_scan() -> dict:
@@ -5230,11 +5246,15 @@ def _transcript_backfill_scan() -> dict:
     for old saves that kept words only in Markdown. Folders a capture never
     finished are found on disk; they have no sidecar and no index row.
     """
+    from library_lookup import _INDEXED_WORDS
     idx = _get_index()
     with idx.read_snapshot() as db:
+        # indexed_words: the same spoken-citation check a link lookup uses, so
+        # a healthy older save is skipped without opening its sidecar.
         rows = [dict(r) for r in db.execute(
             "SELECT video_id, slug, title, source_type, platform, yoinked_at, corpus_path, "
-            "sidecar_path, health_score_json, metadata_json FROM yoinks WHERE deleted_at IS NULL")]
+            f"sidecar_path, health_score_json, metadata_json, {_INDEXED_WORDS} AS indexed_words "
+            "FROM yoinks y WHERE deleted_at IS NULL")]
     items: list[dict] = []
     no_words = 0
     indexed_folders = set()
@@ -5253,10 +5273,13 @@ def _transcript_backfill_scan() -> dict:
             meta = json.loads(row.get("metadata_json") or "{}")
         except (TypeError, ValueError):
             meta = {}
-        # Older "ok" snapshots counted empty caption segments as words. The
-        # backfill may inspect those sidecars; ordinary link lookup never does.
-        if state == "skipped" or (state == "ok" and isinstance(meta, dict)
-                                  and meta.get("has_transcript_words") is True):
+        # Older "ok" snapshots counted empty caption segments as words. Only
+        # an older row with no spoken citation in the index has its sidecar
+        # opened here; ordinary link lookup never opens one.
+        meta = meta if isinstance(meta, dict) else {}
+        words = (meta["has_transcript_words"] is True if "has_transcript_words" in meta
+                 else bool(row.get("indexed_words")))
+        if state == "skipped" or (state == "ok" and words):
             continue
         if state == "no speech":
             no_words += 1
@@ -8645,9 +8668,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
         info_files = list(output_folder.glob("*_yoink_comments.info.json"))
         if not info_files:
             log.warning("comments info.json not found for %s", url)
-            _replace_comments_section(yoink_path,
-                "*Comments could not be retrieved.*")
-            _update_sidecar_comments(output_folder, [], "unavailable")
+            _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
             _start_hook_after_comments()
             return
         info = json.loads(info_files[0].read_text(encoding="utf-8"))
@@ -8673,17 +8694,30 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
     except subprocess.CalledProcessError as e:
         machine_error_detail(e)
         log.warning("comments yt-dlp failed: %s", _error_summary(e))
-        _replace_comments_section(yoink_path,
-            "*Comments are disabled on this video.*")
-        _update_sidecar_comments(output_folder, [], "disabled")
+        _comments_fetch_failed(output_folder, yoink_path, "*Comments are disabled on this video.*", "disabled")
         _start_hook_after_comments()
     except Exception as e:
         machine_error_detail(e)
         log.warning("comments worker crashed: %s", type(e).__name__)
-        _replace_comments_section(yoink_path,
-            "*Comments could not be retrieved.*")
-        _update_sidecar_comments(output_folder, [], "unavailable")
+        _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
         _start_hook_after_comments()
+
+
+def _comments_fetch_failed(output_folder: Path, yoink_path: Path, note: str, status: str) -> None:
+    """Record a failed comments fetch. Comments a light save already holds
+    stay in the sidecar and corpus; only a successful refetch replaces them."""
+    held = None
+    with _sidecar_update_lock:
+        try:
+            held = json.loads((output_folder / f"{output_folder.name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    held = held.get("comments") if isinstance(held, dict) else None
+    if isinstance(held, list) and held:
+        _update_sidecar_comments(output_folder, held, "fetched")
+        return
+    _replace_comments_section(yoink_path, note)
+    _update_sidecar_comments(output_folder, [], status)
 
 
 def _start_comments_thread(url: str, output_folder: Path,
@@ -9617,7 +9651,9 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event):
     if comments:
         facts["has_supporting_content"] = True
     with _get_index().write_transaction() as conn:
-        conn.execute("UPDATE yoinks SET metadata_json=json_patch(coalesce(metadata_json, '{}'), ?) "
+        # An older row can hold empty or broken JSON; every reader treats that as {}.
+        conn.execute("UPDATE yoinks SET metadata_json=json_patch("
+                     "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
                      "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
                      (json.dumps(facts), row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
@@ -10324,6 +10360,13 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             yoink_md = yoink_md.replace(
                 "*Fetching comments... they'll appear here when ready.*",
                 "*Skipped for a transcript-only save.*", 1)
+        # A full save after a light one shows the light save's comments until
+        # the comments worker replaces them (a failed refetch keeps them).
+        held_comments = [] if light else (previous_light.get("comments") or [])
+        if held_comments:
+            yoink_md = yoink_md.replace(
+                "*Fetching comments... they'll appear here when ready.*",
+                _render_comments(held_comments).rstrip(), 1)
         # Filename matches the folder's slug -- "kapathy-talk/kapathy-talk.md"
         # rather than "kapathy-talk/yoink.md" -- so the file is identifiable
         # outside its folder.
@@ -10423,7 +10466,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                     for i, p in enumerate(shots)
                 ],
                 "channel_context": channel_ctx,
-                "comments": light_comments if light else None,
+                "comments": light_comments if light else (held_comments or None),
                 # Lite recovery skips the comments fetch, so mark it skipped rather
                 # than leaving it "pending" forever (no worker will resolve it).
                 "comments_status": (
@@ -19580,10 +19623,8 @@ def _x_cut_off_detail(sidecar: dict) -> dict | None:
         if isinstance(title, str) and title.strip():
             out["title"] = title.strip()[:200]
         return out
-    marker = sidecar.get("x_text")
-    if isinstance(marker, dict) and (
-            (marker.get("long_post") and marker.get("text_completeness") != "complete")
-            or marker.get("quote_complete") is False):
+    from uoink_core.x_evidence import marker_cut_off
+    if marker_cut_off(sidecar.get("x_text")):
         tweet_id = x_extractor.tweet_id_from_url(str(sidecar.get("url") or ""))
         if tweet_id:
             return {"reason": "long_post", "open_url": f"https://x.com/i/status/{tweet_id}"}
@@ -28374,6 +28415,7 @@ class Handler(BaseHTTPRequestHandler):
         busy = None
         light = getattr(self, "agent_light", False)
         light_facts = {}
+        reused = None
         try:
             owner = _ManualOwnership()
             if hasattr(owner, "url"):
@@ -28384,13 +28426,24 @@ class Handler(BaseHTTPRequestHandler):
                 metadata = None
                 if not busy:
                     metadata = _fetch_metadata(canonical, light=True) if light else _fetch_metadata(canonical)
-                    if light:
+                    stored = _indexed_video_capture(canonical, metadata) if light else None
+                    if stored:
+                        # The same rule as a YouTube light re-save: keep the
+                        # save as it is and only add missing words or comments.
+                        folder, stored = _prepare_video_capture_folder(
+                            Path(stored["corpus_path"]).parent, canonical, metadata)
+                        reused = _light_existing_capture(canonical, folder, stored, metadata, None)
+                    elif light:
                         with tempfile.TemporaryDirectory(prefix=".asr-", dir=DESKTOP_ROOT) as temp:
                             stage = Path(temp)
                             entries, kind, reason = _capture_caption_entries(
                                 canonical, stage, metadata, metadata.get("duration"), long_video_mode="agent_light")
                             entries, source, fallback = _light_transcript(
                                 canonical, stage, metadata, entries, reason, None)
+                        if (fallback or {}).get("stopped"):
+                            stopped = _sanitize_error(str(fallback.get("error")
+                                                          or "Transcription stopped making progress."))
+                            raise ExtractionPhaseError("transcript", f"{stopped} Nothing was saved. Try again later.")
                         light_facts = {"transcript": _transcript_entries_with_links({"url": canonical}, entries),
                                        "transcript_source": source, "asr_fallback": fallback,
                                        "caption_kind": kind, "comments": _light_comments(metadata),
@@ -28405,6 +28458,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {
                 "ok": False, "error": f"yt-dlp could not extract: {detail}",
                 "url": canonical, "platform": platform})
+        except ExtractionPhaseError as e:
+            # A stalled local transcription (light saves only): nothing new
+            # was written. Listed after the refusals so they never name it.
+            return self._send_json(503, {"ok": False, "retryable": True, "error": str(e),
+                                         "failure_phase": e.phase, "url": canonical, "platform": platform})
         except Exception as e:
             log.exception("/extract/any (generic) metadata failed")
             return self._send_json(500, {
@@ -28416,6 +28474,13 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "retryable": True, "busy": busy,
                 "error": f"{busy} Try this one again when it finishes.",
                 "url": canonical, "platform": platform})
+        if reused is not None:
+            host = (urlparse(canonical).hostname or "").lower()
+            return self._send_json(200, {
+                "ok": True, "mode": "generic", "platform": platform, "host": host, "url": canonical,
+                "title": reused["title"], "folder": reused["folder"], "video_slug": reused["video_slug"],
+                "transcript_segments": reused["transcript_segment_count"],
+                "has_thumbnail": bool(metadata.get("thumbnail")), "reused": True})
 
         title = metadata.get("title") or "Untitled"
         shelf = _shelf_from_body(body)[0]
@@ -28433,19 +28498,22 @@ class Handler(BaseHTTPRequestHandler):
         # subtitles/automatic_captions map (when present).
         from library_lookup import is_light_capture
         sidecar_path = folder / f"{folder.name}.json"
-        if existing and (light or is_light_capture(existing)):
-            previous = read_checked_json(DESKTOP_ROOT, sidecar_path)
-            if not _sidecar_has_words(light_facts) and previous.get("transcript"):
-                light_facts.update({key: previous[key] for key in
-                                    ("transcript", "transcript_source", "asr_fallback", "caption_kind")
-                                    if key in previous})
-                light_facts["long_video_mode"] = "agent_light"
-            if previous.get("comments") and not light_facts.get("comments"):
-                light_facts["comments"] = previous["comments"]
-        transcript_entries = (light_facts["transcript"] if "transcript" in light_facts
+        transcript_entries = (light_facts["transcript"] if light
                               else _extract_generic_transcript(metadata))
         transcript_entries, held_lines = transcript_review.partition(
             transcript_entries, whisper=light_facts.get("transcript_source") == "asr")
+        if existing and not light and is_light_capture(existing):
+            # A full save after a light one ends up full: the light marker goes
+            # and the new captions are read. The light save's words (already
+            # reviewed) stay only when the new extract has none; its comments stay.
+            previous = read_checked_json(DESKTOP_ROOT, sidecar_path)
+            if not _sidecar_has_words({"transcript": transcript_entries}) and _sidecar_has_words(previous):
+                light_facts.update({key: previous[key] for key in
+                                    ("transcript_source", "asr_fallback", "caption_kind") if key in previous})
+                transcript_entries = previous["transcript"]
+                held_lines = previous.get("held_transcript_lines") or []
+            if previous.get("comments"):
+                light_facts["comments"] = previous["comments"]
         if not shelf:
             topic = _reroute_with_transcript(topic, metadata, transcript_entries, url=canonical)
 

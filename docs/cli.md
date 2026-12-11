@@ -6,7 +6,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 
 | Command | What it does |
 |---|---|
-| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete` and `--text`. |
+| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete`, `--strict` and `--text`. |
 | `shelves counts` | Counts live items on each shelf, largest first. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
 | `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save or `--light` for a video without screenshots. |
@@ -38,7 +38,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
 | 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
-| 3 | Missing link | At least one input to `has` is missing. With `--complete`, at least one input lacks a complete save. |
+| 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
@@ -53,7 +53,7 @@ uoink has https://example.test/tides --shelf Research
 ```
 
 ```json
-{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "complete": false, "items": []}], "summary": {"checked": 1, "saved": 0, "partial": 0, "missing": 1, "items": 0, "by_shelf": {}}}
+{"ok": true, "results": [{"url": "https://example.test/tides", "key": "url:example.test/tides", "saved": false, "complete": false, "items": []}], "summary": {"checked": 1, "saved": 0, "partial": 0, "unknown": 0, "missing": 1, "items": 0, "by_shelf": {}}}
 ```
 
 With `https://example.test/tides` in `links.txt`:
@@ -71,11 +71,13 @@ saved | Research | Story 4999 [4999]
 not saved | https://example.test/missing
 ```
 
-JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item and `complete: true` when at least one match is complete. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it.
+JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item. Its `complete` is `true` when at least one match is complete, `null` when no match is complete and at least one is `unknown`, and `false` otherwise (including a link with no match). An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it. Saving it again records those facts.
 
 For example, suppose the only match for `https://youtu.be/abcdefghijk` is a saved video with screenshots and no spoken words. Its item reports `"completeness": "partial"` and `"missing": ["transcript"]`. Running `uoink has https://youtu.be/abcdefghijk` exits 0. Adding `--complete` exits 3 and moves the link from `saved` to `missing` in the summary. The link itself still has `saved: true`, so the runner can distinguish a retry from a first save. Pass `complete_only: true` to `uoink_has` for the same counts.
 
-The summary's `partial` count includes every saved link without a complete match, including links whose only matches are empty or unknown. `items` counts distinct matched items. `by_shelf` counts each matched item once on its shelf, even when several input links match it. An unrecognizable link has a null key and a note.
+`--complete` does not count an `unknown` link as missing, so a runner does not save a whole older library again. Add `--strict` (or `strict: true` on `uoink_has`) to count those links as missing too. `--strict` works on its own and implies `--complete`.
+
+The summary always adds up: `checked` is `saved` plus `missing`. Without a flag, `saved` counts links with any match. With `--complete`, it counts links whose `complete` is `true` or `null`. With `--strict`, only `true`. `partial` counts saved links whose `complete` is `false`, and `unknown` counts links whose `complete` is `null`. Both are reported whatever flag you pass. `items` counts distinct matched items. `by_shelf` counts each matched item once on its shelf, even when several input links match it. An unrecognizable link has a null key and a note.
 
 YouTube, X, Reddit and Hacker News links match by source ID. Web links match across HTTP and HTTPS, default ports, a leading www, trailing slashes, fragments and tracking parameters. Other query parameters and path capitalization matter. A redirected page can match either the pasted or final URL.
 
@@ -90,7 +92,9 @@ Counts include unshelved items under the library's fallback name, usually Uncate
 
 Use `uoink capture https://youtu.be/abcdefghijk --light` for the metadata and full transcript. When comments are available, Uoink writes up to 20 to `top-comments.json`. Uoink tries captions first and uses the local transcription fallback allowed by your settings. Light saves skip screenshots, contact sheets and the raw comments dump. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
 
-With `uoink call` or MCP, pass `detail=light` to `uoink_video` or `uoink_url`. The video save result reports `detail` as `light` or `full`. To make light saves the default for agents and the CLI, set `"agent_default_detail": "light"` in `settings.json`. The default is `"full"`. An explicit `detail` wins for that call.
+With `uoink call` or MCP, pass `detail=light` to `uoink_video` or `uoink_url`. Every `uoink_video` and `uoink_url` answer carries `detail` as `light` or `full`, including `uoink_url` saves that are not videos, such as a Hacker News thread or an X post's text. There it repeats the request. Other save tools do not carry `detail`. To make light saves the default for agents and the CLI, set `"agent_default_detail": "light"` in `settings.json`. The default is `"full"`. An explicit `detail` or `long_video_mode` wins for that call: the setting applies only when the caller passes neither.
+
+On `uoink_url` for a site other than YouTube, X, TikTok or Instagram, a light save of a link already saved keeps that save as it is and only adds missing words or comments. A full save after a light one reads the captions again and drops the light marker. It keeps the light save's words only when the new captions have none, and keeps its comments. If local transcription stalls, the save fails with `retryable: true` (code `busy`) and nothing is written.
 
 ## Single-save results
 
@@ -111,7 +115,7 @@ Uoink records the shelf in the library index. X and Hacker News text files stay 
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
 | `partial` | True when the post text landed and the video failed. False for complete, queued and wholly failed saves. |
-| `completeness` | `complete` when the item has its expected content, `partial` when some usable content landed, or `empty` when nothing usable landed. |
+| `completeness` | `complete` when the item has its expected content, `partial` when some usable content landed, `empty` when a row exists but nothing usable landed, `unknown` for an older save the index can't judge, or `none` when nothing is saved for the link. A queued or failed answer describes the link's existing save, if there is one. |
 | `missing` | List of gaps in the saved content. A complete item has `[]`. |
 | `retryable` | True when a save fails with a bot check, rate limit, network error or busy capture. A partial save uses the video failure's value. |
 
@@ -166,7 +170,7 @@ uoink call uoink_x url=https://x.com/harborfixture/status/123 shelf=CON
 ```
 
 ```json
-{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "partial": false, "retryable": false, "completeness": "empty", "missing": []}
+{"ok": false, "error": "shelf must be a folder name of 1 to 64 characters", "code": "invalid_shelf", "url": "https://x.com/harborfixture/status/123", "item_id": null, "title": null, "source_type": null, "shelf": null, "requested_url": "https://x.com/harborfixture/status/123", "queued": false, "partial": false, "retryable": false, "completeness": "none", "missing": []}
 ```
 
 ## Codes by save tool
