@@ -607,3 +607,12 @@ def test_new_codes_are_documented_for_the_page_tool():
     assert {"host_blocked", "port_not_allowed"} <= tools.SAVE_ERROR_CODES_BY_TOOL["uoink_page"]
     text = (Path(__file__).resolve().parents[1] / "docs" / "cli.md").read_text(encoding="utf-8")
     assert "| `host_blocked` |" in text and "| `port_not_allowed` |" in text
+
+
+@pytest.mark.parametrize("address", ["192.0.0.8", "192.0.0.200", "198.18.0.1", "198.51.100.7", "203.0.113.9",
+                                     "240.0.0.1", "100.64.0.1", "2001:db8::1", "2001::1", "100::1"])
+def test_special_purpose_ranges_are_refused_on_every_python(address):
+    """Python 3.11 reports some of these as global; the guard must not depend on that."""
+    import ipaddress
+    import source_subscriptions
+    assert source_subscriptions._is_nonpublic_address(ipaddress.ip_address(address))

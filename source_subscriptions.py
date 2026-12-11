@@ -472,6 +472,12 @@ _NAT64_LOCAL_USE = ipaddress.IPv6Network("64:ff9b:1::/48")
 # lives there.
 _ANYCAST_SERVICE_NETS = (ipaddress.IPv4Network("192.0.0.9/32"), ipaddress.IPv4Network("192.0.0.10/32"),
                          ipaddress.IPv4Network("192.88.99.0/24"))
+# Special-purpose ranges, refused on every Python version. Python 3.11's
+# ipaddress reports some of these (192.0.0.8, for one) as global; 3.13 does not.
+_SPECIAL_PURPOSE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24",
+    "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+    "100::/64", "2001::/23", "2001:db8::/32", "64:ff9b:1::/48", "fc00::/7", "fec0::/10"))
 
 
 def _is_nonpublic_address(address) -> bool:
@@ -480,7 +486,8 @@ def _is_nonpublic_address(address) -> bool:
             or address.is_link_local or address.is_private
             or address.is_multicast or address.is_reserved or address.is_unspecified
             or (address.version == 6 and address.is_site_local)
-            or (address.version == 4 and any(address in net for net in _ANYCAST_SERVICE_NETS)))
+            or (address.version == 4 and any(address in net for net in _ANYCAST_SERVICE_NETS))
+            or any(address.version == net.version and address in net for net in _SPECIAL_PURPOSE_NETS))
 
 
 def _embedded_ipv4(address) -> list:
