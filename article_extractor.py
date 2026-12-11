@@ -37,7 +37,7 @@ _POSITIVE = re.compile(r"article|body|content|entry|main|post|text|blog|story", 
 _NEGATIVE = re.compile(r"banner|comment|footer|masthead|promo|related|share|sidebar|sponsor|widget|advert|(?:^|[-_ ])ads?(?:$|[-_ ])", re.I)
 # Keep wall prompts until the chosen content is checked. A wall class elsewhere
 # in the document must not decide whether the selected prose is an article.
-_UNLIKELY = re.compile(r"breadcrumb|combx|comment|disqus|footer|menu|related|replies|sidebar|social|share|sponsor|advert|popup|cookie|(?:^|[-_ ])ads?(?:$|[-_ ])"
+_UNLIKELY = re.compile(r"breadcrumb|combx|comment|disqus|footer|menu|related|replies|sidebar|social|share|sponsor|advert|popup|cookie|(?:^|[-_ ])(?:ads?|promo|banner)(?:$|[-_ ])"
                        # Wiki contents boxes, navigation boxes, category bars and [edit] links.
                        r"|(?:^|[-_ ])toc(?:$|[-_ ])|navbox|catlinks|editsection", re.I)
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
