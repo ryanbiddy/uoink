@@ -3537,6 +3537,7 @@
     .activity-alternate-retries summary { min-height: 44px; cursor: pointer; }
     @media (max-width: 600px) {
       .activity-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+      .activity-row-actions .button:focus-visible { outline-offset: -2px !important; }
       .activity-drawer { padding: 20px; }
     }
 
@@ -16587,7 +16588,7 @@
           tone: failed ? "fail" : waiting ? "wait" : "now",
           word: failed ? (index >= 0 ? `Failed at ${CAPTURE_STEPS[index]}` : "Failed") : captureStepLine(index, live && live.phase) || "Capturing",
           detail: failed ? run.reason
-            : waiting ? "one YouTube capture at a time"
+            : waiting && platformOf({ source_url: run.url }) === "youtube" ? "one YouTube capture at a time"
               : index < 0 ? "started here, this can take a few minutes" : "",
           errorDetail: failed ? run.errorDetail : "",
           strip: failed ? captureStripHtml(index, { failed }) : captureStripHtml(index, { advanced: captureAdvanced(run.id, index) }),
@@ -16604,7 +16605,9 @@
         && ((run.jobIdsAtStart && run.jobIdsAtStart.has(job.id))
           || timeOf(job.started_at || job.completed_at) < timeOf(run.startedAt)));
       const jobs = (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => job && job.kind !== "notification");
-      jobs.filter((job) => ["queued", "running"].includes(normalizedStatus(job))).forEach((job) => {
+      const pending = dashboardQueueRows(state.queue);
+      const queueKeys = new Set(pending.map(activityIdentity).filter(Boolean));
+      jobs.filter((job) => ["queued", "running"].includes(normalizedStatus(job)) && !queueKeys.has(activityIdentity(job))).forEach((job) => {
         const stateValue = normalizedStatus(job);
         const phase = job.current_video_phase || job.phase || "";
         const index = stateValue === "queued" && !phase ? 1 : captureStepIndex(phase, stateValue);
@@ -16621,39 +16624,49 @@
             fmtAge(job.started_at || job.updated_at)].filter(Boolean).join(" · "),
           tone: waiting ? "wait" : "now",
           word: waiting ? "Waiting" : captureStepLine(index, phase) || "Capturing",
-          detail: waiting && job.kind !== "podcast_transcribe" ? "one YouTube capture at a time" : "",
+          detail: waiting && platformOf(job) === "youtube" ? "one YouTube capture at a time" : "",
           strip: captureStripHtml(index, { advanced: captureAdvanced(key, index) }),
           actions: "",
         });
       });
       const failedJobs = dedupeFailedJobsByFailureKey(jobs.filter((job) => normalizedStatus(job) === "failed"
-        && recent(job.completed_at || job.updated_at) && !state.libraryDismissed.has(`job:${job.id}`) && !retried(job)));
-      const failedKeys = new Set(failedJobs.map(failureKey).filter(Boolean));
-      const pending = state.queue && Array.isArray(state.queue.pending) ? state.queue.pending : [];
+        && recent(job.completed_at || job.updated_at) && !state.libraryDismissed.has(`job:${job.id}`) && !retried(job)
+        && !queueKeys.has(activityIdentity(job))));
       pending.forEach((row) => {
         const stateValue = normalizedStatus(row);
         if (["succeeded", "completed", "cancelled"].includes(stateValue)) return;
         const key = `pending:${row.pending_id}`;
-        if (stateValue === "failed" && (state.libraryDismissed.has(key) || failedKeys.has(failureKey(row)))) return;
+        if (stateValue === "failed" && state.libraryDismissed.has(key)) return;
+        const identity = activityIdentity(row);
+        const job = identity && jobs.find(item => activityIdentity(item) === identity
+          && ["queued", "running", "failed"].includes(normalizedStatus(item)));
         const error = String(row.last_error || "");
         const at = captureClock(row.retry_after);
         const base = {
           key,
-          title: row.title || row.url || "Queued capture",
+          title: row.title || job?.title || row.url || "Queued capture",
           kind: "capture",
-          source: [platformChipLabel(platformOf({ source_url: row.url || "" })), row.attempt_count ? `attempt ${row.attempt_count}` : ""].filter(Boolean).join(" · "),
+          source: [platformChipLabel(platformOf({ source_url: row.url || "" })), queueCaptureOptions(row),
+            row.attempt_count ? `attempt ${row.attempt_count}` : ""].filter(Boolean).join(" · "),
         };
-        if (stateValue === "running") {
-          const index = captureStepIndex(row.phase);
-          items.push({ ...base, tone: "now", word: captureStepLine(index, row.phase) || "Capturing", detail: "",
+        if (stateValue === "running" || stateValue === "publishing") {
+          const phase = stateValue === "publishing" ? "publish" : row.phase || job?.current_video_phase || job?.phase;
+          const index = captureStepIndex(phase);
+          items.push({ ...base, tone: "now", word: captureStepLine(index, phase) || "Capturing", detail: "",
             strip: captureStripHtml(index, { advanced: captureAdvanced(key, index) }), actions: "" });
           return;
         }
         if (stateValue === "failed") {
-          const reason = activityErrorMessage(error || row.error || "", row.phase, {
-            url: row.url || "", terminal: true, retryExhausted: row.retry_exhausted === true, attempts: row.attempt_count });
-          items.push({ ...base, tone: "fail", word: "Failed", detail: reason, strip: "",
+          const failure = libraryFailureCopy({ ...job, ...row, error_detail: error || job?.error_detail,
+            retry_exhausted: row.retry_exhausted || row.last_error_code === "gave_up" });
+          items.push({ ...base, tone: "fail", word: "Failed", detail: failure.reason, errorDetail: failure.detail, strip: "",
             actions: `<button class="button" type="button" data-retry="${htmlEscape(row.pending_id || "")}">Retry now</button><button class="button ghost" type="button" data-library-dismiss="${htmlEscape(key)}">Dismiss</button>` });
+          return;
+        }
+        if (row.queue_state === "waiting" || row.source) {
+          const detail = [queueWaitReason(row), activityRetrySchedule({ row, job, pending: row, paused: state.queue?.paused })];
+          items.push({ ...base, tone: "wait", word: "Waiting", detail: detail.filter(Boolean).join(" "),
+            strip: captureStripHtml(1), actions: "" });
           return;
         }
         if (error === "youtube_rate_limit") {
@@ -16676,7 +16689,8 @@
           return;
         }
         items.push({ ...base, tone: "wait", word: "Waiting",
-          detail: error === "capture_ownership_unavailable" || !at ? "one YouTube capture at a time" : `YouTube asked Uoink to wait. Retries ${at}`,
+          detail: platformOf({ source_url: row.url }) !== "youtube" ? (at ? `Scheduled for ${at}.` : "")
+            : error === "capture_ownership_unavailable" || !at ? "one YouTube capture at a time" : `YouTube asked Uoink to wait. Retries ${at}`,
           strip: captureStripHtml(1), actions: "" });
       });
       failedJobs.forEach((job) => {
@@ -17883,17 +17897,20 @@
       const done = ["completed", "succeeded"].includes(status);
       const cancelled = status === "cancelled";
       // Caption-429 retries can have only last_error, with no failure_phase.
-      const phase = (failed && (row.failure_phase || row.error_phase
+      const phase = status === "publishing" ? "publish" : (failed && (row.failure_phase || row.error_phase
         || (row.last_error === "youtube_rate_limit" ? "waiting" : ""))) || row.current_video_phase || row.phase || "";
       const index = done ? 4 : captureStepIndex(phase, failed || cancelled ? "" : status);
       const waiting = !failed && !done && !cancelled && (["queued", "pending"].includes(status) || index === 1);
+      const webPage = ["web_page", "page"].includes(row.source) || ["web_page", "page"].includes(row.source_type);
+      const labels = webPage ? ["details", "waiting", "page", "text", "save"] : CAPTURE_STEPS;
       const label = done ? "Ready" : cancelled ? "Cancelled" : failed
-        ? (index < 0 ? "Failed" : `Failed at ${CAPTURE_STEPS[index]} (${index + 1} of 5)`)
+        ? (index < 0 ? "Failed" : `Failed at ${labels[index]} (${index + 1} of 5)`)
         : waiting ? (row.kind === "podcast_transcribe" ? "Waiting"
           : row.reason === "capture_busy" ? "Waiting · another save is running"
-          : "Waiting · one YouTube capture at a time")
+          : row.source || row.queue_state === "waiting" || ((row.url || row.source_url) && platformOf({ source_url: row.url || row.source_url }) !== "youtube")
+            ? "Waiting" : "Waiting · one YouTube capture at a time")
         : captureStepLine(index, phase) || "Capturing";
-      const steps = CAPTURE_STEPS.map((label, step) => ({ label, state: done ? "done" : cancelled ? "todo"
+      const steps = labels.map((label, step) => ({ label, state: done ? "done" : cancelled ? "todo"
         : step < index ? "done" : step !== index ? "todo" : failed ? "fail" : "now" }));
       return { index, failed, done, cancelled, waiting, label, steps };
     }
@@ -17931,11 +17948,40 @@
       return state.activityRemoved;
     }
 
+    function dashboardQueueRows(data) {
+      const seen = new Set();
+      return [data?.pending, data?.recent_failed].filter(Array.isArray).flat().filter(row => {
+        if (!row || row.pending_id == null) return false;
+        const id = String(row.pending_id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    }
+
+    function queueCaptureOptions(row) {
+      return [row?.shelf && `Shelf: ${row.shelf}`, row?.detail && `${humanLabel(row.detail)} capture`].filter(Boolean).join(" · ");
+    }
+
+    function queueWaitReason(row) {
+      const youtube = /^(youtube_video|short_video)$/.test(row.source) || platformOf({ source_url: row.url }) === "youtube";
+      const site = youtube ? "YouTube" : "The site";
+      const reason = row.reason || row.last_error_code || row.last_error;
+      if (["capture_busy", "busy", "capture_ownership_unavailable"].includes(reason)) return row.busy || BUSY_ROW_FALLBACK;
+      if (["rate_limited", "youtube_rate_limit"].includes(reason)) return `${site} asked Uoink to slow down.`;
+      if (String(reason || "").startsWith("youtube_bot_check") || reason === "bot_check") return `${site} asked for a bot check.`;
+      if (reason === "network") return "Uoink couldn’t reach the source.";
+      if (reason === "pace") return `Uoink is spacing out requests to ${youtube ? "YouTube" : "this site"}.`;
+      return "";
+    }
+
     // Merge the pending record into its job: the job has the diagnostic;
     // the pending record has the retry time and the id the queue API needs.
     function activityEntries(data = {}) {
-      const pending = Array.isArray(data.pending) ? data.pending : [];
+      const pending = dashboardQueueRows(data);
       const jobs = Array.isArray(state.jobs) ? state.jobs : [];
+      const activeJobs = new Set(jobs.filter(job => ["running", "queued"].includes(normalizedStatus(job))).map(activityIdentity).filter(Boolean));
+      const activeQueues = new Set(pending.filter(row => ["running", "publishing"].includes(normalizedStatus(row))).map(activityIdentity).filter(Boolean));
       const used = new Set();
       const entries = [];
       const seenFailures = new Set();
@@ -17951,6 +17997,9 @@
         const identity = activityIdentity(job);
         if (job.kind === "podcast_transcribe" && episodes.get(identity) !== job) continue;
         const failed = normalizedStatus(job) === "failed";
+        // During a retry, /jobs may still contain both attempts. Let the
+        // current job claim the queue record, regardless of snapshot order.
+        if (failed && activeJobs.has(identity) && activeQueues.has(identity)) continue;
         if (failed && identity && seenFailures.has(identity)) continue;
         if (failed && identity) seenFailures.add(identity);
         const queued = !["completed", "succeeded", "cancelled"].includes(normalizedStatus(job))
@@ -17961,9 +18010,19 @@
         if (queued) {
           // A retry running now supersedes the old failure, even before the
           // helper records a fresh job. A waiting retry retains its cause.
-          if (normalizedStatus(queued) === "running") {
-            Object.assign(row, { state: "running", phase: queued.phase || "", current_video_phase: queued.phase || "" });
+          const status = normalizedStatus(queued);
+          if (status === "running" || status === "publishing") {
+            const phase = queued.phase || (!failed && (job.current_video_phase || job.phase)) || "";
+            Object.assign(row, { state: status, phase, current_video_phase: phase });
+          } else if (status === "failed") {
+            row.state = "failed";
+            if (queued.source && queued.last_error) row.error_detail = queued.last_error;
+          } else if (queued.queue_state === "waiting" && !failed) {
+            row.state = "pending";
+            row.current_video_phase = row.phase = "waiting";
           }
+          for (const field of ["source", "queue_state", "reason", "shelf", "detail"])
+            if (queued[field]) row[field] = queued[field];
           for (const field of ["error_detail", "failure_phase", "last_error", "transcript_source"])
             if (!row[field] && queued[field]) row[field] = queued[field];
         }
@@ -17983,7 +18042,7 @@
       for (const capture of captures) {
         const identity = activityIdentity(capture);
         const existing = entries.find((entry) => identity && activityIdentity(entry.row) === identity);
-        if (existing && (["queued", "running"].includes(normalizedStatus(existing.row))
+        if (existing && (existing.pending?.queue_state === "waiting" || ["queued", "running", "publishing"].includes(normalizedStatus(existing.row))
           || timeOf(activityTime(existing.row)) >= timeOf(capture.started_at))) continue;
         if (existing) entries.splice(entries.indexOf(existing), 1);
         entries.push({ key: `live:${capture.capture_ref || identity || capture.started_at}`, row: { ...capture, state: "running" } });
@@ -18006,7 +18065,7 @@
       return entries.filter((entry) => !activitySteps(entry.row).failed || !activityRemoved().has(activityRemovalKey(entry)))
         .map((entry) => {
           const model = activitySteps(entry.row);
-          const active = ["queued", "pending", "running"].includes(normalizedStatus(entry.row));
+          const active = ["queued", "pending", "running", "publishing"].includes(normalizedStatus(entry.row));
           // A failed attempt still belongs to In progress while its queue
           // record schedules a retry. Keep the failed step and drawer, but
           // reserve Needs attention for captures that have stopped retrying.
@@ -18014,8 +18073,8 @@
           // record without resetting its count; stale pending rows cannot.
           const retryPending = activityHasFailedAttempt(entry) && entry.pending && normalizedStatus(entry.pending) === "pending"
             && !entry.pending.retry_exhausted
-            && (!entry.row.retry_exhausted || Number(entry.pending.attempt_count) >= 3);
-          return { ...entry, model, retryPending, group: model.failed && !retryPending ? "attention" : active || retryPending ? "progress"
+            && (entry.pending.source || entry.pending.queue_state === "waiting" || !entry.row.retry_exhausted || Number(entry.pending.attempt_count) >= 3);
+          return { ...entry, model, retryPending, paused: data.paused, group: model.failed && !retryPending ? "attention" : active || retryPending ? "progress"
             : new Date(activityTime(entry.row)).toDateString() === today ? "today" : "earlier" };
         }).sort((a, b) => (timeOf(activityTime(b.row)) || 0) - (timeOf(activityTime(a.row)) || 0));
     }
@@ -18067,29 +18126,43 @@
     }
 
     function activityRetrySchedule(entry, now = Date.now()) {
-      if (!activityHasFailedAttempt(entry)) return "";
       const pending = entry.pending;
+      const waiting = pending && normalizedStatus(pending) === "pending";
+      const attempts = Number(pending ? pending.attempt_count : entry.row.attempt_count);
+      const at = timeOf(pending?.retry_after);
+      if (waiting && entry.paused) return "Waiting for the queue to resume.";
+      if (waiting && (pending.source || pending.queue_state === "waiting") && !activityHasFailedAttempt(entry)
+        && !(pending.source && (attempts > 0 || pending.reason))) {
+        return Number.isFinite(at) && at > now ? `Starts at ${captureClock(pending.retry_after)}.` : "";
+      }
+      if (!activityHasFailedAttempt(entry) && !(waiting && pending.source && (attempts > 0 || pending.reason))) return "";
+      if (pending && normalizedStatus(pending) === "publishing") return "";
       if (pending && normalizedStatus(pending) === "running") return "Retrying now.";
       // retry-now revives a failed pending row without resetting its count.
       // That explicitly requested attempt can still run after the budget is
       // spent; a stale retry_after on a terminal row cannot.
-      const attempts = Number(pending ? pending.attempt_count : entry.row.attempt_count);
-      const requested = pending && normalizedStatus(pending) === "pending" && attempts >= 3 && !pending.retry_exhausted;
-      const exhausted = !requested && (entry.row.retry_exhausted === true
-        || (pending && (pending.retry_exhausted === true || attempts >= 3)));
+      const budget = pending?.source ? 5 : 3;
+      const requested = waiting && attempts >= budget && !pending.retry_exhausted;
+      const oldJobExhausted = !pending?.source && !(waiting && pending.queue_state === "waiting") && entry.row.retry_exhausted === true;
+      const exhausted = !requested && (oldJobExhausted
+        || (pending && (pending.retry_exhausted === true || pending.last_error_code === "gave_up" || attempts >= budget)));
       if (exhausted) return activityErrorMessage("", "", {
         retryExhausted: exhausted,
-        attempts: entry.row.retry_exhausted === true ? entry.row.attempt_count : attempts,
+        attempts: oldJobExhausted ? entry.row.attempt_count : attempts,
       }) + " You can retry now.";
       if (!pending || ["failed", "cancelled", "succeeded", "completed"].includes(normalizedStatus(pending)))
         return "No automatic retries are scheduled. You can retry now.";
-      const at = timeOf(pending.retry_after);
       if (requested) return "No automatic retries are scheduled. " + (!Number.isFinite(at)
         ? "Waiting for the helper to schedule your requested retry."
         : at <= now ? "Your requested retry is due. Waiting for the helper."
           : `Your requested retry is scheduled for ${captureClock(pending.retry_after)}.`);
-      if (!Number.isFinite(at)) return "Waiting for the helper to schedule a retry.";
-      const first = at <= now ? "Retry is due. Waiting for the helper." : `Retries on its own at ${captureClock(pending.retry_after)}.`;
+      const first = !Number.isFinite(at) ? "Waiting for the helper to schedule a retry."
+        : at <= now ? "Retry is due. Waiting for the helper." : `Retries on its own at ${captureClock(pending.retry_after)}.`;
+      if (pending.source) {
+        const left = budget - (attempts || 0);
+        return first + ` ${left} automatic attempt${left === 1 ? " remains" : "s remain"}.`;
+      }
+      if (!Number.isFinite(at)) return first;
       // server.py _retry_pending_one: 60 * 2^attempt seconds, capped at
       // 15 minutes; index.py stops at 3 attempts. Later times depend on
       // how long each capture takes, so never invent exact clock times.
@@ -18107,6 +18180,14 @@
     // The helper's own fallback when it no longer knows what was running.
     const BUSY_ROW_FALLBACK = "Another save was running when this one was saved.";
 
+    function activityCancelTarget(entry) {
+      const status = normalizedStatus(entry.row);
+      if (status === "publishing" || /publish/i.test(entry.row.current_video_phase || entry.row.phase || "") && status === "running") return null;
+      if (entry.pending) return ["pending", "running"].includes(normalizedStatus(entry.pending))
+        ? { pendingId: entry.pending.pending_id } : null;
+      return entry.row.id && ["queued", "running"].includes(status) ? { jobId: entry.row.id } : null;
+    }
+
     function activityRowHtml(entry) {
       const row = entry.row;
       const saved = entry.saved || (row.kind === "podcast_transcribe" && (state.library || [])
@@ -18116,8 +18197,8 @@
         ? { ...row, channel: saved.channel } : row;
       const model = entry.model || activitySteps(row);
       const retryCopy = activityRetrySchedule(entry);
-      // 3.19.1: queued behind another save: say which one, as Library does.
-      const busyRow = [row, entry.pending].find((item) => item && item.reason === "capture_busy");
+      const wait = entry.pending || row;
+      const waitReason = (entry.retryPending || model.waiting) && queueWaitReason(wait);
       // The strip describes current work; the drawer keeps the last failed
       // attempt's steps and diagnostic. No job or queue state is changed.
       const display = entry.retryPending && model.failed
@@ -18127,20 +18208,20 @@
       const time = captureClock(when);
       const folder = row.session_folder || row.folder || (row.result && row.result.folder);
       const savedId = entry.saved && videoIdOf(entry.saved);
+      const target = activityCancelTarget(entry);
       const actions = model.failed ? `<button class="button ghost" type="button" data-activity-detail="${htmlEscape(entry.key)}" aria-haspopup="dialog">Details</button>`
-        : ["queued", "pending", "running"].includes(normalizedStatus(row)) ? entry.pending
-          ? `<button class="button ghost" type="button" data-cancel="${htmlEscape(entry.pending.pending_id)}">Cancel</button>`
-          : row.id ? `<button class="button ghost" type="button" data-cancel-job="${htmlEscape(row.id)}">Cancel</button>` : ""
+        : target ? target.pendingId != null
+          ? `<button class="button ghost" type="button" data-cancel="${htmlEscape(target.pendingId)}">Cancel</button>`
+          : `<button class="button ghost" type="button" data-cancel-job="${htmlEscape(target.jobId)}">Cancel</button>`
         : `${savedId ? `<a class="button ghost" href="#item/${encodeURIComponent(savedId)}">Read</a>` : ""}${folder ? `<button class="button ghost" type="button" data-open-path="${htmlEscape(folder)}">Open folder</button>` : ""}`;
       return `<article class="activity-row" data-activity-key="${htmlEscape(entry.key)}">
         <div class="activity-row-main">
           <h3 class="activity-row-title">${htmlEscape(title)}</h3>
-          <p class="activity-meta">${htmlEscape(activitySource(source))}</p>
+          <p class="activity-meta">${htmlEscape([activitySource(source), queueCaptureOptions(entry.pending)].filter(Boolean).join(" · "))}</p>
           <div class="activity-state">${activityStripHtml(display, entry.key)}<span class="${display.failed ? "activity-failed-label" : "activity-step-label"}">${display.failed ? '<span aria-hidden="true">✕</span> ' : ""}${htmlEscape(display.label)}</span></div>
           <p class="activity-meta">${[htmlEscape(activityTranscript(entry)), time ? `<time datetime="${htmlEscape(when)}">${htmlEscape(time)}</time>` : "Time not reported"].filter(Boolean).join(" · ")}</p>
-          ${retryCopy && (model.failed || entry.retryPending || (entry.pending && normalizedStatus(entry.pending) === "running")) ? `<p class="activity-retry-copy">${htmlEscape(retryCopy)}</p>` : ""}
+          ${waitReason || retryCopy ? `<p class="${retryCopy ? "activity-retry-copy" : "activity-meta"}">${htmlEscape([waitReason, retryCopy].filter(Boolean).join(" "))}</p>` : ""}
           ${row.kind === "notification" && row.message ? `<p class="activity-meta">${htmlEscape(row.message)}</p>` : ""}
-          ${busyRow ? `<p class="activity-meta activity-busy-note">${htmlEscape(busyRow.busy || BUSY_ROW_FALLBACK)}</p>` : ""}
         </div><div class="activity-row-actions">${actions}</div>
       </article>`;
     }
@@ -18166,11 +18247,10 @@
       setSidebarBadge(els.activityNavCount, activeCount + failedCount,
         `${activeCount + failedCount === 1 ? "capture" : "captures"} in progress or needing attention${failedCount ? `, ${failedCount} failed` : ""}`);
       els.activityNavCount.classList.toggle("nav-failed", failedCount > 0);
-      const cancelableCount = entries.filter((entry) => entry.pending && ["pending", "running"].includes(normalizedStatus(entry.pending))
-        || entry.job && ["queued", "running"].includes(normalizedStatus(entry.row))).length;
+      const cancelableCount = entries.filter(activityCancelTarget).length;
       els.cancelAll.disabled = cancelableCount === 0;
       els.cancelAll.title = cancelableCount ? `Cancel ${cancelableCount} active item${cancelableCount === 1 ? "" : "s"}.` : "No active work to cancel.";
-      els.queueMeta.textContent = "Updates live from this computer.";
+      els.queueMeta.textContent = data.paused ? "Queue paused." : "Updates live from this computer.";
       const groups = [
         ["attention", els.attentionRows, "No captures need attention."],
         ["progress", els.queueRows, "Nothing running right now. New captures will appear here."],
@@ -18215,7 +18295,8 @@
       };
       put("captureFailureTitle", row.title || row.playlist_title || (row.current_video && row.current_video.title) || row.url || row.source_url || "Capture");
       put("captureFailureLabel", entry.model.label);
-      put("captureFailureReason", libraryFailureCopy({ ...row, error_detail: activityLastError(row) }, row.error_detail || row.last_error || row.error).reason);
+      put("captureFailureReason", libraryFailureCopy({ ...row, retry_exhausted: !entry.retryPending && row.retry_exhausted,
+        error_detail: activityLastError(row) }, row.error_detail || row.last_error || row.error).reason);
       put("captureFailureMeta", [activitySource(row), activityTranscript(entry), captureClock(activityTime(row)) || "Time not reported"].filter(Boolean).join(" · "));
       const words = { done: "Done", fail: "Failed", now: "In progress", todo: "Not reached" };
       const symbols = { done: "✓", fail: "✕", now: "○", todo: "○" };
@@ -23348,13 +23429,11 @@
         if (button) actOnActivityFailure("retry", button.dataset.activityRetryMode);
       });
       document.getElementById("cancelAll").addEventListener("click", async () => {
-        const activeJobs = state.jobs.filter((job) => ["queued", "running"].includes(String(job.state || "").toLowerCase()) && job.id);
-        const pending = state.queue && Array.isArray(state.queue.pending) ? state.queue.pending.filter((row) => row.pending_id && !["failed", "succeeded", "completed", "cancelled"].includes(normalizedStatus(row))) : [];
-        if (!activeJobs.length && !pending.length) return showToast("No active work to cancel.");
-        await Promise.all(activeJobs.map((job) => authFetch(`/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" }).catch(() => null)));
-        await Promise.all(pending.map((row) => row.pending_id
-          ? authFetch("/queue/cancel", { method: "POST", body: JSON.stringify({ pending_id: row.pending_id }) }).catch(() => null)
-          : null));
+        const targets = state.activityEntries.map(activityCancelTarget).filter(Boolean);
+        if (!targets.length) return showToast("No active work to cancel.");
+        await Promise.all(targets.map(target => (target.pendingId != null
+          ? authFetch("/queue/cancel", { method: "POST", body: JSON.stringify({ pending_id: target.pendingId }) })
+          : authFetch(`/jobs/${encodeURIComponent(target.jobId)}/cancel`, { method: "POST" })).catch(() => null)));
         showToast("Cancel requested for all active work.");
         refreshActivity();
       });
