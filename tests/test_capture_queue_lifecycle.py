@@ -75,7 +75,9 @@ def start(root):
 
 
 def env(root):
-    return dict(os.environ, UOINK_ISOLATED_PROFILE=str(root))
+    # Isolated mode needs its own port as well as its own profile (CI has neither preset).
+    from tests.mcp_wire import unused_port
+    return dict(os.environ, UOINK_ISOLATED_PROFILE=str(root), UOINK_ISOLATED_PORT=str(unused_port()))
 
 
 def cli(root, *args):

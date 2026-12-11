@@ -191,7 +191,9 @@ raise SystemExit(cli.main(["capture", "https://youtu.be/" + sys.argv[2]]))
 """
     clock = tmp_path / "test-clock"
     clock.write_text("1000", encoding="ascii")
-    env = dict(os.environ, UOINK_ISOLATED_PROFILE=str(tmp_path), UOINK_TEST_PACER_CLOCK=str(clock))
+    from tests.mcp_wire import unused_port
+    env = dict(os.environ, UOINK_ISOLATED_PROFILE=str(tmp_path), UOINK_ISOLATED_PORT=str(unused_port()),
+               UOINK_TEST_PACER_CLOCK=str(clock))
     children = []
     def start(marker, video):
         p = subprocess.Popen([sys.executable, "-c", child, marker, video], env=env,
