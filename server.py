@@ -9609,7 +9609,9 @@ def _retry_publication_one() -> bool:
                 # an already published capture again.
                 settled = _get_index().mark_pending_succeeded(
                     record["pending_id"], None if superseded else job_id,
-                    expected_status="publishing")
+                    expected_status="publishing",
+                    published={"item_id": sidecar.get("video_id"),
+                               "light": sidecar.get("long_video_mode") == "agent_light"})
                 if not settled:
                     raise RuntimeError("download queue row changed during publication")
                 # A full request that only produced a light capture waits for
@@ -18989,7 +18991,17 @@ def _retry_pending_one(source_class=None) -> bool:
         settled = None
         try:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
-            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected)
+            published = None
+            if isinstance(result, dict) and result.get("long_video_mode"):
+                item_id = result.get("video_id")
+                if not item_id and result.get("video_slug"):
+                    row = idx.get_by_slug(result["video_slug"])
+                    item_id = row["video_id"] if row else None
+                if item_id:
+                    published = {"item_id": item_id,
+                                 "light": result["long_video_mode"] == "agent_light"}
+            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected,
+                                                 published=published)
         except Exception:
             log.exception("retry worker: mark_pending_succeeded failed")
         if settled is False or cancel_event.is_set():

@@ -461,3 +461,46 @@ def test_publication_retry_does_not_record_a_requeued_row_as_saved():
     start = source.index("def _retry_publication_one(")
     body = source[start:source.index("\ndef ", start + 10)]
     assert body.index("if superseded or requeued:") < body.index("recorded = _record_single_extract_job(")
+
+
+def _light_and_full_rows(db, now):
+    import json as _json
+    for vid, mode in (("aaa_light", "agent_light"), ("zzz_full", None)):
+        meta = {"url": "https://youtu.be/ddddddddddd", "has_transcript_words": True}
+        if mode:
+            meta["long_video_mode"] = mode
+        db.upsert_yoink({"video_id": vid, "slug": vid, "title": vid, "source_type": "video",
+                         "yoinked_at": now, "corpus_path": vid + ".md", "sidecar_path": vid + ".json",
+                         "metadata_json": _json.dumps(meta)}, content="words")
+
+
+def test_the_published_capture_decides_not_another_row_for_the_link(tmp_path):
+    """An older light row for the same link must not requeue a real full save."""
+    import index
+    now = "2026-12-11T03:10:00"
+    with index.Index.open(tmp_path / "index.db") as db:
+        _light_and_full_rows(db, now)
+        pid, _ = db.enqueue_pending_once("https://youtu.be/ddddddddddd", 30, now, "full")
+        with db.write_transaction() as conn:
+            conn.execute("UPDATE pending_yoinks SET status='running' WHERE pending_id=?", (pid,))
+        assert db.mark_pending_succeeded(pid, "job", expected_status="running",
+                                         published={"item_id": "zzz_full", "light": False}) is True
+        assert db.pending_status(pid) == "succeeded"
+
+
+def test_a_capture_that_stays_light_cannot_requeue_forever(tmp_path):
+    import index
+    now = "2026-12-11T03:10:00"
+    with index.Index.open(tmp_path / "index.db") as db:
+        _light_and_full_rows(db, now)
+        pid, _ = db.enqueue_pending_once("https://youtu.be/ddddddddddd", 30, now, "full")
+        outcomes = []
+        for _ in range(6):
+            with db.write_transaction() as conn:
+                conn.execute("UPDATE pending_yoinks SET status='running' WHERE pending_id=?", (pid,))
+            outcomes.append(db.mark_pending_succeeded(pid, "job", expected_status="running",
+                                                      published={"item_id": "aaa_light", "light": True}))
+            if outcomes[-1] is True:
+                break
+        assert outcomes[:3] == ["requeued"] * 3 and outcomes[-1] is True
+        assert db.pending_status(pid) == "succeeded"

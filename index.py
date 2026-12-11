@@ -3830,17 +3830,24 @@ class Index:
 
     def mark_pending_succeeded(self, pending_id: int,
                                 succeeded_job_id: str | None, *,
-                                expected_status: str | None = None) -> bool | str:
+                                expected_status: str | None = None,
+                                published: dict | None = None) -> bool | str:
         """Mark a pending row terminally succeeded and record the resulting
         single-extract job_id (so the UI can deep-link to the result).
 
         Workers require their expected running or publishing state. Without
         that constraint, callers may unlink a settled job, but can never
         overwrite cancellation. Returns False when the expected state no
-        longer matches. Returns "requeued" when a full request found only a
+        longer matches. Returns "requeued" when a full request produced only a
         light capture: the row goes back to pending with detail='full' and
         keeps its requested shelves for the real full pass. That is not a
-        finished save, so callers must not record it as one."""
+        finished save, so callers must not record it as one.
+
+        ``published`` is {"item_id": ..., "light": bool} for the capture this
+        attempt actually published. Callers that know it pass it, so another
+        saved row for the same link can never decide the outcome. A requeue
+        counts as an attempt, so a capture that keeps coming back light ends
+        succeeded after the usual three attempts instead of looping."""
         with self.write_transaction() as db:
             cur = db.execute(
                 "UPDATE pending_yoinks "
@@ -3852,27 +3859,25 @@ class Index:
             if cur.rowcount and expected_status:
                 import capture_queue
                 from library_lookup import is_light_capture
-                entry = db.execute("SELECT url,detail,long_video_mode FROM pending_yoinks WHERE pending_id=?",
-                                   (pending_id,)).fetchone()
+                entry = db.execute("SELECT url,detail,long_video_mode,attempt_count FROM pending_yoinks "
+                                   "WHERE pending_id=?", (pending_id,)).fetchone()
                 shelves = self.pending_capture_shelves(db, pending_id)
                 needs_full = capture_queue.requires_full(entry)
-                match = (capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
-                         if shelves or needs_full else None)
-                if match and not shelves:
-                    if needs_full and is_light_capture(self.get_yoink(match["item_id"])):
-                        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL "
-                                   "WHERE pending_id=?", (pending_id,))
-                        return "requeued"
-                elif match:
-                    row = self.get_yoink(match["item_id"])
-                    if capture_queue.requires_full(entry) and is_light_capture(row):
-                        db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL "
-                                   "WHERE pending_id=?", (pending_id,))
-                        return "requeued"
-                    else:
-                        capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
-                        db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
-                                   (json.dumps(match), pending_id))
+                match = None
+                if published and published.get("item_id"):
+                    match = {"item_id": published["item_id"], "ok": True}
+                    light = bool(published.get("light"))
+                elif shelves or needs_full:
+                    match = capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
+                    light = bool(match) and is_light_capture(self.get_yoink(match["item_id"]))
+                if match and needs_full and light and (entry["attempt_count"] or 0) < 3:
+                    db.execute("UPDATE pending_yoinks SET status='pending',detail='full',succeeded_job_id=NULL,"
+                               "attempt_count=attempt_count+1 WHERE pending_id=?", (pending_id,))
+                    return "requeued"
+                if match and shelves:
+                    capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
+                    db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
+                               (json.dumps(match), pending_id))
             return cur.rowcount > 0
 
     def mark_pending_failed(self, pending_id: int, error: str,
