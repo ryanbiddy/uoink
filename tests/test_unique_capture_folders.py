@@ -94,7 +94,8 @@ def capture(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", blocked)
     monkeypatch.setitem(sys.modules, "channels", SimpleNamespace(tag_if_self=lambda *a: None))
     monkeypatch.setitem(sys.modules, "provenance", SimpleNamespace(
-        derive_source_type=lambda **k: "video", backfill_source_types=lambda idx: None))
+        derive_source_type=lambda **k: "video", backfill_source_types=lambda idx: None,
+        index_sidecar_roots=lambda path: ()))
     monkeypatch.setitem(sys.modules, "library_media", SimpleNamespace(schema_ready=lambda c: False))
     monkeypatch.setitem(sys.modules, "yt_extract", SimpleNamespace(chapters_from_metadata=lambda m: []))
 
@@ -154,7 +155,7 @@ def capture(tmp_path, monkeypatch):
         "_ytdlp_timeout_for": lambda d: 10, "_ffmpeg_timeout_for": lambda d: 10,
         "_run_subprocess": fake_subprocess, "_fetch_video_subtitles": lambda *a, **k: None,
         "_download_thumbnail": Mock(), "_fetch_channel_context": lambda *a, **k: {},
-        "_screenshot_ffmpeg_command": lambda v, i, p: ["ffmpeg", str(p)],
+        "_screenshot_ffmpeg_command": lambda v, i, p: ["ffmpeg", "-i", str(v), str(p)],
         "_resolve_video_transcript": lambda *a, **k: ([], None, None),
         "_transcript_entries_with_links": lambda *a: [],
         "_capture_media_plan": lambda *a, **k: None,

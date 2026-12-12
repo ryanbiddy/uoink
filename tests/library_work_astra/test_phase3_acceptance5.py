@@ -33,7 +33,7 @@ def _load_server(ns, name):
 def _subprocess_namespace(ns, popen):
     ns.update(subprocess=SimpleNamespace(Popen=popen, CompletedProcess=subprocess.CompletedProcess),
               threading=threading, time=time, SUBPROCESS_KW={}, _raise_if_cancelled=lambda _: None)
-    _load_server(ns, '_run_subprocess')
+    _load_server(ns, '_run_child')
 
 
 def test_as5_s13_interruption_inside_popen_retains_launch_uncertainty(rig, monkeypatch):
@@ -53,7 +53,7 @@ def test_as5_s13_interruption_inside_popen_retains_launch_uncertainty(rig, monke
 
     _subprocess_namespace(ns, interrupted_popen)
     with rig.module.capture_context(start['start_id'], incarnation), pytest.raises(Crash):
-        ns['_run_subprocess'](['fixture-child'])
+        ns['_run_child']('fixture-child')
     assert spawned == [424242]
     monkeypatch.setattr(rig.module, 'instance_liveness', lambda *_: 'dead')
     observed = dict(children=rig.module.child_ownership_liveness(rig.root, start['start_id']),
@@ -106,7 +106,7 @@ def test_as5_s13_child_record_write_failure_is_surfaced(rig, monkeypatch, write_
     monkeypatch.setattr(rig.module, '_write_ownership_record', write)
     monkeypatch.setattr(rig.module, '_process_created_ms', lambda _: 123)
     with rig.module.capture_context(start['start_id'], incarnation), pytest.raises(OSError, match='fixture disk failure'):
-        ns['_run_subprocess'](['fixture-child'])
+        ns['_run_child']('fixture-child')
     assert bool(spawned) == (write_boundary == 'registration')
     if spawned:
         monkeypatch.setattr(rig.module, 'instance_liveness', lambda *_: 'dead')
@@ -245,7 +245,7 @@ def run_real_launch_probe():
               _source_capture_threads={}, _source_capture_threads_lock=threading.RLock(),
               _jobs={'job': dict(source_start_id=start['start_id'], state='failed')},
               _jobs_lock=threading.RLock(), _JOB_TERMINAL_STATES={'failed', 'completed', 'cancelled'})
-    for name in ('_run_subprocess', '_ServerCaptureBackend', '_find_job_for_start', '_source_instance_id'):
+    for name in ('_run_child', '_ServerCaptureBackend', '_find_job_for_start', '_source_instance_id'):
         _load_server(ns, name)
     created = []
     original = subprocess.Popen._execute_child
@@ -264,7 +264,7 @@ def run_real_launch_probe():
         subprocess.Popen._execute_child = interrupt_after_os_creation
         try:
             with ss.capture_context(start['start_id'], inc):
-                ns['_run_subprocess']([sys.executable, '-B', '-c', 'import time; time.sleep(15)'])
+                ns['_run_child'](sys.executable, '-B', '-c', 'import time; time.sleep(15)')
         except KeyboardInterrupt:
             receipt['interrupt_propagated'] = True
         finally:

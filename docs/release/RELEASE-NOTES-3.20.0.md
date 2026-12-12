@@ -91,6 +91,8 @@ For paths, the capture image and agent setup, see the [Linux install guide](http
 
 Your library stays in place. Uoink backs up its index before upgrading the queue. Reload the browser extension on your extensions page. If the dashboard lists an AI app that needs to reconnect, quit and reopen it.
 
+If your backup tool creates hard links to files in your library, use independent copies for the backup. Uoink can skip files with more than one hard link. It also refuses to follow symbolic links or Windows junctions inside saved research and podcast folders. If an older run stops opening, check the folder and its files before you start the research again.
+
 If you want an agent to save public pages beyond your site list, open **Settings → Capture → Pages agents save** and review the options.
 
 ## Known limits

@@ -530,8 +530,10 @@ def test_publication_handoff_stays_capturing_until_receipt_settles(helper, settl
 
 
 @pytest.mark.parametrize("prefix", ["ep_", "episode_"])
-def test_podcast_library_ids_and_audio_url_join(helper, prefix):
+def test_podcast_library_ids_and_audio_url_join(helper, prefix, monkeypatch):
     import podcasts
+    import uoink_install_isolation as isolation
+
     audio = "https://cdn.example/42.mp3"
     page = "https://show.example/episode/42"
     video_id = prefix + "fixture"
@@ -540,8 +542,14 @@ def test_podcast_library_ids_and_audio_url_join(helper, prefix):
     assert parsed["kind"] == "podcast" and parsed["key"].startswith("pod:")
     assert parsed["url"] == audio and parsed["video_id"] == video_id
     assert research.parse_library([{"video_id": video_id}])[0]["kind"] == "podcast"
-    save_library(helper, {**parsed, "url": page}, source=None, video_id=video_id,
-                 sidecar_fields={"source_type": "episode", "platform": "podcast"})
+    # Bind the fixture's own index only for the legacy sidecar inference.
+    # The enclosure lookup and capture below use the original environment.
+    with monkeypatch.context() as patch:
+        binding = isolation.IsolationBinding(helper.root, 18124)
+        patch.setattr(isolation, "current_binding", lambda: binding)
+        save_library(helper, {**parsed, "url": page}, source=None, video_id=video_id,
+                     sidecar_fields={"source_type": "episode", "platform": "podcast"})
+    assert helper.idx.get_yoink(video_id)["source_type"] == "episode"
     feed = podcasts.add_feed(helper.idx, "https://show.example/feed.xml")
     podcasts.upsert_episodes(helper.idx, feed["id"], [{"guid": "episode-42", "audio_url": audio,
                                                      "title": "Episode", "episode_page_url": page}])

@@ -18,8 +18,8 @@ import math
 import os
 import re
 import secrets
+import stat
 import threading
-import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +29,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from library_resources import ResourceError, _invalid
 from research_playbooks import compute_outliers
-from uoink_core.storage import _atomic_write_text
+from uoink_core.storage import (
+    _atomic_write_text, checked_path, ensure_parent, open_regular, pinned_parent,
+)
 
 
 BASE_URL = "https://api.scrapecreators.com"
@@ -39,6 +41,11 @@ MAX_PAGES = 3
 MAX_CANDIDATES = 60
 MAX_RUN_BYTES = 256 * 1024
 MAX_RUN_FILES_PER_PACKET = 24
+# Both the original timestamp + nonce and newer scoped receipt names are durable.
+_RUN_ID = re.compile(
+    r"[0-9]{8}T[0-9]{12}Z-(?:(?:creator|keyword)-(?:tiktok|instagram|youtube|youtube_shorts)-"
+    r"(?:handle|channel_id|query)-[A-Za-z0-9_]{1,16}-[0-9a-f]{24}-)?[0-9a-f]{16}(?:-failed)?"
+)
 INTENT_TTL_SEC = 5 * 60
 BALANCE_ENDPOINT = "/v1/credit-balance"
 
@@ -444,8 +451,7 @@ def purge_expired_runs(data_root, *, now=None):
         for path in folder.glob("*.json"):
             # The generated filename supplies the date; never open unbounded
             # vendor data or delete unknown files based only on their mtime.
-            if not re.fullmatch(r"\d{8}T\d{12}Z-(?:(?:creator|keyword)-(?:tiktok|instagram|youtube|youtube_shorts)-"
-                                r"(?:handle|channel_id|query)-[A-Za-z0-9_]{1,16}-[0-9a-f]{24}-)?[0-9a-f]{16}(?:-failed)?\.json", path.name):
+            if path.suffix != ".json" or not _RUN_ID.fullmatch(path.stem):
                 continue
             try:
                 created = dt.datetime.strptime(path.name.split("-")[0], "%Y%m%dT%H%M%S%fZ").replace(tzinfo=dt.timezone.utc)
@@ -546,22 +552,31 @@ class DiscoveryService:
         # Resolve exactly one dated file; no directory walk or caller path.
         if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,150}", run_id):
             raise _invalid("run_id")
+        if not _RUN_ID.fullmatch(run_id):
+            raise ResourceError("resource_not_found")
         try:
-            stamp = dt.datetime.strptime(run_id.split("-")[0], "%Y%m%dT%H%M%S%fZ")
+            stamp = dt.datetime.strptime(run_id.partition("-")[0], "%Y%m%dT%H%M%S%fZ")
         except ValueError:
             raise ResourceError("resource_not_found") from None
-        path = Path(self.backend.DATA_ROOT) / "discovery" / "runs" / stamp.strftime("%Y-%m") / (run_id + ".json")
-        if not path.resolve().is_relative_to(Path(self.backend.DATA_ROOT).resolve()):
+        base = Path(self.backend.DATA_ROOT).absolute()
+        root = os.path.normpath(base / "discovery" / "runs" / stamp.strftime("%Y-%m"))
+        full = os.path.normpath(os.path.join(root, run_id + ".json"))
+        if not full.startswith(root + os.sep):
             raise _invalid("discovery_storage_path")
-        return path
+        try:
+            return checked_path(base, Path(full))
+        except OSError:
+            raise _invalid("discovery_storage_path") from None
 
     def _load_run(self, run_id):
         path = self._run_path(run_id)
         try:
-            with path.open("rb") as stream:
+            with open_regular(self.backend.DATA_ROOT, path, binary=True) as stream:
                 raw = stream.read(MAX_RUN_BYTES + 1)
         except FileNotFoundError:
             raise ResourceError("resource_not_found") from None
+        except OSError:
+            raise _invalid("discovery_storage_path") from None
         if len(raw) > MAX_RUN_BYTES:
             raise _invalid("discovery_run_too_large")
         run = json.loads(raw)
@@ -922,7 +937,8 @@ class DiscoveryService:
             if not isinstance(arguments, dict) or set(arguments) != {"run_id"}:
                 raise _invalid("discovery_save_arguments")
             run_id = arguments["run_id"]
-            path = self._run_path(run_id)
+            if not isinstance(run_id, str):
+                raise _invalid("run_id")
             with _queue_lock:
                 retained = self._unsaved_runs.get(run_id)
                 if retained is None:
@@ -930,11 +946,15 @@ class DiscoveryService:
                 run = copy.deepcopy(retained)
                 run.pop("save_failed", None)
                 # Never overwrite a receipt changed by another process.
-                if path.exists():
-                    if self._load_run(run_id) != run:
-                        raise _invalid("discovery_save_conflict")
-                else:
+                try:
+                    saved = self._load_run(run_id)
+                except ResourceError as exc:
+                    if exc.code != "resource_not_found":
+                        raise
                     self._save_discovery_result(run, exclusive=True)
+                else:
+                    if saved != run:
+                        raise _invalid("discovery_save_conflict")
                 if not run.get("save_failed"):
                     self._unsaved_runs.pop(run_id, None)
                 return run
@@ -948,13 +968,38 @@ class DiscoveryService:
         if len(raw.encode("utf-8")) > MAX_RUN_BYTES:
             raise _invalid("discovery_run_too_large")
         path = self._run_path(run["run_id"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if exclusive:
-            # Publish a complete file without replacing any destination that
-            # appeared after the conflict check (including another process).
-            with tempfile.TemporaryDirectory(prefix=".save-", dir=path.parent) as staging:
-                staged = Path(staging) / path.name
-                _atomic_write_text(staged, raw)
-                os.link(staged, path)
-        else:
-            _atomic_write_text(path, raw)
+        root = self.backend.DATA_ROOT
+        ensure_parent(root, path)
+        if not exclusive:
+            _atomic_write_text(path, raw, root=root)
+            return
+
+        # Publish a complete receipt only if no other writer won the retry.
+        # Pin the month directory while linking and remove only our staging file.
+        staged = path.with_name(f".save-{secrets.token_hex(16)}.tmp")
+        _atomic_write_text(staged, raw, root=root)
+        with pinned_parent(root, staged) as (directory, fd):
+            source = directory / staged.name if fd is None else staged.name
+            identity = os.stat(source, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(identity.st_mode) or identity.st_nlink != 1:
+                raise _invalid("discovery_storage_path")
+            try:
+                if fd is None:
+                    os.link(source, directory / path.name)
+                else:
+                    os.link(source, path.name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            finally:
+                # A transient sharing violation can otherwise leave the new
+                # receipt with two links and make our own next read reject it.
+                for attempt in range(3):
+                    try:
+                        current = os.stat(source, dir_fd=fd, follow_symlinks=False)
+                        if os.path.samestat(identity, current):
+                            os.unlink(source, dir_fd=fd)
+                        break
+                    except FileNotFoundError:
+                        break
+                    except PermissionError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.025)

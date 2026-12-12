@@ -24,6 +24,9 @@ def test_320_release_notes_cover_batch_recovery_and_limits():
     assert "never held back" not in notes and "cooldown" in notes
     assert "up to 20" in notes and "when available" in notes
     assert "1,000" in notes and "outlier" in notes.lower()
+    upgrade = notes.split("## Upgrading", 1)[1].split("## ", 1)[0].lower()
+    for term in ("hard links", "symbolic links", "junctions", "backup"):
+        assert term in upgrade
     for option in ("--sources library", "--under-subscribers", "--min-views-per-subscriber",
                    "--check-output", "--covered-by", "--audience-sample", "--batches"):
         assert option in notes

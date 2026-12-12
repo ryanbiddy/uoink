@@ -7,6 +7,7 @@ import pytest
 
 import index as index_mod
 import provenance
+import uoink_install_isolation as isolation
 
 
 def _record(video_id: str, **overrides) -> dict:
@@ -33,7 +34,7 @@ def test_derive_source_type_uses_kind_platform_and_url(tmp_path):
     sidecar = tmp_path / "note.json"
     sidecar.write_text(json.dumps({"kind": "note"}), encoding="utf-8")
 
-    assert provenance.derive_source_type(sidecar_path=sidecar) == "note"
+    assert provenance.derive_source_type(sidecar_path=sidecar, sidecar_roots=(tmp_path,)) == "note"
     assert provenance.derive_source_type(platform="podcast") == "episode"
     assert provenance.derive_source_type(platform="image") == "image"
     assert provenance.derive_source_type(
@@ -67,9 +68,12 @@ def test_upsert_sets_source_type_at_write_time(tmp_path):
         idx.close()
 
 
-def test_migration_and_python_backfill_leave_no_nulls(tmp_path):
+def test_migration_and_python_backfill_leave_no_nulls(tmp_path, monkeypatch):
+    binding = isolation.IsolationBinding(tmp_path, 18173)
+    monkeypatch.setattr(isolation, "current_binding", lambda: binding)
     db_path = tmp_path / "index.db"
-    sidecar = tmp_path / "saved-note.json"
+    binding.output_dir.mkdir()
+    sidecar = binding.output_dir / "saved-note.json"
     sidecar.write_text(json.dumps({"source_type": "note"}), encoding="utf-8")
 
     idx = index_mod.Index.open(db_path)

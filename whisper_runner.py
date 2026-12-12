@@ -103,11 +103,14 @@ _MODELS = (
 )
 
 
-def normalize_model(value) -> str:
+def normalize_model(value, *, strict=False) -> str:
     if isinstance(value, str):
         v = value.strip().lower()
-        if v in _MODELS:
-            return v
+        for model in _MODELS:
+            if v == model:
+                return model
+    if strict:
+        raise ValueError("Unsupported Whisper model")
     return MODEL_BASE
 
 
@@ -169,47 +172,70 @@ _ASR_CACHE_FILES = ("model.bin", "config.json", "tokenizer.json")
 
 def _model_cache_root(data_root: Path, model_size: str) -> Path:
     """Return the private ASR cache root without creating it."""
+    from uoink_core.storage import checked_path
+
+    model = normalize_model(model_size, strict=True)
     root = Path(data_root).resolve()
-    cache = root / "whisper_models" / normalize_model(model_size)
-    if cache.resolve() != cache:
-        raise RuntimeError("Whisper cache directories must not be redirected")
-    return cache
+    return checked_path(root, root / "whisper_models" / model)
 
 
 def _model_repo_root(data_root: Path, model_size: str, *, legacy=False) -> Path:
-    model_size = normalize_model(model_size)
+    from uoink_core.storage import checked_path
+
+    model_size = normalize_model(model_size, strict=True)
+    if legacy and model_size != MODEL_LARGE_V3_TURBO:
+        raise ValueError("Only the turbo model has a legacy repository")
     repo_id = asr_models.LEGACY_TURBO_REPO if legacy else _MODEL_REPOSITORIES[model_size]
-    repo = _model_cache_root(data_root, model_size) / (
-        "models--" + repo_id.replace("/", "--"))
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", repo_id):
+        raise ValueError("Invalid Whisper repository ID")
+    cache = _model_cache_root(data_root, model_size)
+    repo = cache / ("models--" + repo_id.replace("/", "--"))
     for directory in (repo, repo / "refs", repo / "snapshots", repo / "blobs"):
-        if directory.resolve() != directory:
-            raise RuntimeError("Whisper repository cache must not be redirected")
+        checked_path(data_root, directory)
     return repo
 
 
 def _checked_model_snapshot(data_root: Path, model_size: str,
                             snapshot: Path, *, legacy=False) -> Path | None:
     """Check minimum ASR cache structure, not model integrity or safety."""
+    from uoink_core.storage import checked_path, open_regular
+
     try:
-        repo = _model_repo_root(data_root, model_size, legacy=legacy)
-        snapshot = Path(snapshot).absolute()
-        if (snapshot.parent != repo / "snapshots"
-                or re.fullmatch(r"[0-9a-f]{40}", snapshot.name) is None
-                or snapshot.resolve(strict=True) != snapshot
-                or not snapshot.is_dir()):
+        snapshot = Path(snapshot)
+        if not snapshot.is_absolute() or not re.fullmatch(r"[0-9a-f]{40}", snapshot.name):
             return None
+        repo = _model_repo_root(data_root, model_size, legacy=legacy)
+        if snapshot.parent != repo / "snapshots":
+            return None
+        snapshot = repo / "snapshots" / snapshot.name
+        checked_path(data_root, snapshot)
         for name in _ASR_CACHE_FILES:
-            asset = (snapshot / name).resolve(strict=True)
-            # Hub may link snapshot files to this repository's blob store.
-            if (not asset.is_relative_to(repo) or not asset.is_file()
-                    or asset.stat().st_size == 0):
-                return None
+            entry = snapshot / name
+            # The Hub links individual snapshot files to ../../blobs/<key>.
+            # Check the link text before following it, including on Windows.
+            if entry.is_symlink():
+                target = entry.readlink()
+                if not target.name or target.name == "..":
+                    return None
+                asset = repo / "blobs" / target.name
+                if (target != asset and target != Path("../../blobs") / target.name
+                        and not (sys.platform == "win32" and str(target) == "\\\\?\\" + str(asset))):
+                    return None
+            else:
+                checked_path(data_root, entry)
+                asset = entry.resolve(strict=True)
+                if asset != entry and asset.parent != repo / "blobs":
+                    return None
+            with open_regular(data_root, asset, binary=True) as stream:
+                if not stream.read(1):
+                    return None
         return snapshot
     except (OSError, RuntimeError, ValueError):
         return None
 
 
 def _cached_model_snapshot(data_root: Path, model_size: str) -> Path | None:
+    model_size = normalize_model(model_size, strict=True)
     shared_root = Path(data_root) / "models" / "whisper"
     if reliability.is_model_ready(model_size, shared_root):
         return reliability._cached_reliability_snapshot(shared_root, model_size)
@@ -221,15 +247,11 @@ def _cached_model_snapshot(data_root: Path, model_size: str) -> Path | None:
 
 def _read_model_snapshot(data_root: Path, model_size: str, *, legacy=False) -> Path | None:
     """Read the pinned helper's default Hub cache layout; never fetch or write."""
+    from uoink_core.storage import read_checked_bytes
+
     try:
         repo = _model_repo_root(data_root, model_size, legacy=legacy)
-        reference = repo / "refs" / "main"
-        if reference.resolve(strict=True) != reference or not reference.is_file():
-            return None
-        with reference.open("rb") as stream:
-            raw_revision = stream.read(65)
-        if len(raw_revision) > 64:
-            return None
+        raw_revision = read_checked_bytes(data_root, repo / "refs" / "main", limit=64)
         revision = raw_revision.decode("ascii").strip()
         if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
             return None
@@ -261,16 +283,20 @@ def is_model_downloaded(data_root: Path, model_size: str = MODEL_BASE) -> bool:
     consent/preflight, not artifact validation or a claim that the model has
     loaded. Execution rechecks the snapshot.
     """
-    model_size = normalize_model(model_size)
+    try:
+        model_size = normalize_model(model_size, strict=True)
+    except ValueError:
+        return False
     return (_cached_model_snapshot(data_root, model_size) is not None
             or _bundled_snapshot(model_size) is not None)
 
 
 def _model_dir(data_root: Path, model_size: str) -> Path:
-    p = _model_cache_root(data_root, model_size)
-    _model_repo_root(data_root, model_size)
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    from uoink_core.storage import ensure_parent
+
+    repo = _model_repo_root(data_root, model_size)
+    ensure_parent(data_root, repo)
+    return repo.parent
 
 
 def _download_model_snapshot(model_size: str, cache_root: Path, *, cancel_event=None) -> Path:
@@ -286,7 +312,7 @@ def _download_model_snapshot(model_size: str, cache_root: Path, *, cancel_event=
 
 def _prepare_model_snapshot(data_root: Path, model_size: str, *,
                             consent_given: bool, cancel_event=None) -> Path:
-    model_size = normalize_model(model_size)
+    model_size = normalize_model(model_size, strict=True)
     snapshot = _cached_model_snapshot(data_root, model_size)
     if snapshot is not None:
         return snapshot
@@ -510,6 +536,7 @@ def transcribe_audio(audio_path: Path, *,
     this does not qualify the separate VAD loader or artifact integrity."""
     import _platform
     import transcript_review
+    model_size = normalize_model(model_size, strict=True)
     audio_path = Path(audio_path)
     if not audio_path.exists():
         raise FileNotFoundError(f"audio file missing: {audio_path}")
@@ -522,7 +549,6 @@ def transcribe_audio(audio_path: Path, *,
             "consent_given": bool(consent_given), "initial_prompt": initial_prompt,
             "duration_seconds": duration_seconds},
             cancel_event=cancel_event, checkpoint=checkpoint, progress=progress, background=True)
-    model_size = normalize_model(model_size)
     fallback = None
     if reliability.is_english_only(model_size):
         _platform.require_media()

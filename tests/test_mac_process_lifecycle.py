@@ -156,7 +156,7 @@ def test_server_job_owns_descendants(tmp_path, ending):
     errors = []
     def run():
         try:
-            server._run_subprocess([sys.executable, "-c", command], cancel_event=cancel,
+            server._run_child(sys.executable, "-c", command, cancel_event=cancel,
                                    timeout=2 if ending == "timeout" else 30)
         except Exception as exc:
             errors.append(exc)

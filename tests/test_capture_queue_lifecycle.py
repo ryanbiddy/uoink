@@ -45,7 +45,7 @@ def page(idx, url, **kw):
             "    (root / 'child-started').touch()",
             "    for _ in range(600): time.sleep(.05)",
         ])
-        server._run_subprocess([sys.executable, "-c", program, str(root)], timeout=35)
+        server._run_child(sys.executable, "-c", program, str(root), timeout=35)
     else:
         while not (root / "release").exists():
             server._raise_if_cancelled(capture_queue.current_cancel_event())

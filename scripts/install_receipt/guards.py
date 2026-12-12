@@ -283,12 +283,12 @@ def _drive_original_run_subprocess():
     """Drive helper _run_subprocess so launch intent is recorded first."""
     main = sys.modules.get("__main__")
     run = getattr(main, "_run_subprocess", None)
-    if not callable(run):
-        raise OSError("C22 inject requires original helper _run_subprocess")
-    return run(
-        [sys.executable, "-B", "-c", "print('c22-capture-child')"],
-        timeout=20, check=False,
-    )
+    launcher = getattr(main, "YTDLP_CMD", None)
+    if not callable(run) or not launcher:
+        raise OSError("C22 inject requires the helper's media launcher")
+    # Enter through the production media checks with a network-free command.
+    # GuardedPopen injects the scenario only after launch intent is recorded.
+    return run([*launcher, "--version"], timeout=20, check=False)
 
 
 def _wrap_podcasts(mod):

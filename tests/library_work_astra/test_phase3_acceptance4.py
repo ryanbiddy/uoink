@@ -62,7 +62,7 @@ def test_as4_s13_child_spawn_before_record_is_not_stopped(rig, monkeypatch):
     assert backend.claim_execution(start, incarnation.identity)['outcome'] == 'claimed'
     path = ROOT / 'server.py'
     parsed = ast.parse(path.read_text(encoding='utf-8-sig'), filename=str(path))
-    node = next(n for n in parsed.body if getattr(n, 'name', None) == '_run_subprocess')
+    node = next(n for n in parsed.body if getattr(n, 'name', None) == '_run_child')
     spawned = []
 
     def popen(*args, **kwargs):
@@ -79,7 +79,7 @@ def test_as4_s13_child_spawn_before_record_is_not_stopped(rig, monkeypatch):
     monkeypatch.setattr(rig.module, 'record_child_start', crash_at_record)
     with rig.module.capture_context(start['start_id'], incarnation):
         with pytest.raises(Crash):
-            ns['_run_subprocess'](['fixture-child'])
+            ns['_run_child']('fixture-child')
     assert spawned == [dict(pid=424242, alive=True)]
     monkeypatch.setattr(rig.module, 'instance_liveness', lambda *_: 'dead')
     observed = dict(children=rig.module.child_ownership_liveness(rig.root, start['start_id']),

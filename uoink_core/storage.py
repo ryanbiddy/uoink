@@ -27,6 +27,43 @@ _PENDING_COMMENT = "*Fetching comments... they'll appear here when ready.*"
 _LITE_COMMENT = "*Lite captures skip comments.*"
 
 
+def valid_local_name(name: str) -> bool:
+    """One literal filename component on the host filesystem."""
+    if (not isinstance(name, str) or name in ("", ".", "..") or "\0" in name
+            or Path(name).name != name):
+        return False
+    if os.name != "nt":
+        return True
+    if hasattr(os.path, "isreserved"):
+        return not os.path.isreserved(name)
+    return (not Path(name).is_reserved() and not name.endswith((" ", "."))
+            and not any(ch in '<>:"|?*' or ord(ch) < 32 for ch in name))
+
+
+def request_path(value: str | Path) -> Path:
+    """Validate an absolute spelling before any filesystem access.
+
+    An output or vault selection can name a new root. Requests for existing
+    library content must also pass the configured root and link checks.
+    """
+    if not isinstance(value, (str, Path)) or any(ord(c) < 32 for c in str(value)):
+        raise ValueError("Choose a valid absolute path.")
+    path = Path(value)
+    if not path.is_absolute() or not all(valid_local_name(p) for p in path.parts[1:]):
+        raise ValueError("Choose a valid absolute path.")
+    if os.name == "nt" and not re.fullmatch(r"[A-Za-z]:", path.drive):
+        # Retain ordinary network shares (including resolved mapped drives).
+        # UNC device namespaces and drive-relative spellings are not shares.
+        parts = path.drive.split("\\")
+        if (len(parts) != 4 or parts[:2] != ["", ""]
+                or not all(valid_local_name(p) for p in parts[2:])):
+            raise ValueError("Choose a drive or network share.")
+    normalized = os.path.normpath(path)
+    if not normalized.startswith(path.anchor):
+        raise ValueError("Choose a path on the selected volume.")
+    return Path(normalized)
+
+
 def _redirected(entry):
     # Windows cloud placeholders can be reparse points without redirecting a name.
     name_surrogate = getattr(entry, "st_reparse_tag", 0) & 0x20000000
@@ -63,12 +100,11 @@ def _rooted_path(root: Path, path: Path) -> tuple[Path, Path]:
         if not candidate.is_relative_to(base / root.name):
             raise LibraryPathError("The file must be inside the storage folder.")
         return base, candidate
-    root = Path(root).absolute()
-    path = Path(path)
-    if os.name == "nt" and any(":" in part for part in path.parts[1:]):
-        raise LibraryPathError("Choose a regular file.")
-    if not path.is_absolute() or ".." in path.parts:
-        raise LibraryPathError("The file must be inside the library.")
+    try:
+        root = request_path(Path(root).absolute())
+        path = request_path(path)
+    except ValueError as exc:
+        raise LibraryPathError("The file must be inside the library.") from exc
     target = root.resolve()
     if path.is_relative_to(root):
         return target, _system_path(target / path.relative_to(root))
@@ -105,13 +141,18 @@ def _parent_directory(root: Path, path: Path, *, create: bool = False, check_lea
     """Hold each directory against replacement, or use directory-relative I/O."""
     root = Path(root).absolute()
     checked_path(root, path if check_leaf else path.parent)
-    root, path = _system_path(root), _system_path(path)
+    with _hold_directory(_system_path(root), _system_path(path).parent, create=create) as fd:
+        yield fd
+
+
+@contextmanager
+def _hold_directory(root: Path, target: Path, *, create: bool):
     if create:
         root.mkdir(parents=True, exist_ok=True)
     with ExitStack() as held:
         directory = root
         parent_fd = None
-        for part in ("", *path.parent.relative_to(root).parts):
+        for part in ("", *target.relative_to(root).parts):
             directory /= part
             if part and create:
                 try:
@@ -133,6 +174,20 @@ def _parent_directory(root: Path, path: Path, *, create: bool = False, check_lea
                 parent_fd = os.open(part or root, flags, dir_fd=parent_fd)
                 held.callback(os.close, parent_fd)
         yield parent_fd
+
+
+@contextmanager
+def pinned_directory(root: Path, path: Path) -> Iterator[Path]:
+    """Hold the requested library directory through the OS viewer handoff."""
+    base, target = _rooted_path(root, path)
+    checked_path(base, target)
+    with _hold_directory(base, target, create=False) as fd:
+        entry = target.lstat()
+        if not stat.S_ISDIR(entry.st_mode) or _redirected(entry):
+            raise NotADirectoryError("Choose a folder.")
+        if fd is not None and not os.path.samestat(entry, os.fstat(fd)):
+            raise LibraryPathError("The library folder changed.")
+        yield target
 
 
 def ensure_parent(root, path):
@@ -316,13 +371,3 @@ def move_library_folder(root: Path, source: Path, destination: Path) -> None:
 def _topic_folder_name(topic: str) -> str:
     cleaned = _FORBIDDEN_PATH_CHARS.sub("", topic).strip().rstrip(".")
     return cleaned or "Uncategorized"
-
-
-def _path_under_any(resolved: Path, roots: set[Path]) -> bool:
-    for root in roots:
-        try:
-            resolved.relative_to(root)
-            return True
-        except ValueError:
-            continue
-    return False

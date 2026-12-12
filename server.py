@@ -182,8 +182,7 @@ from uoink_core.storage import (  # noqa: E402
     _atomic_write_text as _storage_write_text, read_export_markdown as _read_export_markdown, normalize_export_comments,
     COMMENTS_START_MARK, COMMENTS_END_MARK,
     atomic_output, checked_path, open_regular, read_checked_json, read_checked_bytes, move_library_folder, LibraryPathError, _is_writable_dir,
-    _path_under_any,
-    _topic_folder_name,
+    request_path, pinned_directory, _topic_folder_name,
 )
 
 # --- Constants -------------------------------------------------------------
@@ -1232,21 +1231,30 @@ def _normalize_mirror_consent(value) -> dict | None:
     }
 
 
+def _chosen_directory(value: str) -> Path:
+    """A user may choose any absolute folder, or one under their own home."""
+    path = Path(value)
+    if path.parts[:1] == ("~",):
+        path = Path.home() / path.relative_to("~")
+    return request_path(path)
+
+
 def _canonical_mirror_destination(value: str) -> str:
-    cand = Path(value).expanduser()
+    path = _chosen_directory(value)
     try:
-        if cand.exists():
-            return str(cand.resolve())
-    except OSError:
-        pass
-    return str(cand)
+        return str(path.resolve(strict=True))
+    except (OSError, RuntimeError):
+        return str(path)
 
 
 def _destinations_differ(left: str | None, right: str | None) -> bool:
     if not left or not right:
         return bool(left or right)
-    return os.path.normcase(_canonical_mirror_destination(left)) != os.path.normcase(
-        _canonical_mirror_destination(right))
+    try:
+        return os.path.normcase(_canonical_mirror_destination(left)) != os.path.normcase(
+            _canonical_mirror_destination(right))
+    except (OSError, ValueError, RuntimeError):
+        return True
 
 
 def _mirror_scope_broadens(old: dict | None, new: dict | None) -> bool:
@@ -1262,19 +1270,19 @@ def _mirror_scope_broadens(old: dict | None, new: dict | None) -> bool:
     return not set(new.get("allowlist") or ()).issubset(set(old.get("allowlist") or ()))
 
 
-def _validate_mirror_destination_path(value) -> tuple[str | None, str | None]:
+def _validate_mirror_destination_path(value, *, label="library_mirror destination") -> tuple[str | None, str | None]:
     """Obsidian-style vault path check: existing writable directory."""
     if not isinstance(value, str) or not value.strip():
-        return None, "library_mirror destination must be a non-empty string"
+        return None, f"{label} must be a non-empty string"
     try:
-        cand = Path(value).expanduser()
-        if not cand.exists() or not cand.is_dir():
+        cand = _chosen_directory(value)
+        if not cand.is_dir():
             raise OSError("vault path missing or not a directory")
         if not _is_writable_dir(cand):
             raise OSError("vault path not writable")
         return str(cand.resolve()), None
-    except OSError as e:
-        return None, f"library_mirror destination invalid: {e}"
+    except (OSError, ValueError, RuntimeError) as e:
+        return None, f"{label} invalid: {e}"
 
 
 def _normalize_settings(data: dict) -> dict:
@@ -1499,13 +1507,13 @@ def _validate_output_dir_value(value: object) -> tuple[Path | None, str | None]:
     if not isinstance(value, str) or not value.strip():
         return None, "output_dir must be a non-empty string"
     try:
-        candidate = Path(value).expanduser()
+        candidate = _chosen_directory(value)
         candidate.mkdir(parents=True, exist_ok=True)
         if not _is_writable_dir(candidate):
             raise OSError("not writable")
         return candidate.resolve(), None
-    except OSError:
-        return None, f"output_dir is not a writable folder: {value}"
+    except (OSError, ValueError, RuntimeError):
+        return None, "output_dir is not a writable folder"
 
 
 def _pick_output_folder_windows(initial_dir: Path | None = None) -> str | None:
@@ -2189,9 +2197,10 @@ def _public_settings(data: dict | None = None) -> dict:
     key = _get_saved_anthropic_key()
     normalized = _normalize_settings(data)
     site_settings = page_extractor.page_site_settings()
-    configured_output_dir = str(
-        Path(data.get("output_dir") or DESKTOP_ROOT).expanduser()
-    )
+    try:
+        configured_output_dir = str(_chosen_directory(data.get("output_dir") or str(DESKTOP_ROOT)))
+    except (OSError, TypeError, RuntimeError, ValueError):
+        configured_output_dir = str(DESKTOP_ROOT)
     return {
         "usage_sharing": data.get("usage_sharing") is True and not uoink_usage.forced_off(),
         "transcript_review_summary": transcript_review.last_summary(DATA_ROOT),
@@ -2481,6 +2490,11 @@ def _parse_mirror_scope_args(body: dict) -> tuple[dict | None, str | None]:
     allowlist = body.get("allowlist")
     if destination is not None and not isinstance(destination, str):
         return None, "destination must be a string"
+    if destination and destination.strip():
+        try:
+            destination = str(_chosen_directory(destination.strip()))
+        except (OSError, ValueError, RuntimeError):
+            return None, "Choose an absolute mirror destination."
     if scope is not None and scope not in LIBRARY_MIRROR_SCOPES:
         return None, "scope must be all_current_and_future_items or allowlist"
     if allowlist is None:
@@ -3107,21 +3121,19 @@ def _allowed_roots() -> set[Path]:
     thumbnails the Memory page needs to render."""
     isolated = _install_isolation.current_binding()
     if isolated is not None:
-        roots: set[Path] = set()
-        for candidate in (isolated.output_dir, isolated.profile):
-            try:
-                roots.add(candidate.resolve())
-            except OSError:
-                pass
-        return roots
+        candidates = (isolated.output_dir, isolated.profile)
+    else:
+        desktop = _get_desktop_dir()
+        candidates = (DESKTOP_ROOT, desktop / "Uoink", desktop / "Yoink", _LOCALAPPDATA_OUTPUT)
     roots: set[Path] = set()
-    desktop = _get_desktop_dir()
-    for candidate in (DESKTOP_ROOT, desktop / "Uoink", desktop / "Yoink",
-                      _LOCALAPPDATA_OUTPUT):
+    for candidate in candidates:
         try:
-            roots.add(candidate.resolve())
-        except OSError:
-            pass
+            # A redirected Desktop can be saved under either spelling. Resolve
+            # only the configured root, never a requested filename beneath it.
+            physical = candidate.resolve()
+        except (OSError, RuntimeError):
+            continue
+        roots.update((candidate, physical))
     return roots
 
 
@@ -7108,6 +7120,9 @@ def _screenshot_interval_for(duration_seconds: float,
 def _screenshot_ffmpeg_command(video_file: Path, interval: int,
                                output_pattern: Path) -> list[str]:
     """Build the screenshot command with an explicit full-range JPEG format."""
+    output_pattern = request_path(output_pattern)
+    if not re.fullmatch(r"(?:chunk_[0-9]{3,}_)?shot_%04d\.jpg", output_pattern.name):
+        raise ValueError("Invalid screenshot filename pattern.")
     return [
         _platform.media_binary("ffmpeg") if _platform.sys.platform == "darwin" else "ffmpeg",
         "-loglevel", "error", "-y",
@@ -7259,11 +7274,23 @@ def _youtube_network_slot(cancel_event):
         yield
 
 
-def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = None,
-                    timeout: int | float | None = None, check: bool = True,
-                    stdout=None, stderr=None, text: bool = False,
-                    encoding: str | None = None,
-                    errors: str | None = None) -> subprocess.CompletedProcess:
+def _run_subprocess(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Start a media operation only after checking its complete argument vector."""
+    from _platform import media_command
+    try:
+        command = media_command(cmd, YTDLP_CMD)
+    except ValueError as exc:
+        # Match other pre-launch failures so optional captions or thumbnails
+        # cannot turn an otherwise usable capture into a failed save.
+        raise OSError("Invalid media command.") from exc
+    return _run_child(command.executable, *command.args, **kwargs)
+
+
+def _run_child(executable: str, *args: str, cancel_event: threading.Event | None = None,
+               timeout: int | float | None = None, check: bool = True,
+               stdout=None, stderr=None, text: bool = False,
+               encoding: str | None = None,
+               errors: str | None = None) -> subprocess.CompletedProcess:
     """Run a subprocess with optional cooperative cancellation.
 
     v1 callers pass no cancel_event and see normal subprocess behavior. v2
@@ -7271,6 +7298,7 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
     the active yt-dlp/ffmpeg process instead of waiting for a long timeout.
     """
     import capture_queue
+    cmd = [executable, *args]
     group = getattr(capture_queue.local, "capture", None)
     if cancel_event is None:
         cancel_event = group.get("cancel_event") if group else None
@@ -7291,7 +7319,8 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
                 from uoink_processes import PosixChild
                 popen = PosixChild
             proc = popen(
-                cmd,
+                [executable, *args],
+                shell=False,
                 stdout=stdout,
                 stderr=stderr,
                 text=text,
@@ -12634,7 +12663,7 @@ def _is_valid_session_id(s: str) -> bool:
     """Session IDs become path segments under SESSIONS_ROOT, so anything
     that isn't a strict alphanumeric+_- token would let a caller traverse
     the filesystem (../, absolute paths, drive letters)."""
-    return bool(s) and bool(_SESSION_ID_RE.match(s))
+    return isinstance(s, str) and _SESSION_ID_RE.fullmatch(s) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -13102,8 +13131,10 @@ def _focus_youtube_window() -> bool:
 
 
 def _session_folder(slug: str) -> Path:
-    # Session ids are already limited to [A-Za-z0-9_-]; this keeps the folder
-    # inside the sessions root even if a caller ever skips that check.
+    # Playlist folders and legacy sessions can have an 80-character slug
+    # followed by a six-character suffix. Only accept one generated name.
+    if not isinstance(slug, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,87}", slug):
+        raise ValueError("invalid session folder")
     root = os.path.normpath(str(SESSIONS_ROOT))
     full = os.path.normpath(os.path.join(root, slug))
     if not full.startswith(root + os.sep):
@@ -13154,13 +13185,21 @@ def _copy_queued_session_video(source, target, url, video_id):
 
 
 def _read_session(slug: str) -> dict | None:
-    path = _session_folder(slug) / "session.json"
+    try:
+        path = _session_folder(slug) / "session.json"
+    except ValueError:
+        # A sync tool or the user can create unrelated folders in _sessions.
+        return None
     try:
         with open_regular(SESSIONS_ROOT.parent, path) as source:
-            return json.load(source)
+            session = json.load(source)
+        if not isinstance(session, dict) or session.get("slug") != slug:
+            log.warning("Session metadata does not match its folder.")
+            return None
+        return session
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         log.warning("Failed to read session %s: %s", slug, e)
         return None
 
@@ -15389,10 +15428,11 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
         if (not isinstance(restore, str) or not re.fullmatch(r"[0-9a-f]{64}", restore)
                 or side.get("transcript_backup") != restore):
             raise ValueError("This backup no longer matches the current transcript.")
-        archived = backup_dir / ("transcript-before-" + restore[:16] + ".json")
-        if archived.is_symlink() or not archived.is_file():
-            raise ValueError("The previous transcript is unavailable.")
-        raw = read_checked_bytes(DESKTOP_ROOT, archived, limit=64 * 1024 * 1024)
+        archived = backup_dir / ("transcript-before-" + side["transcript_backup"][:16] + ".json")
+        try:
+            raw = read_checked_bytes(DESKTOP_ROOT, archived, limit=64 * 1024 * 1024)
+        except OSError as exc:
+            raise ValueError("The previous transcript is unavailable.") from exc
         if hashlib.sha256(raw).hexdigest() != restore:
             raise ValueError("The previous transcript backup has changed.")
         previous = json.loads(raw)
@@ -15407,9 +15447,10 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
             if not isinstance(plain_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", plain_hash):
                 raise ValueError("The text backup is invalid.")
             path = backup_dir / ("transcript-before-" + plain_hash + ".txt")
-            if path.is_symlink() or not path.is_file():
-                raise ValueError("The text backup is unavailable.")
-            new_plain = read_checked_bytes(DESKTOP_ROOT, path)
+            try:
+                new_plain = read_checked_bytes(DESKTOP_ROOT, path, limit=64 * 1024 * 1024)
+            except OSError as exc:
+                raise ValueError("The text backup is unavailable.") from exc
             if hashlib.sha256(new_plain).hexdigest() != plain_hash:
                 raise ValueError("The text backup has changed.")
         meta = new_side.get("asr_fallback") or {}
@@ -17410,11 +17451,7 @@ def _path_has_parent_ref(raw: str) -> bool:
     return any(part == ".." for part in parts)
 
 
-def _magic_matches(path: Path, mime: str) -> bool:
-    try:
-        head = path.read_bytes()[:16]
-    except OSError:
-        return False
+def _magic_matches(head: bytes, mime: str) -> bool:
     if mime == "image/png":
         return head.startswith(b"\x89PNG\r\n\x1a\n")
     if mime == "image/jpeg":
@@ -17424,38 +17461,36 @@ def _magic_matches(path: Path, mime: str) -> bool:
     return False
 
 
-def _resolve_served_file(raw_path: str) -> tuple[Path | None, str | None, int, str | None]:
+def _read_served_image(raw_path: str) -> tuple[bytes | None, str | None, int, str | None]:
+    """Serve only the bytes verified on one pinned, size-limited read."""
     if not raw_path:
         return None, None, 400, "path required"
     if _path_has_parent_ref(raw_path):
         return None, None, 400, "path invalid"
     try:
-        p = Path(raw_path)
-        if not p.is_absolute():
-            return None, None, 400, "path invalid"
-        resolved = p.resolve()
-        if any(part == ".." for part in resolved.parts):
-            return None, None, 400, "path invalid"
-        # Sprint 19 / Wave 1 Fix 4: accept any allowed root, not just the
-        # active DESKTOP_ROOT, so a yoink saved under Desktop\Yoink stays
-        # readable after a switch to the LOCALAPPDATA fallback.
-        if not _path_under_any(resolved, _allowed_roots()):
-            return None, None, 403, "path escapes Uoink root"
-    except (OSError, ValueError):
+        path = request_path(raw_path)
+    except ValueError:
         return None, None, 400, "path invalid"
-
-    if not resolved.exists() or not resolved.is_file():
-        return None, None, 404, "file not found"
-    try:
-        if resolved.stat().st_size > MAX_SERVED_FILE_BYTES:
-            return None, None, 400, "file too large"
-    except OSError:
-        return None, None, 404, "file not found"
-
-    mime = _SERVED_IMAGE_TYPES.get(resolved.suffix.lower())
-    if not mime or not _magic_matches(resolved, mime):
+    # Include the previous Desktop locations when the active library moves.
+    # Choose the root lexically before touching any requested file.
+    roots = _allowed_roots()
+    root = next((parent for parent in path.parents if parent in roots), None)
+    if root is None:
+        return None, None, 403, "path escapes Uoink root"
+    mime = _SERVED_IMAGE_TYPES.get(path.suffix.lower())
+    if not mime:
         return None, None, 415, "unsupported file type"
-    return resolved, mime, 200, None
+    try:
+        data = read_checked_bytes(root, path, limit=MAX_SERVED_FILE_BYTES)
+    except LibraryPathError:
+        return None, None, 403, "path escapes Uoink root"
+    except (OSError, RuntimeError):
+        return None, None, 404, "file not found"
+    except ValueError:
+        return None, None, 400, "file too large"
+    if not _magic_matches(data[:16], mime):
+        return None, None, 415, "unsupported file type"
+    return data, mime, 200, None
 
 
 # ---------------------------------------------------------------------------
@@ -20637,15 +20672,26 @@ def _research_library_transcript(video_id: str) -> dict | None:
 
 
 def _list_import_ytdlp(url: str, start: int, end: int) -> dict:
-    """List one window of a YouTube playlist with yt-dlp's flat mode."""
+    """List a page of a YouTube playlist or a show's channel tab."""
+    # Show Capture and list imports share this launcher. Reuse their canonical
+    # forms so an older saved job cannot supply a different host or a local token.
+    try:
+        listing = show_capture.classify(url) if isinstance(url, str) and url.startswith(
+            "https://www.youtube.com/") else {}
+    except show_capture.ShowCaptureError:
+        listing = {}
+    if (listing.get("kind") not in (show_capture.KIND_PLAYLIST, show_capture.KIND_CHANNEL)
+            or listing["url"] != url):
+        raise list_imports.ImportListError("Expected a YouTube channel or playlist link.", "invalid_url")
     capability = _platform.media_capability()
     if not capability["available"]:
         raise list_imports.ImportListError(
-            "YouTube playlists need the local media tools.", "unavailable")
+            "YouTube channels and playlists need the local media tools.", "unavailable")
     try:
         cp = _run_subprocess(
             [*YTDLP_CMD, "--dump-single-json", "--flat-playlist",
-             "--playlist-items", f"{int(start)}:{int(end)}", "--", source_subscriptions.check_public_http_url(url)],
+             "--playlist-items", f"{int(start)}:{int(end)}", "--",
+             source_subscriptions.check_public_http_url(listing["url"])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", timeout=COMMENTS_TIMEOUT_SEC)
         return json.loads(cp.stdout)
@@ -22187,6 +22233,9 @@ class Handler(BaseHTTPRequestHandler):
         if sys.platform == "darwin" and path == DASHBOARD_PATH:
             from helper.mac_ui import dashboard_html
             body = dashboard_html(body)
+        return Handler._send_file_bytes(self, body, mime)
+
+    def _send_file_bytes(self, body: bytes, mime: str):
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -22706,9 +22755,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_brand_font(self, bare: str):
         name = bare[len("/brand/fonts/"):]
-        if name not in BRAND_FONT_FILES:
-            return self._send_json(404, {"ok": False, "error": "file not found"})
-        return self._send_file(BRAND_FONTS_DIR / name, "font/woff")
+        for font in BRAND_FONT_FILES:
+            if name == font:
+                return self._send_file(BRAND_FONTS_DIR / font, "font/woff", root=BRAND_FONTS_DIR)
+        return self._send_json(404, {"ok": False, "error": "file not found"})
 
     def _handle_splash(self):
         return self._send_file(
@@ -22756,11 +22806,11 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- /settings ----
     def _handle_search_notice(self, name):
-        allowed = {"EmbeddingGemma-NOTICE.md", "Gemma-Terms-of-Use.txt",
-                   "Gemma-Prohibited-Use-Policy.txt"}
-        if name not in allowed:
-            return self._send_json(404, {"ok": False, "error": "notice not found"})
-        return self._send_file(HERE / "third-party-notices" / name, "text/plain; charset=utf-8")
+        for notice in ("EmbeddingGemma-NOTICE.md", "Gemma-Terms-of-Use.txt",
+                       "Gemma-Prohibited-Use-Policy.txt"):
+            if name == notice:
+                return self._send_file(HERE / "third-party-notices" / notice, "text/plain; charset=utf-8")
+        return self._send_json(404, {"ok": False, "error": "notice not found"})
 
     def _handle_search_control(self, action, body=None):
         if not self._is_dashboard_origin():
@@ -22835,12 +22885,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_settings_output_folder_pick(self, body: dict):
         settings = _read_settings()
-        initial_value = (
-            body.get("initial_dir")
-            if isinstance(body, dict) and isinstance(body.get("initial_dir"), str)
-            else settings.get("output_dir") or str(DESKTOP_ROOT)
-        )
-        initial_dir = Path(initial_value).expanduser()
+        initial_value = body.get("initial_dir") if isinstance(body, dict) else None
+        try:
+            initial_dir = _chosen_directory(initial_value or settings.get("output_dir") or str(DESKTOP_ROOT))
+        except (OSError, TypeError, RuntimeError, ValueError):
+            if initial_value:
+                return self._send_json(400, {"ok": False, "error": "Choose an absolute folder path."})
+            # A bad saved default must not prevent choosing its replacement.
+            initial_dir = DESKTOP_ROOT
         if sys.platform == "darwin":
             from helper.mac_ui import pick_folder
             result = pick_folder(initial_dir)
@@ -25941,7 +25993,7 @@ class Handler(BaseHTTPRequestHandler):
                 })
             # Persisted; _get_output_root applies it on the next start (no live
             # DESKTOP_ROOT mutation under in-flight extractions).
-            data["output_dir"] = str(cand.resolve())
+            data["output_dir"] = str(cand)
         if "autostart" in body:
             if not isinstance(body.get("autostart"), bool):
                 return self._send_json(400, {
@@ -25958,17 +26010,10 @@ class Handler(BaseHTTPRequestHandler):
                 # Validate the path exists + is writable. The vault dir
                 # itself must exist; we create the Uoink/ subfolder lazily
                 # on first mirror write.
-                try:
-                    cand = Path(val).expanduser()
-                    if not cand.exists() or not cand.is_dir():
-                        raise OSError("vault path missing or not a directory")
-                    if not _is_writable_dir(cand):
-                        raise OSError("vault path not writable")
-                except OSError as e:
-                    return self._send_json(400, {
-                        "ok": False,
-                        "error": f"obsidian_vault_path invalid: {e}"})
-                data["obsidian_vault_path"] = str(cand.resolve())
+                dest, error = _validate_mirror_destination_path(val, label="obsidian_vault_path")
+                if error:
+                    return self._send_json(400, {"ok": False, "error": error})
+                data["obsidian_vault_path"] = dest
             else:
                 return self._send_json(400, {
                     "ok": False,
@@ -26157,10 +26202,13 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_file(self):
         qs = parse_qs(urlparse(self.path).query)
         raw_path = (qs.get("path") or [""])[0]
-        path, mime, status, error = _resolve_served_file(raw_path)
+        return self._send_library_image(raw_path)
+
+    def _send_library_image(self, path):
+        body, mime, status, error = _read_served_image(path)
         if error:
             return self._send_json(status, {"ok": False, "error": error})
-        return self._send_file(path, mime)
+        return self._send_file_bytes(body, mime)
 
     # ---- MCP HTTP transport ----
     # This is a small JSON-RPC HTTP wrapper over the same tool registry used
@@ -26423,22 +26471,22 @@ class Handler(BaseHTTPRequestHandler):
         target = (qs.get("path") or [""])[0]
         if not target:
             return self._send_json(400, {"ok": False, "error": "path required"})
+        return self._open_library_folder(target)
+
+    def _open_library_folder(self, target, *, missing="folder not found"):
         try:
-            p = Path(target).resolve()
-            # Sandboxing: only allow folders inside DESKTOP_ROOT. relative_to
-            # raises ValueError when p is outside the root.
-            p.relative_to(DESKTOP_ROOT.resolve())
-        except (ValueError, OSError):
+            with pinned_directory(DESKTOP_ROOT, request_path(target)) as folder:
+                try:
+                    _platform.open_in_os(folder)
+                except Exception as e:
+                    return self._send_json(200, {"ok": False, "error": str(e)})
+        except (ValueError, RuntimeError, LibraryPathError):
             return self._send_json(400, {
                 "ok": False, "error": "path is outside the Uoink folder",
             })
-        if not p.exists() or not p.is_dir():
-            return self._send_json(404, {"ok": False, "error": "folder not found"})
-        try:
-            _platform.open_in_os(p)
-        except Exception as e:
-            return self._send_json(200, {"ok": False, "error": str(e)})
-        self._send_json(200, {"ok": True, "folder": str(p)})
+        except OSError:
+            return self._send_json(404, {"ok": False, "error": missing})
+        return self._send_json(200, {"ok": True, "folder": str(folder)})
 
     # ---- /open-index ----
     # Open _all-yoinks-index.md in the user's default markdown viewer
@@ -27552,10 +27600,7 @@ class Handler(BaseHTTPRequestHandler):
         if shot is None:
             return self._send_json(404, {
                 "ok": False, "error": "screenshot index out of range"})
-        path, mime, status, error = _resolve_served_file(shot["path"])
-        if error:
-            return self._send_json(status, {"ok": False, "error": error})
-        return self._send_file(path, mime)
+        return self._send_library_image(shot["path"])
 
     def _handle_agents_detect(self):
         """GET /agents/detect -- list desktop AI clients on this machine so
@@ -29717,10 +29762,11 @@ class Handler(BaseHTTPRequestHandler):
                 }})
 
             slug_base = slugify(name) if name else datetime.now().strftime("session_%Y%m%d_%H%M%S")
-            slug = slug_base or datetime.now().strftime("session_%Y%m%d_%H%M%S")
-            # Disambiguate if a folder with that slug already exists.
+            # Both the original and a disambiguated ID must fit the API's
+            # 64-character limit. Preserve the display name in full.
+            slug = slug_base[:64] or datetime.now().strftime("session_%Y%m%d_%H%M%S")
             if _session_folder(slug).exists():
-                slug = f"{slug}_{uuid.uuid4().hex[:6]}"
+                slug = f"{slug[:57]}_{uuid.uuid4().hex[:6]}"
 
             session = {
                 "name": name or slug,
@@ -29783,7 +29829,8 @@ class Handler(BaseHTTPRequestHandler):
                 wait = capture_queue.PacerWait(pace["reason"], pace["until"] - pacer.clock())
                 return self._send_json(*_queue_session_wait(session_id, url, interval, video_id, pin, wait))
         log.info("POST /session/add session=%s url=%s -> running", session_id, url)
-        sess_folder = _session_folder(session_id)
+        # Use the verified session record to choose the media output folder.
+        sess_folder = _session_folder(session["slug"])
         # Fetch metadata once; source identity disambiguates same-title videos.
         with _manual_extraction_ownership(url) as ownership:  # AS-03 shared dispatcher lock
             if not ownership.ok:
@@ -29970,15 +30017,8 @@ class Handler(BaseHTTPRequestHandler):
         session_id, sid_err = self._validate_session_id(body)
         if sid_err:
             return self._send_json(400, {"ok": False, "error": sid_err})
-        folder = _session_folder(session_id)
-        if not folder.exists():
-            return self._send_json(404, {"ok": False, "error": f"session '{session_id}' not found"})
-        try:
-            _platform.open_in_os(folder)
-        except Exception as e:
-            return self._send_json(200, {"ok": False, "error": str(e)})
-        log.info("POST /session/open -> %s", folder)
-        self._send_json(200, {"ok": True, "folder": str(folder)})
+        return self._open_library_folder(
+            _session_folder(session_id), missing=f"session '{session_id}' not found")
 
     # ---- /session/list ----
     def _handle_session_list(self):
@@ -30924,23 +30964,26 @@ def import_corpus_data(path, *, output_root: Path | None = None) -> dict:
     the local rebuild flow. Index.import_payload keeps its conservative merge
     rules.
     """
+    from uoink_core import storage
+
     try:
-        file_path = Path(path)
-        if not file_path.is_absolute() or _path_has_parent_ref(str(path)):
+        if _path_has_parent_ref(str(path)):
             return {"ok": False, "error": "path invalid"}
-        root = (Path(output_root) if output_root is not None else DESKTOP_ROOT).resolve()
-        exports_dir = (root / EXPORTS_DIRNAME).resolve()
-        file_path = file_path.resolve()
-        # Check before any existence probe/read. Resolving both sides also
-        # catches file symlinks, directory junctions and a redirected _exports.
-        if root not in exports_dir.parents or exports_dir not in file_path.parents:
+        selected = Path(output_root) if output_root is not None else DESKTOP_ROOT
+        exports = storage.StorageSubtree(selected, EXPORTS_DIRNAME)
+        # Only resolve a file after checking its spelling and each component
+        # below the chosen root. Keep the final read pinned to that same tree.
+        candidate = storage.checked_path(exports, storage.request_path(path))
+        file_path = candidate.resolve()
+        if selected.resolve() / EXPORTS_DIRNAME not in file_path.parents:
             return {"ok": False, "error": "path must be inside the output root's _exports directory"}
     except (OSError, RuntimeError, TypeError, ValueError):
         return {"ok": False, "error": "path invalid"}
     try:
-        if not file_path.is_file():
-            return {"ok": False, "error": "export file not found"}
-        payload = json.loads(file_path.read_text(encoding="utf-8"))
+        with storage.open_regular(exports, file_path) as stream:
+            payload = json.load(stream)
+    except (FileNotFoundError, IsADirectoryError):
+        return {"ok": False, "error": "export file not found"}
     except (OSError, UnicodeError, json.JSONDecodeError) as e:
         return {"ok": False, "error": "couldn't read the export: " + machine_error_detail(e)}
     try:

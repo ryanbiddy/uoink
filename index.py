@@ -1742,13 +1742,14 @@ class Index:
         if record.get("schema_version") is None:
             record = {**record, "schema_version": CURRENT_YOINK_SCHEMA}
         if not str(record.get("source_type") or "").strip():
-            from provenance import derive_source_type
+            from provenance import derive_source_type, index_sidecar_roots
             record = {
                 **record,
                 "source_type": derive_source_type(
                     platform=record.get("platform"),
                     metadata_json=record.get("metadata_json"),
                     sidecar_path=record.get("sidecar_path"),
+                    sidecar_roots=index_sidecar_roots(self._path) if record.get("sidecar_path") else (),
                 ),
             }
         if isinstance(record.get("title"), str):

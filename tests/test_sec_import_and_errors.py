@@ -36,6 +36,7 @@ import podcasts as podcast_module
 import source_subscriptions
 import uoink_usage
 import yt_extract
+from uoink_core import storage
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -229,8 +230,8 @@ def test_import_rejects_escape_before_reading(helper, tmp_path, monkeypatch, loc
     }
     monkeypatch.chdir(tmp_path)
     path = export_file(paths[location])
-    reads = Mock(wraps=Path.read_text)
-    monkeypatch.setattr(Path, "read_text", lambda p, **kw: reads(p, **kw))
+    reads = Mock(wraps=storage.open_regular)
+    monkeypatch.setattr(storage, "open_regular", reads)
     status, result, _ = request(helper, {"path": str(path)})
     assert status == 400 and result["ok"] is False
     assert str(tmp_path) not in result["error"]
@@ -256,8 +257,8 @@ def test_resolved_link_targets_cannot_escape(helper, tmp_path, monkeypatch, link
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", resolve)
-    reads = Mock(wraps=Path.read_text)
-    monkeypatch.setattr(Path, "read_text", lambda p, **kw: reads(p, **kw))
+    reads = Mock(wraps=storage.open_regular)
+    monkeypatch.setattr(storage, "open_regular", reads)
     status, result, _ = request(helper, {"path": str(alias)})
     assert status == 400 and result["ok"] is False
     reads.assert_not_called()
@@ -302,13 +303,14 @@ def test_cli_import_uses_the_same_exports_boundary(helper, tmp_path, monkeypatch
     }
     monkeypatch.chdir(tmp_path)
     path = export_file(paths[location])
-    reads = Mock(wraps=Path.read_text)
-    monkeypatch.setattr(Path, "read_text", lambda p, **kw: reads(p, **kw))
+    reads = Mock(wraps=storage.open_regular)
+    monkeypatch.setattr(storage, "open_regular", reads)
     helper["run_cli"](["--import-corpus", str(path)])
     helper["_print_json"].assert_called_once()
     result = helper["_print_json"].call_args.args[0]
     assert result["ok"] is allowed
     if allowed:
+        reads.assert_called_once_with(storage.StorageSubtree(output, "_exports"), path.resolve())
         assert result["path"] == str(path.resolve())
         helper["_get_index"]().import_payload.assert_called_once_with(PAYLOAD)
     else:
@@ -329,7 +331,7 @@ def test_import_failures_are_client_errors_without_private_details(helper, monke
     elif kind in {"read", "payload"}:
         export_file(path)
         if kind == "read":
-            monkeypatch.setattr(Path, "read_text", Mock(side_effect=OSError(PRIVATE)))
+            monkeypatch.setattr(storage, "open_regular", Mock(side_effect=OSError(PRIVATE)))
         else:
             helper["_get_index"]().import_payload.side_effect = ValueError(PRIVATE)
     status, result, _ = request(helper, {"path": str(path)})
@@ -453,7 +455,7 @@ def test_extension_displays_real_sanitized_response_detail(helper, monkeypatch, 
         1, [r"C:\Users\Synthetic Person\private\yt-dlp.exe", "--api-key", KEY],
         stderr="ERROR: earlier refusal\nERROR: " + expected + "\nWARNING: final warning")
     if route == "/session/add":
-        helper["_read_session"] = Mock(return_value={"status": "open"})
+        helper["_read_session"] = Mock(return_value={"slug": "synthetic-session", "status": "open"})
         helper["_session_folder"] = Mock(return_value=helper["DESKTOP_ROOT"] / "session")
         monkeypatch.setattr(helper["Handler"], "_validate_session_id",
                             lambda self, body: ("synthetic-session", None))

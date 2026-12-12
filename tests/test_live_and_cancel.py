@@ -430,7 +430,7 @@ def test_cancel_during_metadata_stops_before_capture_folder(retry):
 
 def test_cancel_during_metadata_terminates_child_and_never_restarts(retry, monkeypatch):
     pending_id = _enqueue(retry)
-    _load(ROOT / "server.py", {"_fetch_metadata", "_run_subprocess", "_terminate_process"},
+    _load(ROOT / "server.py", {"_fetch_metadata", "_run_subprocess", "_run_child", "_terminate_process"},
           retry.scope, constants={"COMMENTS_TIMEOUT_SEC"})
     retry.scope["SUBPROCESS_KW"] = {}
     proc = Mock(returncode=0)
@@ -608,7 +608,7 @@ def test_cancelled_retry_refresh_preserves_capture(retry, monkeypatch, phase):
     retry.scope["_run_extraction"] = retry.real_extract
     if phase in {"media", "screenshots"}:
         run = retry.scope["_run_subprocess"]
-        _load(ROOT / "server.py", {"_run_subprocess", "_terminate_process"}, retry.scope)
+        _load(ROOT / "server.py", {"_run_subprocess", "_run_child", "_terminate_process"}, retry.scope)
         retry.scope["SUBPROCESS_KW"] = {}
         children = []
 

@@ -138,7 +138,7 @@ def test_pins_are_available_even_if_sidecar_exceeds_reader_limit(library, monkey
 def test_saved_session_member_gets_another_pin_without_a_second_capture(library, monkeypatch):
     seed(library)
     moments.add(library, VID, 25)
-    session = {"status": "open", "videos": [{"url": URL}]}
+    session = {"slug": "craft", "status": "open", "videos": [{"url": URL}]}
     monkeypatch.setattr(server, "_read_session", lambda sid: session)
     monkeypatch.setattr(server, "_session_folder", lambda sid: library._path.parent)
     owner = server._ManualOwnership()

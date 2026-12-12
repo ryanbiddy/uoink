@@ -705,13 +705,14 @@ class _BoundedRedirectHandler(urllib.request.HTTPRedirectHandler):
             if self.check_public_redirect is not None:
                 # Refusals that need no DNS lookup come first, then the
                 # caller's own policy: a target either refuses is never resolved.
-                newurl = newurl.strip()
-                _check_host_name(_connection_host(newurl, _parse_http_url(newurl)))
+                newurl, host = _checked_http_target(newurl)
+                _check_host_name(host)
                 self.check_public_redirect(newurl)
             newurl, host, addresses = _admit_hop(newurl, self.check_addresses, deadline)
             new = super().redirect_request(req, fp, code, msg, headers, newurl)
             if new is not None:
                 # The next hop dials only the addresses checked here.
+                _check_request_authority(new, newurl)
                 _pin_request(new, host, addresses)
                 new._uoink_deadline = deadline
                 # urllib drains a redirect's body before the next hop. Nothing
@@ -981,9 +982,7 @@ def _admit_public_http_url(url: str, check_addresses=None, *, deadline=None) -> 
     check_addresses(host, addresses) is an optional caller policy that may
     raise to refuse the checked addresses. It sees exactly the addresses the
     connection will be pinned to."""
-    parsed = _parse_http_url(url)
-    url = url.strip()
-    host = _connection_host(url, parsed)
+    checked_url, host = _checked_http_target(url)
     addresses = _check_resolved_host(host) if deadline is None else _resolve_before(host, deadline)
     if not addresses:
         # Only a test seam that replaces _check_resolved_host (the S20/S21
@@ -995,25 +994,43 @@ def _admit_public_http_url(url: str, check_addresses=None, *, deadline=None) -> 
             fail("unsupported_source", "URL host has no checked address")
     if check_addresses is not None:
         check_addresses(host, tuple(addresses))
-    return url, host, tuple(addresses)
+    return checked_url, host, tuple(addresses)
 
 
-def _connection_host(url: str, parsed: urllib.parse.ParseResult) -> str:
-    """Return the exact host name urllib's HTTP(S) connection is made for.
-
-    urllib.request.Request percent-decodes the authority, and http.client
-    splits off the port and strips IPv6 brackets. Check DNS for that string,
-    case and trailing dot included, and refuse a URL whose connection host
-    differs from the parsed host. The connection then dials only the checked
-    addresses (see _PinnedConnectionMixin).
-    """
-    try:
-        host = http.client.HTTPConnection(urllib.request.Request(url).host).host
-    except (ValueError, http.client.HTTPException):
+def _checked_http_target(url: str) -> tuple[str, str]:
+    """Build the request URL from a DNS name, numeric port and parsed selector."""
+    parsed = _parse_http_url(url)
+    # Accept only a name and optional decimal port. Preserve the original
+    # case and trailing dot for DNS, Host and TLS. International names must
+    # also pass the ASCII name check after IDNA conversion.
+    match = re.fullmatch(r"(?P<host>[A-Za-z0-9._\x80-\U0010ffff-]+)(?::[0-9]*)?", parsed.netloc)
+    if not match:
         fail("unsupported_source", "Malformed URL host is refused")
-    if host.lower() != (parsed.hostname or "").lower():
+    host = match["host"]
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        fail("unsupported_source", "Malformed URL host is refused")
+    if host.lower() != parsed.hostname or not re.fullmatch(r"[A-Za-z0-9._-]+", ascii_host):
         fail("unsupported_source", "Non-canonical URL hosts are refused")
-    return host
+    authority = host if parsed.port is None else f"{host}:{parsed.port}"
+    scheme = "https" if parsed.scheme == "https" else "http"
+    origin = f"{scheme}://{authority}"
+    # Check urllib's interpretation before DNS, without making a connection.
+    _check_request_authority(urllib.request.Request(origin), origin)
+
+    # urlunparse drops a bare ';' or '?'. Keep these delimiters as well as
+    # the original escaping, parameter order and repeated query keys.
+    before_query, separator, _ = url.strip().partition("#")[0].partition("?")
+    params = ";" + parsed.params if parsed.params or before_query.endswith(";") else ""
+    query = "?" + parsed.query if separator else ""
+    return origin + parsed.path + params + query, host
+
+
+def _check_request_authority(request: urllib.request.Request, checked_url: str) -> None:
+    expected = urllib.parse.urlsplit(checked_url)
+    if request.type != expected.scheme or request.host != expected.netloc:
+        fail("unsupported_source", "Non-canonical URL hosts are refused")
 
 
 def capture_network_facts(exc, *, phase=None) -> dict:
@@ -1067,14 +1084,15 @@ def public_http_open(url: str, *, headers: dict | None = None,
         if remaining <= 0:
             raise TimeoutError("The request ran past its time limit.")
         timeout = min(timeout, remaining)
-    url, host, addresses = _admit_hop(url, check_addresses, deadline)
+    checked_url, host, addresses = _admit_hop(url, check_addresses, deadline)
     if deadline is not None:
         timeout = min(timeout, _remaining(deadline))
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), _PinnedHTTPHandler(), _PinnedHTTPSHandler(),
         _BoundedRedirectHandler(follow_redirects, redirect_allowed, check_public_redirect,
                                 check_addresses))
-    request = urllib.request.Request(url, headers=headers or {}, method=method)
+    request = urllib.request.Request(checked_url, headers=headers or {}, method=method)
+    _check_request_authority(request, checked_url)
     _pin_request(request, host, addresses)
     request._uoink_deadline = deadline
     return opener.open(request, timeout=timeout)

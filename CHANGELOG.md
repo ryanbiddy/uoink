@@ -52,6 +52,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Uoink checks where saved files point before it opens or replaces them. If you use hard links for backups or link folders inside your library, see the [upgrade notes](docs/release/RELEASE-NOTES-3.20.0.md#upgrading).
+- Each redirect gets its own destination check. Uoink also checks the program and arguments before it starts yt-dlp, FFmpeg or FFprobe.
 - The Library updates after a page or thread finishes saving, even if you paste the next link while you wait.
 - The Reader keeps article text inside some page layouts it mistook for a table of contents. Linked illustrations open from their captions, and code examples keep their punctuation.
 - Fixed a freeze when Activity opened alongside podcast suggestions, Writing Studio, Settings or Sources.

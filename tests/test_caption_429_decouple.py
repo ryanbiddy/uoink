@@ -44,6 +44,10 @@ def extraction(monkeypatch, tmp_path, public_dns):
     state.folder = tmp_path / "capture"
 
     def fake_run(cmd, **kwargs):
+        # Validate the production builders, including full, chunked, audio,
+        # caption fallback, probes and screenshots, before simulating output.
+        command = server._platform.media_command(cmd, server.YTDLP_CMD)
+        assert [command.executable, *command.args] == cmd
         state.calls.append((list(cmd), kwargs))
         if Path(cmd[0]).stem == "ffprobe":
             assert Path(cmd[-1]).is_file(), "probe must inspect a captured or downloaded file"

@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from uoink_core.storage import _atomic_write_text
+from uoink_core.storage import _atomic_write_text, valid_local_name
 
 # The taxonomy helpers (platform + source-type vocabulary) live in
 # page_extractor so every source agrees on one set of tags. A note is
@@ -160,7 +161,11 @@ def persist_note(idx, note: dict, *, data_root: Path | None = None,
         return None
 
     video_id = note["video_id"]
-    slug = note["slug"]
+    slug = note.get("slug")
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9-]{1,40}-[0-9a-f]{8}", slug):
+        return None
+    if not valid_local_name(subfolder):
+        return None
     title = note["title"]
     author = note["author"]
     md = note["markdown"]
@@ -186,9 +191,13 @@ def persist_note(idx, note: dict, *, data_root: Path | None = None,
     corpus_path = None
     sidecar_path = None
     if data_root is not None:
-        folder = Path(data_root) / subfolder / slug
-        corpus_path = folder / f"{slug}.md"
-        sidecar_path = folder / f"{slug}.json"
+        root = os.path.normpath(Path(data_root).absolute() / subfolder)
+        full = os.path.normpath(os.path.join(root, slug))
+        if not full.startswith(root + os.sep):
+            return None
+        folder = Path(full)
+        corpus_path = folder / f"{folder.name}.md"
+        sidecar_path = folder / f"{folder.name}.json"
         _atomic_write_text(corpus_path, f"# {title}\n\n" + (md or ""), root=data_root)
         _atomic_write_text(sidecar_path, json.dumps({
             "schema_version": 2,

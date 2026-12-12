@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -30,6 +31,7 @@ import urllib.request
 from urllib.parse import urlencode, urlparse
 
 import list_imports
+from uoink_core.storage import atomic_output, checked_path, read_checked_json
 
 
 SOURCE_KINDS = ("library", "youtube", "podcast", "hn", "hackertube", "reddit")
@@ -39,7 +41,7 @@ RUN_ID_PATTERN = r"^rr_[0-9]{14}_[0-9a-f]{8}$"
 CANDIDATE_KEY_PATTERN = r"^(?:yt:[A-Za-z0-9_-]{11}|pod:[0-9a-f]{12}|hn:[0-9]+|lib:[^\x00-\x1f\x7f]{1,200})$"
 RUN_LOCK = threading.RLock()
 _RUN_LOCKS: dict[str, threading.Lock] = {}
-_ACTIVE_RUN_CACHE: dict[Path, tuple[tuple[int, int], datetime, dict[int, bool | None]]] = {}
+_ACTIVE_RUN_CACHE: dict[Path, tuple[tuple[int, int, int], datetime, dict[int, bool | None]]] = {}
 ACTIVE_RUN_DAYS = 7
 UNKNOWN_ASR_MINUTES = 15  # Assumption for sources without a known duration.
 MAX_CANDIDATES_POOL = 500
@@ -220,12 +222,7 @@ def timestamp(now=None) -> str:
 
 
 def _run_path(data_root: Path, run_id: str) -> Path:
-    validate_run_id(run_id)  # Validate before even resolving a filesystem path.
-    root = Path(data_root).resolve()
-    path = root / "research" / run_id / "run.json"
-    if not path.resolve().is_relative_to(root):
-        raise ResearchError("Invalid research run location.", "invalid_run_id")
-    return path
+    return _report_path(data_root, run_id, "run.json")
 
 
 def create_run(data_root: Path, scope: dict, *, now=None) -> dict:
@@ -245,32 +242,21 @@ def create_run(data_root: Path, scope: dict, *, now=None) -> dict:
 def save_run(data_root: Path, run: dict) -> None:
     path = _run_path(data_root, run.get("run_id"))
     with RUN_LOCK:
-        tmp = None
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                             prefix=".run-", suffix=".tmp", delete=False) as stream:
-                tmp = Path(stream.name)
+            with atomic_output(path, root=data_root, encoding="utf-8", mode=0o600) as stream:
                 json.dump(run, stream, ensure_ascii=False, allow_nan=False, indent=2)
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(tmp, path)
         except (OSError, TypeError, ValueError):
             raise ResearchError("Could not save the research run.", "store_failed") from None
-        finally:
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass  # Keep the safe store error if cleanup also fails.
 
 
 def load_run(data_root: Path, run_id: str) -> dict:
     path = _run_path(data_root, run_id)
     with RUN_LOCK:
         try:
-            run = json.loads(path.read_text(encoding="utf-8"))
+            run = read_checked_json(data_root, path)
             if not isinstance(run, dict) or run.get("run_id") != run_id:
                 raise ValueError
             return run
@@ -283,7 +269,10 @@ def load_run(data_root: Path, run_id: str) -> dict:
 def list_runs(data_root: Path, limit: int = 20) -> list[dict]:
     _integer(limit, "limit", 1, 1000)
     with RUN_LOCK:
-        root = Path(data_root) / "research"
+        try:
+            root = checked_path(data_root, Path(data_root).absolute() / "research")
+        except OSError:
+            return []
         runs = []
         for path in sorted(root.glob("rr_*"), reverse=True):
             if re.fullmatch(RUN_ID_PATTERN, path.name):
@@ -634,17 +623,17 @@ def evidence(data_root: Path, args: dict, *, index, source_reader=read_source, n
 
 def _report_path(data_root, run_id, name):
     validate_run_id(run_id)
-    # normpath + prefix check is the containment guard CodeQL recognizes;
-    # the resolve() comparison below also rejects symlinked directories.
-    root = os.path.normpath(os.path.join(str(Path(data_root).resolve()), "research"))
+    if name not in {"run.json", "verification.json", "report.md", "report.html"}:
+        raise ResearchError("Invalid research report location.", "invalid_run_id")
+    base = Path(data_root).resolve()
+    root = os.path.normpath(os.path.join(base, "research"))
     full = os.path.normpath(os.path.join(root, run_id, name))
     if not full.startswith(root + os.sep):
         raise ResearchError("Invalid research report location.", "invalid_run_id")
-    path = Path(full)
-    directory = path.parent
-    if directory.resolve() != directory or path.resolve() != path:
-        raise ResearchError("Invalid research report location.", "invalid_run_id")
-    return path
+    try:
+        return checked_path(base, Path(full))
+    except OSError:
+        raise ResearchError("Invalid research report location.", "invalid_run_id") from None
 
 
 def _write_report(path, text):
@@ -964,18 +953,24 @@ def status(data_root: Path, args: dict, *, index, library_transcript, publicatio
 
 
 def active_research_pending_ids(data_root: Path, *, now=None, include_older=False) -> dict[int, bool | None]:
-    """Recent run membership, cached by each run file's mtime/size; no queue I/O."""
-    root = Path(data_root).resolve() / "research"
+    """Recent run membership, cached by file identity, mtime and size."""
+    try:
+        base = Path(data_root).resolve()
+        root = checked_path(base, base / "research")
+    except OSError:
+        return {}
     current = _utc(now)
     result, seen = {}, set()
     with RUN_LOCK:
-        for path in root.glob("rr_*/run.json"):
-            if not re.fullmatch(RUN_ID_PATTERN, path.parent.name):
+        for folder in root.glob("rr_*"):
+            if not re.fullmatch(RUN_ID_PATTERN, folder.name):
                 continue
             try:
-                path = _run_path(data_root, path.parent.name)
-                stat = path.stat()
-                signature = (stat.st_mtime_ns, stat.st_size)
+                path = _run_path(data_root, folder.name)
+                entry = path.lstat()
+                if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                    continue
+                signature = (entry.st_ino, entry.st_mtime_ns, entry.st_size)
                 seen.add(path)
                 cached = _ACTIVE_RUN_CACHE.get(path)
                 if cached is None or cached[0] != signature:
