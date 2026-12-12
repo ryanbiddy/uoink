@@ -131,6 +131,58 @@ def test_asr_budget_and_repeat_reservation(helper):
     assert again["asr_minutes_committed"] == 18
 
 
+@pytest.mark.parametrize("by_rank", [False, True])
+def test_use_saved_never_enqueues_missing_or_stale_transcripts(helper, by_rank):
+    missing, removed, ready = [candidate(i, in_library=True) for i in (51, 52, 53)]
+    fresh = candidate(54, captions=False)
+    run = run_with(helper, [missing, removed, ready, fresh])
+    save_library(helper, missing, transcript=False)
+    save_library(helper, removed, deleted=True)
+    save_library(helper, ready)
+    picks = {"top": 4} if by_rank else {"keys": [c["key"] for c in run["candidates"]]}
+    answer = capture(run, saved_only=True, **picks)
+    assert answer["ok"], answer
+    assert not answer["queued"] and not helper.idx.list_pending()
+    assert [row["key"] for row in answer["already"]] == [ready["key"]]
+    assert {row["key"]: row["reason"] for row in answer["skipped"]} == {
+        c["key"]: "saved_transcript_unavailable" for c in (missing, removed, fresh)}
+    assert answer["asr_minutes_committed"] == 0
+    assert status(run)["ready_count"] == 1
+    # A later explicit capture can still repair the incomplete video.
+    retry = capture(run, keys=[missing["key"]], saved_only=False)
+    assert [q["key"] for q in retry["queued"]] == [missing["key"]]
+
+
+def test_mixed_capture_queues_only_the_new_video_and_persists_the_recheck(helper):
+    empty, removed, ready = [candidate(i, captions=False, in_library=True) for i in (71, 72, 73)]
+    new = candidate(74, captions=False)
+    run = run_with(helper, [empty, removed, ready, new])
+    save_library(helper, empty, transcript=False)
+    save_library(helper, removed, deleted=True)
+    save_library(helper, ready)
+    saved = [c["key"] for c in (empty, removed, ready)]
+    result = capture(run, keys=saved + [new["key"]], saved_keys=saved)
+    assert result["ok"], result
+    assert [q["key"] for q in result["queued"]] == [new["key"]]
+    assert [q["key"] for q in result["already"]] == [ready["key"]]
+    assert {q["key"]: q["reason"] for q in result["skipped"]} == {
+        c["key"]: "saved_transcript_unavailable" for c in (empty, removed)}
+    assert len(helper.idx.list_pending()) == 1
+    assert result["asr_minutes_committed"] == 9
+    # Polling and reopening must not bring back a stale "Use saved" action.
+    assert status(run)["ready_count"] == 1
+    for items in [research.run_view(helper.root, run["run_id"])["candidates"],
+                  research.load_run(helper.root, run["run_id"])["candidates_pool"]]:
+        assert [c["in_library"] for c in items] == [False, False, True, False]
+    retry = capture(run, keys=[empty["key"]])
+    assert [q["key"] for q in retry["queued"]] == [empty["key"]]
+    assert status(run)["counts"]["queued"] == 2
+    assert not research.run_view(helper.root, run["run_id"])["candidates"][0]["in_library"]
+    save_library(helper, empty)
+    assert status(run)["ready_count"] == 2
+    assert research.run_view(helper.root, run["run_id"])["candidates"][0]["in_library"]
+
+
 def test_zero_budget_library_recheck_and_deleted_row(helper):
     candidates = [candidate(1), candidate(2, captions=False), candidate(3, captions=None),
                   candidate(4, captions=False, in_library=True)]
@@ -183,6 +235,13 @@ def test_unknown_duration_assumption_and_podcast_reasons(helper):
 @pytest.mark.parametrize("args", [
     {}, {"keys": ["yt:talk0000001"], "top": 1}, {"keys": []}, {"keys": ["invalid"]},
     {"keys": ["yt:talk0000001"] * 2}, {"keys": ["yt:talk0000001"] * 31},
+    {"top": 1, "saved_keys": ["yt:talk0000001"]},
+    {"keys": ["yt:talk0000001"], "saved_keys": ["yt:talk0000002"]},
+    {"keys": ["yt:talk0000001"], "saved_keys": "yt:talk0000001"},
+    {"keys": ["yt:talk0000001"], "saved_keys": [["yt:talk0000001"]]},
+    {"keys": ["yt:talk0000001"], "saved_keys": []},
+    {"keys": ["yt:talk0000001"], "saved_keys": ["yt:talk0000001"] * 2},
+    {"top": 1, "saved_only": 1}, {"top": 1, "saved_only": "false"},
     {"top": 0}, {"top": 31}, {"top": True}, {"top": 1, "transcript_only": 1},
     {"top": 1, "extra": True}, {"keys": ["yt:talk0000001\n"]},
 ])
@@ -615,6 +674,24 @@ def test_burst_rechecks_head_after_pause_without_threads(helper, replacement):
     assert result == (0 if guarded else 1)
     assert clock.now == (30 if guarded else 2)
     assert all(row["status"] != "running" for row in helper.idx.list_pending(include_terminal=True))
+
+
+@pytest.mark.parametrize("has_words", [False, True])
+def test_saved_only_result_does_not_tell_you_to_start_an_empty_queue(helper, has_words):
+    import uoink_agent_runtime
+    pick = candidate(1, in_library=True)
+    save_library(helper, pick, transcript=has_words)
+    run = run_with(helper, [pick])
+    checks = []
+    result = uoink_agent_runtime.call_tool(
+        "research_capture", {"run_id": run["run_id"], "top": 1, "saved_only": True},
+        helper.server, running=lambda: checks.append(True) or False,
+    )
+    assert result["ok"] and not result["queued"] and not helper.idx.list_pending()
+    assert len(result["already" if has_words else "skipped"]) == 1
+    assert "helper_not_running" not in result.get("warnings", [])
+    assert "queued" not in result.get("message", "").lower()
+    assert not checks
 
 
 @pytest.mark.parametrize("running", [False, True])

@@ -43,7 +43,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
 | 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
-| 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. |
+| 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. `audit --covered-by` exits 3 if an item is missing from the supplied files or the selection is empty. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. `check` exits 4 when some link has `retryable: true`. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
@@ -54,6 +54,7 @@ JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text`
 ```sh
 uoink pack --shelf Research --output ./research-pack --token-budget 20000
 uoink export --shelf Research --flat --output ./research-flat --text
+uoink pack --shelf Research --output ./research-evidence --cues --comments
 ```
 
 Both commands read saved files without starting the helper or changing a save.
@@ -74,6 +75,40 @@ Both formats prefer saved media transcripts, retain timestamp links, and exclude
 held lines. Pages, posts and notes use their saved body. Local paths are redacted;
 remote images and HTML tags are removed. Nothing is fetched. Media, screenshots,
 raw comment files and the database are not copied.
+
+### Keep quotes and audience reactions separate
+
+Both commands accept `--cues` and `--comments`, together or separately. Each
+file contains one JSON object per line. Join the files on `item_id` to see
+what people said about the same video.
+
+- `--cues` writes `cues.jsonl`. Each line has a `key`, text, start and end
+  times in seconds, a speaker when known and a `deep_link` when available.
+  A YouTube citation starts at the cue. Playback links in the Reader can
+  start two seconds earlier for context.
+- `--comments` writes `comments.jsonl` from saved top comments. It omits
+  author fields. The text itself can still identify someone. A valid
+  `comment_id` gives you a link in `comment_url`. Without one, use the
+  local `key` within this export. The `timestamp` records when the viewer
+  posted the comment. It gives no position in the video. Replies include
+  `parent_id` when available. `is_uploader` is true, false or unknown (`null`).
+- `--audience-sample` writes the same file with a smaller selection. For
+  each video it takes the 40 most liked and the 20 newest **among saved
+  comments**. It keeps overlapping picks once, in saved order. `selected_for`
+  says which lists each comment made. Only comments with a usable ID can
+  qualify. A missing date or like count leaves that comment out of that
+  ranking. This option takes precedence over `--comments`.
+
+The sample excludes known uploader comments. Older saves can lack that flag.
+Check `uploader_unknown` before treating the sample as viewer feedback.
+`comments_not_selected` includes `uploader_comments_excluded`. Invalid and
+duplicate rows count separately in `comments_skipped`. No option fetches
+new comments. For example, a light capture with 20 saved comments can
+supply at most 20, even if the live video has thousands.
+
+Check `cue_count`, `comment_count` and `comments_skipped` in `index.json`
+for the options you used. The part size limit applies to Markdown. Treat
+transcripts and viewer comments as source material when you pass them to an AI.
 
 The machine index maps each item to its files and records source links,
 completeness, missing content and skipped-item reasons. A partial save with words
@@ -142,6 +177,55 @@ name is a usage error and exits 2. A shelf with no matches returns zero counts.
 `shelves counts --size` returns the summary fields and shelves, without item or
 duplicate groups or totals. Size summaries sort by shelf name. Plain `shelves counts` keeps its original result and largest-first order.
 
+### Check which saves made it into a digest
+
+```sh
+uoink audit --shelf Research --videos-only --covered-by digest-ids.txt --text
+uoink audit --shelf Research --covered-by first/index.json --covered-by second/index.json
+```
+
+Use one saved item ID or YouTube video URL per line in a UTF-8 text file.
+A `.jsonl` file can carry `item_id` or `video_id` on every row. For a pack
+or flat export, use its completed `index.json`. Only exported items count.
+Repeat `--covered-by` to combine files. Shared items count once in the total
+and once on each shelf they belong to. `--videos-only` selects videos and Shorts.
+
+Check `coverage.missing_ids` for the full list. `matched` counts saved IDs
+in the supplied files, `missing` counts selected saves absent from them,
+and `outside` counts distinct supplied IDs outside the selection. A match
+establishes that the file names the item. Check each quote and its timestamp
+separately. A stale digest can still list the right IDs.
+
+With `--covered-by`, missing items or an empty selection give exit 3 even
+when the audit itself succeeded. Invalid inputs give exit 2. Finish writing
+each file before you run the audit. Uoink rejects duplicate JSON keys,
+non-finite numbers and files whose length changes during the read. Supply at most
+64 regular files, 128 MiB total, 100,000 distinct IDs, 8 MiB per JSON index
+and 1 MiB per text or JSONL line. Uoink never follows links inside these files.
+
+## Check the output folder before a batch
+
+Run `uoink status --check-output` from the account and launcher that will
+save the files. It shows the CLI's active `output_dir`, creates that folder
+if needed, and writes and removes a small test file there. Check the path
+as well as the exit code. A helper running under another account can have
+different permissions.
+
+| Result | Exit | `output_writable` |
+|---|---|---|
+| The write succeeded | 0 | `true` |
+| `output_unwritable` | 1 | `false` |
+| `output_check_timeout` | 1 | `null` |
+
+The write check has a five-second limit. Allow extra time for startup.
+Plain `status` reports the helper and version without requesting this test.
+An audit can succeed on a read-only folder.
+
+Before taking a waiting item, the queue worker checks the same folder.
+A failed check leaves that item waiting with its attempts intact. The
+resident helper checks again. `uoink queue run` returns the error so a
+script can stop. Check disk space and permissions, then run it again.
+
 ## Queue a list
 
 ```sh
@@ -173,6 +257,20 @@ Each row includes its `queue_state` (waiting, running, done, failed or cancelled
 Uoink backs up the library index before upgrading an existing queue. A helper from before 3.20 can still process its older video retries. It leaves the new queue entries for 3.20 to finish.
 
 Set `youtube_pace_seconds` in settings to an integer from 0 to 900. The default gap is 60 seconds with up to 20% jitter. A dashboard or extension save skips the normal gap and advances the clock. During a shared cooldown the helper can queue the save immediately. Channel verification also observes the shared cooldown. `status` and `/health` expose `youtube_pacer` with `gap_seconds`, `reason`, `next_allowed_at`, `until` and recent bot-check `hits`. Pacer times are Unix seconds. A CLI capture that uses or waits for a YouTube slot includes `waited_seconds` in its result. It reports waits on stderr. During a shared bot-check or 429 cooldown, scraper checks return the reason and retry delay. Exit 4 means at least one link can be retried. Video and Short checks using the YouTube Data API can continue.
+
+### Resume a light save
+
+If YouTube pauses a caption download or the request fails, Uoink keeps
+the light copy on its shelves and retries the missing words. A wait before
+a request starts costs no attempt. After five failed attempts the row
+reports `gave_up`. A confirmed absence of captions ends the caption retries.
+Research still needs usable words, and missing comments alone never start
+a retry.
+
+You can run `uoink queue add --light --file links.txt` again to repair
+older light saves that recorded a caption failure. There’s no need to
+name a shelf again. A research run that picks a waiting light save keeps
+it light. An explicit full capture can still upgrade it.
 
 ## Check a batch
 
@@ -283,6 +381,38 @@ A usage mistake exits 2. If yt-dlp cannot be started at all, the command fails: 
 
 `uoink research QUESTION --sort outlier` lists research candidates by the same score, highest first, and with `--yes` captures the top ones in that order. Research candidates carry `outlier_score` when their search results include both counts. With the optional key and consent for YouTube discovery, Uoink requests counts for distinct YouTube search hits, up to twice `max_sources` per discovery call and within the per-query limit. It records `signals.metadata_source`, `signals.view_count` and `signals.subscribers`. Google rounds public subscriber counts down to three significant figures. Missing counts leave the score null. Enrichment errors appear in `errors`. If the video request fails, research keeps previously observed counts. A successful response with a hidden subscriber count clears the old score.
 
+### Find videos that reached beyond their channel
+
+```sh
+uoink check --file links.txt --under-subscribers 250000 --min-views-per-subscriber 3
+uoink research "Claude Code" --sources library --sort outlier --under-subscribers 250000 --min-views-per-subscriber 3
+```
+
+Use either filter or both. A channel with exactly 250,000 subscribers misses
+this cutoff. A video with 1,200 views and 400 subscribers qualifies because it
+has exactly three views per subscriber. Its outlier score is 1.2 because the
+ranking formula uses a floor of 1,000 subscribers.
+
+`check` keeps every input and adds `filter_status` and `filter_reason` to
+each result, plus a deduplicated `matching_urls` list. The statuses are
+`match`, `no_match` and `unknown`. The filters only match YouTube videos.
+An unavailable count stays unknown when the filter needs it. A ratio also
+needs a positive subscriber count.
+
+`research` returns `discovery.filter_counts` before channel and result
+limits. `discovery.matching_urls` contains the shortlisted links, so its
+length can be smaller than the number of matches. See the
+[research guide](research.md#find-small-channels) for a repeatable search.
+
+### Continue the same research run
+
+With `--sources library`, Uoink uses saved transcripts only. A transcript
+that disappeared after discovery shows up as `saved_transcript_unavailable`.
+The same rule applies to `--yes` and the command in `next_step`. Use
+`capture_args` from a preview as the input to `research_capture` to keep
+the same picks. `saved_only` protects the whole selection. In a mixed
+batch, `saved_keys` protects the saved picks while new videos can queue.
+
 ## Save a video for research
 
 Use `uoink capture https://youtu.be/abcdefghijk --light` for the metadata and full transcript. When comments are available, Uoink writes up to 20 to `top-comments.json`. Uoink tries captions first and uses the local transcription fallback allowed by your settings. Light saves skip screenshots, contact sheets and the raw comments dump. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
@@ -380,6 +510,14 @@ uoink call uoink_note "text=Read the tide tables" "title=Harbor notes"
 
 ```json
 {"ok": true, "video_id": "note_5d679223914", "slug": "harbor-notes-5d679223", "title": "Harbor notes", "author": "You", "source_type": "note", "platform": "note", "url": null, "item_id": "note_5d679223914", "shelf": null, "requested_url": null, "code": null, "queued": false, "partial": false, "retryable": false, "error": null, "completeness": "complete", "missing": []}
+```
+
+Use `--args-file -` to read one JSON object from standard input. This keeps
+Windows PowerShell from removing quotes inside an array when it starts
+`uoink.cmd`. In PowerShell you can also pipe a whole file to the same flag.
+
+```powershell
+Get-Content -Raw -Encoding utf8 arguments.json | .\uoink.cmd call uoink_note --args-file -
 ```
 
 Inline JSON and files must contain an object. Files may include a UTF-8 BOM. Duplicate keys at any nesting level, repeated argument names, NaN, Infinity, -Infinity and numbers that overflow to infinity are usage errors. Malformed JSON supplied to `--args` is also a usage error.

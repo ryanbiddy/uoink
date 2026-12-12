@@ -51,3 +51,58 @@ def test_main_landmark_does_not_override_hidden_or_semantic_chrome(container):
     result = article_extractor.extract(html, "https://example.test/harbor")
     assert result["ok"] is False
     assert BODY not in result["markdown"]
+
+
+@pytest.mark.parametrize("outer,inner", [
+    ("toc-main-content", "toc-main-content-2-column-section"),
+    ("toc_article_body", "toc_article_body_full"),
+])
+def test_article_column_beside_a_table_of_contents(outer, inner):
+    # A real layout under <main> names both columns after its contents panel.
+    # The wrong choice can look successful when a linked event teaser survives.
+    html = f"""<html><title>Harbor measurements</title><main><article>
+      <div class="entry-content">
+        <div class="{outer}">
+          <div class="toc"><p>Jump to section. {BODY}</p></div>
+          <div class="toc-items"><p>Navigation only. {BODY}</p></div>
+          <div class="{inner}">
+            <h2>Measurements</h2><p>{BODY}</p><p>Last observation. {BODY}</p>
+            <div class="toc-main-content promo"><p>Paid promotion. {BODY}</p></div>
+            <nav><p>Do not keep this panel. {BODY}</p></nav>
+          </div>
+        </div>
+      </div>
+      <div><a href="/event"><p>Sign up for our summer event.</p></a></div>
+    </article></main></html>"""
+    result = article_extractor.extract(html, "https://example.test/tides")
+    assert result["ok"], result
+    text = result["markdown"]
+    assert "Measurements" in text and "Last observation" in text
+    assert text.count(BODY) == 2
+    assert all(n not in text for n in ("Jump to section", "Navigation only", "Paid promotion",
+                                       "Do not keep", "summer event"))
+
+
+@pytest.mark.parametrize("hint", ["toc", "mw-toc", "toc-list", "toc main-content", "toc-main-content sidebar", "toc-main-content toc"])
+def test_toc_layout_exception_keeps_actual_navigation_excluded(hint):
+    html = f"""<main><article><p>{BODY}</p>
+      <div class="{hint}"><p>Table of contents. {BODY}</p></div>
+      <div class="toc-main-content" hidden><p>Hidden column. {BODY}</p></div>
+    </article></main>"""
+    result = article_extractor.extract(html, "https://example.test/tides")
+    assert result["ok"]
+    assert result["markdown"].count(BODY) == 1
+    assert "Table of contents" not in result["markdown"]
+    assert "Hidden column" not in result["markdown"]
+
+
+def test_inline_media_keeps_the_caption_but_drops_the_player_prompt():
+    html = f"""<main><p>{BODY}</p><figure><video>
+      <p class="vjs-no-js">Please enable JavaScript to see this player.</p>
+      </video><figcaption>The shoreline at low tide.</figcaption></figure>
+      <p>Final reading. {BODY}</p></main>"""
+    result = article_extractor.extract(html, "https://example.test/tides")
+    assert result["ok"]
+    assert "The shoreline at low tide" in result["markdown"]
+    assert "Final reading" in result["markdown"]
+    assert "enable JavaScript" not in result["markdown"]

@@ -231,3 +231,33 @@ def test_dashboard_reader_shows_escaped_characters_as_characters():
         "Body\n\nPrices rose 3 &lt; 4 and a " + r"\* b, see \[1\], in `a\*b`, &lt;b>"))
     assert "3 &lt; 4" in out and "a * b" in out and "see [1]" in out, out
     assert r"<code>a\*b</code>" in out and "&lt;b&gt;" in out and "&amp;lt;" not in out, out
+
+
+def test_reader_keeps_a_linked_illustration_as_one_caption_link():
+    from test_dashboard_runthrough_fixes import run_js
+    md = ("# Article\n\n"
+          r"[![Low tide \[map\]](https://static.test/thumb.png)](https://science.test/chart.png)"
+          "\n\n[![](https://static.test/no-alt.png)](https://science.test/full.png)"
+          "\n\n`[![sample](https://static.test/a)](https://science.test/code)`")
+    out = run_js("readerMarkdownHtml(%s)" % json.dumps(md))
+    parser = _Tags()
+    parser.feed(out)
+    assert "Low tide [map]" in out and "View image" in out
+    assert parser.hrefs == ["https://science.test/chart.png", "https://science.test/full.png"]
+    assert "<img" not in out and "static.test/thumb.png" not in out
+    assert "<code>[![sample](https://static.test/a)](https://science.test/code)</code>" in out
+
+
+def test_a_link_can_contain_inline_code_but_code_cannot_create_a_link():
+    from test_dashboard_runthrough_fixes import run_js
+    md = ("# Guide\n\nSee [`fetch()`](https://docs.test/api_fetch_ref) "
+          "and [**use** `request<T>`](https://docs.test/request)."
+          "\n\n`[literal](https://docs.test/example)` and `**code**`")
+    out = run_js("readerMarkdownHtml(%s)" % json.dumps(md))
+    parser = _Tags()
+    parser.feed(out)
+    assert parser.hrefs == ["https://docs.test/api_fetch_ref", "https://docs.test/request"]
+    assert "><code>fetch()</code></a>" in out
+    assert "<strong>use</strong> <code>request&lt;T&gt;</code></a>" in out
+    assert "<code>[literal](https://docs.test/example)</code>" in out
+    assert "<code>**code**</code>" in out

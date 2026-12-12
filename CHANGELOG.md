@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Check that a batch can write to its output folder with `uoink status --check-output`. A failed write check leaves waiting captures and their retry counts intact.
+- Resume a research preview with the same picks and download permissions. `--sources library` uses saved transcripts only, even with `--yes`. On Windows, PowerShell can send JSON through `uoink call --args-file -`.
+- Open a citation in a Research report with **Read at** to see the exact line in your saved transcript. Back returns you to that claim.
+- Pick a few research sources with **Clear selection**. **Use saved** now skips missing transcripts without starting a download. In a mixed selection, only videos marked new can start downloads. Agents can use `saved_only` for the whole request or `saved_keys` for individual picks in `research_capture`.
+- Start a draft from a saved item without connecting a writing agent. The preview, Copy and Save follow your edits. Reloading a saved draft restores its source and format. A name in the byline stays a name instead of turning into a guessed handle.
+- Search a saved transcript and open a matching line at its timestamp. **Copy quote** takes the words, title, time and available source link. The Reader also links to replay peaks when the source supplied them.
+- Compare a digest with your shelf using `uoink audit --covered-by`. Missing IDs give exit 3. Use `--videos-only` to check videos and Shorts.
+- Use `--audience-sample` to combine each video's 40 most liked and 20 newest saved comments. Known uploader comments stay out. Older saves flag unknown uploader status.
+- Add `--cues` or `--comments` to `uoink pack` or `uoink export --flat` for separate files of timed transcript lines and viewer comments.
 - Save a link on Research and then on Clocks to keep it on both shelves. A complete save can gain a shelf without another download or copy. Library filters, counts and exports find it on either shelf.
 - Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
 - Audit a shelf with `uoink audit --shelf NAME` to count items with words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
@@ -32,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
 - `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. Without an API key, a video check makes up to three scraper requests. During a shared cooldown, scraper checks return a retry delay. Video and Short checks with a YouTube Data API key can continue.
+- Filter YouTube results by subscriber count and views per subscriber in Research, `uoink research` and `uoink check`. Reuse a question and its filters with your current sources and limits.
 - An outlier score, views divided by subscribers (counting a channel under 1,000 subscribers as 1,000), shows on `uoink check` results and on research candidates. `uoink research --sort outlier` lists and captures the highest first.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
 - A new whole-thread switch in Settings, Capture sends each saved X post ID to FxTwitter. It starts off, including after upgrade, and requires the existing long-post and Article switch. With both on, Uoink looks up the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
@@ -41,6 +51,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The Library updates after a page or thread finishes saving, even if you paste the next link while you wait.
+- The Reader keeps article text inside some page layouts it mistook for a table of contents. Linked illustrations open from their captions, and code examples keep their punctuation.
+- Fixed a freeze when Activity opened alongside podcast suggestions, Writing Studio, Settings or Sources.
+- Sources now shows starts and reservations separately. The daily limit applies to each source. Channel links and controls wrap on narrow phones.
+- Light video saves with captions say **Transcript ready**. When no comments come back, you can open the details and try again without a failure warning.
+- A waiting light save stays light when a research run picks the same video. If a caption request fails, the queue keeps the copy and retries the missing words.
+- YouTube caption tracks with rolling lines and a final clear now keep the spoken words without repeating the previous line.
+- Outlier ranking now runs before the per-channel limit. An omitted YouTube API result keeps the last saved pair of view and subscriber counts.
 - Page saves keep the article when a site uses footer or sidebar names for its page layout, including arXiv and MDN. Hidden text and navigation are still excluded.
 - Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
 - Saving a video from another site again keeps its stored words and comments when the site's captions have none.

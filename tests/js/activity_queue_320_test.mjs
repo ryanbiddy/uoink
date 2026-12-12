@@ -62,6 +62,16 @@ function makePage() {
 }
 
 const cases = {
+  retry_has_a_route() {
+    const p = makePage();
+    p.renderQueue({ recent_failed: [pending({ status: "failed", source: "cli", attempt_count: 5,
+      last_error_code: "gave_up", last_error: "No connection" })] });
+    const row = p.get("attentionRows").innerHTML;
+    check(/data-activity-detail=[^>]+>Details and retry</.test(row), "row points to the retry control in the dialog");
+    const missing = failed({ source_url: "" });
+    check(!p.activityRetrySchedule({row: missing}).includes("You can retry now"),
+      "a job with no pending ID and no original URL never promises an impossible retry");
+  },
   recent_failure() {
     const p = makePage();
     const row = pending({ status: "failed", queue_state: "failed", source: "cli", title: "Article unavailable",

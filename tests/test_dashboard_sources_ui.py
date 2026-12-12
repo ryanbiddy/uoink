@@ -78,7 +78,7 @@ def test_sources_ui_contains_standing_subscription_panel() -> None:
         "standingTotalSources",
         "standingActiveSources",
         "standingDailyStarts",
-        "standingNextTick",
+        "standingDailyReserved",
         "refreshStandingSources",
     ):
         require(f'id="{element_id}"' in DASHBOARD, f"Summary bar element missing: #{element_id}")
@@ -216,7 +216,11 @@ def test_back_catalog_meter_shows_25_item_cap_boundary() -> None:
 def test_daily_allowance_meter_reflects_utc_day_budget() -> None:
     """Verifies rendering of consumed starts, remaining starts, and UTC reset countdown."""
     code = _extract_render_template()
-    require("starts used" in code, "Allowance meter used starts label missing")
+    require("${charged} / ${cap} starts used" in code, "Only charged starts count as used")
+    require("${reserved} reserved" in code, "Label reserved starts separately")
+    require("Next scheduler tick" not in DASHBOARD, "Do not present a fixed period as a live countdown")
+    require("Started today (UTC)" in DASHBOARD and "Reserved today (UTC)" in DASHBOARD,
+            "Daily summary should identify the time zone and separate reservations")
     require("Resets at 00:00 UTC" in code, "UTC reset countdown string missing")
     require("Math.max(0, allow.resets_at_ms - Date.now())" in code or "resets_at_ms" in code,
             "Dynamic reset calculation missing")

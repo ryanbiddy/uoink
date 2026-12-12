@@ -5788,7 +5788,7 @@ def _transcript_backfill_apply(item: dict, entries=None, source=None, asr=None,
                 sidecar["transcript_source"] = source
                 sidecar["caption_kind"] = caption_kind if source == "captions" else None
                 sidecar["asr_fallback"] = asr or {"status": "not_needed"}
-                if captions_reason:
+                if captions_reason or (identity_held and sidecar.get("long_video_mode") == "agent_light"):
                     sidecar["captions_skipped_reason"] = captions_reason
                 sidecar["transcript_note"] = _transcript_backfill_note(
                     sidecar, source, asr or {}, sidecar.get("source_url") or sidecar.get("url"),
@@ -7745,10 +7745,8 @@ def _replace_comments_section(yoink_path: Path, body: str) -> None:
 
 
 def _shape_comment_for_sidecar(c: dict) -> dict:
-    """Pick the fields a downstream consumer actually wants. yt-dlp's raw
-    comment objects carry a lot of internal cruft (parent ids, author
-    channel ids, thumbnails) that bloats the sidecar without value."""
-    return {
+    """Keep reply links and explicit uploader flags without storing author IDs."""
+    shaped = {
         "id": c.get("id"),
         "timestamp": c.get("timestamp"),
         "author": c.get("author"),
@@ -7759,6 +7757,12 @@ def _shape_comment_for_sidecar(c: dict) -> dict:
         "is_favorited": bool(c.get("is_favorited")),
         "reply_count": c.get("reply_count") or 0,
     }
+    parent = c.get("parent")
+    if isinstance(parent, str) and parent != "root" and re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", parent):
+        shaped["parent"] = parent
+    if type(c.get("author_is_uploader")) is bool:
+        shaped["author_is_uploader"] = c["author_is_uploader"]
+    return shaped
 
 
 def _update_sidecar_comments(output_folder: Path, comments: list | None,
@@ -9768,7 +9772,15 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event):
             entries, source, fallback = _light_transcript(url, stage, metadata, entries, reason, cancel_event)
             if (fallback or {}).get("stopped"):
                 raise _transcription_stalled_error(folder, fallback)
-            if entries:
+            # Refresh both the stored reason and the corpus note when a retry
+            # confirms that a track is absent or gets a different refusal.
+            from capture_queue import CAPTION_RETRIES
+            prior = sidecar.get("captions_skipped_reason")
+            changed_retry = (sidecar.get("long_video_mode") == "agent_light" and prior != reason
+                             and not sidecar.get("held_transcript_lines")
+                             and ((isinstance(prior, str) and prior in CAPTION_RETRIES)
+                                  or reason in CAPTION_RETRIES))
+            if entries or changed_retry:
                 _transcript_backfill_apply(dict(row, folder=str(folder), url=url), entries, source,
                                            fallback, reason, kind, identity_held=True)
                 sidecar = read_checked_json(DESKTOP_ROOT, sidecar_path)
@@ -19637,6 +19649,59 @@ def _midframe_path(folder: Path, sidecar: dict, duration_seconds) -> Path | None
     return None
 
 
+def _add_library_match_times(idx, rows, query):
+    """Give the dashboard a cue link without changing a passage's citation bounds.
+
+    Resolve only verbatim matches in current, timed clip projections. Older
+    indexes, word-only matches and unverified spans keep the clip start.
+    """
+    phrase = " ".join((query or "").split())
+    if not phrase or len(phrase) > 512:
+        return
+    pattern = re.compile(r"(?<![\w'])" + re.escape(phrase) + r"(?![\w'])", re.I)
+    targets = {}
+    for row in rows:
+        clip = row.get("passage") or {}
+        if (row.get("passage_verified") is not True or clip.get("timing") != "source_cues"
+                or type(clip.get("clip_id")) is not int):
+            continue
+        hit = pattern.search(clip.get("text") or "")
+        if hit:
+            targets[clip["clip_id"]] = (row, hit.start())
+    if not targets:
+        return
+    try:
+        # One page lookup, never a transcript or sidecar read per search hit.
+        with idx.search_read() as db:
+            clips = db.execute(
+                "SELECT c.clip_id,c.video_id,c.start,c.end,c.text,c.speaker_spans_json "
+                "FROM clips c JOIN media_depth m ON m.video_id=c.video_id AND m.media_revision=c.media_revision "
+                "WHERE c.clip_id IN (" + ",".join("?" for _ in targets) + ") "
+                "AND length(c.speaker_spans_json)<=131072", list(targets)).fetchall()
+    except sqlite3.Error:
+        return
+    for clip_id, video_id, start, end, text, raw in clips:
+        row, at = targets[clip_id]
+        clip = row["passage"]
+        if (video_id != row["video_id"] or text != clip["text"]
+                or start != clip.get("start") or end != clip.get("end")):
+            continue  # Replaced between reads.
+        try:
+            spans = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(spans, list):
+            continue
+        for span in spans:
+            if not isinstance(span, dict):
+                continue
+            lo, hi, seconds = span.get("text_start"), span.get("text_end"), span.get("start")
+            if (type(lo) is int and type(hi) is int and 0 <= lo <= at < hi <= len(text)
+                    and type(seconds) in (int, float) and start <= seconds < end):
+                row["match_seconds"] = seconds
+                break
+
+
 def _enrich_yoink_rows(idx, rows: list[dict]) -> list[dict]:
     """Shape a page of index yoink rows into the enriched result the popup's
     /recent list and the Memory page both consume: fresh health (Sprint
@@ -20365,7 +20430,20 @@ def _research_ytsearch(query: str, n: int) -> dict:
 def _research_library_search(query: str, limit: int) -> list[dict]:
     # Obtain the shared index in this worker; search_mode and get_yoink use
     # the Index's locked methods/snapshots rather than a raw shared connection.
-    rows = _get_index().search_mode(query, limit, mode="auto", passages=False)["results"]
+    idx = _get_index()
+    # This report quotes timed transcripts. Keep text-only results in normal
+    # Library search, but do not spend the research shortlist on them.
+    untimed = {"note"} | {kind for kind, skipped in _HEALTH_NOT_APPLICABLE.items()
+                           if "transcript" in skipped}
+    page = idx.search_mode(query, limit, mode="auto", passages=False)
+    rows = [row for row in page["results"] if row.get("source_type") not in untimed]
+    # Refill once, in the index's order. Bound the work even on a huge library.
+    offset = len(page["results"])
+    remaining = min(200, page.get("total") or 0) - offset
+    if 0 < offset and len(rows) < limit and remaining > 0:
+        more = idx.search_mode(query, remaining, mode="auto", offset=offset, passages=False)
+        rows.extend(row for row in more["results"] if row.get("source_type") not in untimed)
+    rows = rows[:limit]
     out = []
     for row in rows:
         try:
@@ -20378,6 +20456,8 @@ def _research_library_search(query: str, limit: int) -> list[dict]:
             "video_id": row.get("video_id"), "title": row.get("title"),
             "channel": row.get("channel"),
             "duration": row.get("duration_seconds") or metadata.get("duration_seconds") or metadata.get("duration"),
+            "view_count": metadata.get("view_count"),
+            "channel_follower_count": metadata.get("channel_follower_count"),
             "source_url": row.get("source_url") or metadata.get("source_url"),
             "url": row.get("url") or metadata.get("url"),
             "enclosure_url": (metadata.get("enclosure_url") or metadata.get("audio_url")
@@ -20428,6 +20508,9 @@ def _research_discover(args: dict) -> dict:
             now=datetime.fromisoformat(now.replace("Z", "+00:00")))
         run["candidates"] = result["candidates"]
         run["candidates_pool"] = result.pop("candidates_pool")
+        if "filter_counts" in result:
+            # Preserve the pre-cap tally. The saved shortlist cannot reconstruct it.
+            run["filter_counts"] = result["filter_counts"]
         run["discover_calls"].append({"queries": args["queries"], "timestamp": now,
                                       "per_query": args["per_query"]})
         research.save_run(DATA_ROOT, run)
@@ -26307,6 +26390,7 @@ class Handler(BaseHTTPRequestHandler):
                 "state": "unavailable",
             })
         results = _enrich_yoink_rows(idx, res["results"])
+        _add_library_match_times(idx, results, q)
         # Three distinct populated-but-zero states so the frontend stops
         # collapsing them into one "0 uoinks" message (G-11 / QA #11, #12):
         #   matches      -> rows to show
@@ -27739,6 +27823,10 @@ class Handler(BaseHTTPRequestHandler):
                 val = data[key]
                 if isinstance(val, (str, int, float, bool)) or val is None:
                     filtered[key] = val
+
+        if row.get("platform") == "youtube" and data.get("replay_peaks"):
+            from youtube_metadata import replay_fields
+            filtered.update(replay_fields(data, stored=True))
 
         # CM-11: why local ASR ran or did not (disabled, model not downloaded,
         # failed, no audio, chunked media). Short strings only, so a long error never

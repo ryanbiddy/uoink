@@ -57,6 +57,32 @@ def _seed_episode(tmp_path: Path, *, guid: str = "opaque-guid-42",
     return idx, episode["id"], feed["feed_url"], guid
 
 
+@pytest.mark.parametrize("operation", ["publish", "reconcile", "repair", "legacy_candidates"])
+def test_background_podcast_reads_respect_activity_snapshot(tmp_path, monkeypatch, operation):
+    idx, episode_id, _, _ = _seed_episode(tmp_path)
+    try:
+        if operation == "publish":
+            # Exercise replacement as well as the first publication.
+            assert podcasts.episode_to_corpus(idx, episode_id, data_root=tmp_path)["ok"]
+        if operation == "legacy_candidates":
+            monkeypatch.setattr(podcasts._subscriptions(), "tables_present", lambda conn: False)
+        calls = []
+        idx._conn.set_trace_callback(lambda sql: calls.append((sql.split()[0], idx._lock._is_owned())))
+        if operation == "publish":
+            assert podcasts.episode_to_corpus(idx, episode_id, data_root=tmp_path)["ok"]
+        elif operation == "reconcile":
+            podcasts.reconcile_episode_corpus_links(idx, data_root=tmp_path)
+        elif operation == "repair":
+            assert podcasts.repair_stranded_auto_ingest(idx, dry_run=True)["marked_eligible"] == 0
+        else:
+            assert podcasts.list_auto_ingest_candidates(idx) == []
+        assert calls
+        assert [verb for verb, locked in calls if not locked] == []
+    finally:
+        idx._conn.set_trace_callback(None)
+        idx.close()
+
+
 def test_migration_preserves_legacy_youtube_citations_and_relaxes_link(
         tmp_path, monkeypatch):
     real_migrations = index_mod._MIGRATIONS_DIR

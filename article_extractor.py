@@ -23,7 +23,8 @@ ENGINE = "readability_stdlib"
 # 2 (3.18): code languages, images, figure and table captions, footnotes, math,
 # layout tables, Q&A pages, robot checks and paywall teasers.
 # 3 (3.20): preserve visible main landmarks inside page-layout wrappers.
-VERSION = "3"
+# 4 (3.20): keep article columns beside contents panels, omit player prompts.
+VERSION = "4"
 MAX_INPUT = 8 * 1024 * 1024
 MAX_NODES = 40000
 MAX_DEPTH = 80
@@ -39,7 +40,11 @@ _NEGATIVE = re.compile(r"banner|comment|footer|masthead|promo|related|share|side
 # in the document must not decide whether the selected prose is an article.
 _UNLIKELY = re.compile(r"breadcrumb|combx|comment|disqus|footer|menu|related|replies|sidebar|social|share|sponsor|advert|popup|cookie|(?:^|[-_ ])(?:ads?|promo|banner)(?:$|[-_ ])"
                        # Wiki contents boxes, navigation boxes, category bars and [edit] links.
-                       r"|(?:^|[-_ ])toc(?:$|[-_ ])|navbox|catlinks|editsection", re.I)
+                       # A toc-main-content or toc_article_body class labels the
+                       # article column in layouts with a table of contents.
+                       # A separate toc, sidebar or promo token still excludes it.
+                       r"|(?:^|[-_ ])toc(?![-_](?:main|article)[-_](?:content|body)(?:$|[-_ ]))(?:$|[-_ ])"
+                       r"|navbox|catlinks|editsection", re.I)
 _VOID = set("area base br col embed hr img input link meta param source track wbr".split())
 _HIDDEN = set("script style template noscript svg canvas iframe object".split())
 _NOISE = set("header nav footer aside form button input select textarea".split())
@@ -291,6 +296,7 @@ def _prepare(doc):
         noise = (node.tag in _NOISE or a.get("role") in {"navigation", "complementary", "menu", "contentinfo"}
                  # Line numbers beside highlighted code are not part of the code.
                  or _GUTTER.search(a.get("class", "")) is not None
+                 or "vjs-no-js" in a.get("class", "").split()
                  or (node.tag == "td" and "gutter" in a.get("class", "").split()))
         node.excluded = bool((node.parent and node.parent.excluded) or hidden or noise or node.tag in _HIDDEN or node.tag == "head")
 

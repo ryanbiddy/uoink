@@ -1,21 +1,51 @@
-# Uoink 3.20.0: build a research library without a script
+# Uoink 3.20.0 brings the research queue into your library
 
 ## What's new
 
-This release is for people who save a lot at once, and for the agents doing it for them. It came from one real research run: about 600 YouTube videos and 280 posts saved over three days by agents through the command line.
+The hard part of saving hundreds of videos was finding out which ones never made it into the research. In 3.20 you can queue a list, use the transcripts you already have and check a finished export against the shelf it came from.
 
-- **Queue a list and walk away.** `uoink queue add --file links.txt --shelf Research` remembers every link, its shelf and its priority, survives a restart, retries what can be retried, and says why anything failed. `uoink queue` shows what is waiting, running and done, with an estimate. `uoink jobs` shows what is running now and cancels it.
-- **One pace for YouTube.** Every YouTube request, from the helper and from the command line, shares one pace, so separate jobs cannot trip YouTube's bot check together. A save that has to wait says so. Saves you start yourself in the dashboard or the extension are never held back.
-- **Light saves.** `uoink capture <link> --light` keeps the transcript and the top 20 comments and skips the video download, screenshots and the raw comment dump. Agents can make light saves their default.
-- **Know what is complete.** Every save says whether it is complete, partial or empty, and what is missing. `uoink has --complete` finds links whose save is missing words or posts, so a script retries only those.
-- **Ask before you save.** `uoink has` tells you which links are already saved, however they are written. `uoink check` tells you whether a link is real, what it is, its views and its channel's subscribers, without saving anything. An outlier score (views over subscribers) shows on `check` and in research.
-- **One link, several shelves.** Saving a link to a second shelf keeps it on the first. Filters, counts and exports find it on both.
-- **Whole X threads.** With the FxTwitter setting on, saving any post of a thread saves the author's earlier and later posts with their full text. With it off, the save says what is missing.
-- **Public pages without a site list.** Pages you save from the dashboard or the extension now come from any public site. Agents still save only from listed sites until you turn that on in Settings. Local and private network addresses are always refused.
-- **Pages that failed before now save.** arXiv abstracts, MDN and other pages that use layout names like "footer" no longer lose their article.
-- **Audit and export a shelf.** `uoink audit --shelf NAME` counts words, incomplete saves, duplicates and disk use. `uoink pack` and `uoink export --flat` write a shelf as clean text files with source links for another tool or agent.
-- **Optional YouTube Data API key.** Views and subscriber counts can come from the official API instead of the page. Videos that carry most-replayed ranges keep them.
-- **Honest answers.** One result shape for every save, documented exit codes (0 worked, 1 failed, 2 usage, 3 not saved, 4 try later, 5 partly saved), a distinct `bot_check` code, and the missing program named when ffmpeg or yt-dlp is not found. The [CLI reference](https://github.com/ryanbiddy/uoink/blob/v3.20.0/docs/cli.md) lists them all.
+### Find videos from smaller channels
+
+Suppose you want videos with at least three views per subscriber from channels with fewer than 250,000 subscribers. Try this on your own library.
+
+```sh
+uoink research "Claude Code" --sources library --sort outlier --under-subscribers 250000 --min-views-per-subscriber 3
+```
+
+The filter uses the reported subscriber count. A video with 1,200 views and 400 subscribers qualifies. For ranking, the outlier score divides views by at least 1,000 subscribers, so that video scores 1.2. Missing counts show up separately. You can use the same filters in Research and `uoink check`.
+
+With `--sources library`, even `--yes` uses only saved transcripts. In the dashboard, **Use saved** tells you if a transcript is missing. You decide whether to capture it. Open **Read at** under a claim to check the passage, then go Back to return to the report. **Copy quote** keeps the source and timestamp. You can write a draft from that source in Writing Studio without connecting an agent.
+
+### Save a list and pick up where you left off
+
+```sh
+uoink status --check-output
+uoink queue add --file links.txt --shelf Research --light
+uoink queue
+```
+
+- The first command checks that Uoink can write to the output folder. If the check fails when the worker starts, waiting captures keep their place and retry counts.
+- Light saves skip screenshots and keep the transcript and up to 20 top comments when available. If a caption request fails, the queue can retry the missing words without downloading a full video.
+- The helper and command line share a YouTube cooldown. A dashboard or extension click skips the usual gap between requests. During a bot check or rate limit, the save can go into the queue. Activity shows the reason and when Uoink will try again.
+- `uoink has --complete --file links.txt` finds missing and incomplete saves. Add `--strict` to include older saves whose completeness is unknown. Saving the same link to another shelf keeps it on both.
+
+### Check the evidence
+
+```sh
+uoink pack --shelf Research --output ./evidence --cues --audience-sample
+uoink audit --shelf Research --videos-only --covered-by ./evidence/cues.jsonl
+```
+
+The pack includes timecoded lines and a separate file of comments. For each video the sample combines up to 40 most liked and 20 newest comments already saved, counts overlaps once and leaves out known uploader comments. Older saves can have unknown uploader status.
+
+The audit compares the video IDs on the shelf with those in the cue file. It exits 3 for gaps or an empty selection. You can also supply a list of IDs from your own digest. A match tells you the video is represented. You still need to check the quote.
+
+### Other changes
+
+- The optional YouTube Data API key lets video checks read metadata during a scraping pause. Uoink also keeps replay peaks when a video supplies them.
+- The article reader keeps text that some sites put in the same layout as their table of contents. In Settings, **Pages you save** and **Pages agents save** have separate permissions. Agents start with listed sites.
+- To look for later posts in an X thread, turn on both FxTwitter options in Settings. This sends saved post IDs to FxTwitter. Both options start off. Check the save result for missing posts.
+- The [CLI reference](https://github.com/ryanbiddy/uoink/blob/v3.20.0/docs/cli.md) covers save results, exit codes, `bot_check`, and passing JSON with `uoink call --args` or `--args-file -`.
 
 The MCP server now exposes 100 tools by default, 36 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`. The Claude Desktop bundle starts with the 36 core tools.
 
@@ -56,12 +86,12 @@ For paths, the capture image and agent setup, see the [Linux install guide](http
 
 Your library stays in place. Uoink backs up its index before upgrading the queue. Reload the browser extension on your extensions page. If the dashboard lists an AI app that needs to reconnect, quit and reopen it.
 
-Scripts that read save results keep working: every field they read before is still there. Agents that saved web pages from any site before must now have that turned on: Settings, Capture, Pages agents save.
+If you want an agent to save public pages beyond your site list, open **Settings → Capture → Pages agents save** and review the options.
 
 ## Known limits
 
 - Reddit threads can't be saved by link from networks Reddit refuses. Use **Uoink this page** in your browser.
-- An X Article link needs your signed-in browser: open it on X and use **Uoink this article**.
+- To save an X Article, sign in to X, open the article and use **Uoink this article**.
 - `uoink_has` is in the full toolset. Apps that connect with the 36 core tools don't list it.
 - The Windows installer is unsigned. The Mac preview requires Apple Silicon and macOS 15 or later. Linux runs headless.
 

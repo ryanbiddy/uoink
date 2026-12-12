@@ -574,7 +574,7 @@ def _audit_duplicates(rows):
     return [{"item_ids": list(members)} for members in sorted(unique)]
 
 
-def audit_library(*, shelf=None):
+def audit_library(*, shelf=None, videos_only=False, covered_by=None):
     """Read completeness evidence and file sizes without opening a writable index."""
     root = isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
@@ -585,6 +585,8 @@ def audit_library(*, shelf=None):
         return {"ok": False, "code": "library_unreadable", "error": "Cannot read the library index."}
     if shelf is not None:
         rows = [row for row in rows if matches_shelf(row, shelf)]
+    if videos_only:
+        rows = [row for row in rows if (row.get("source_type") or "video") in ("video", "short_video")]
     roots = list(dict.fromkeys(form for configured in sidecar_roots(root)
                               for form in (configured.absolute(), configured.resolve())))
     all_files, shelf_files, cache, items = {}, {}, {}, []
@@ -606,6 +608,10 @@ def audit_library(*, shelf=None):
                       "source_type": row["source_type"], "has_words": words, **facts,
                       "size_bytes": sum(files.values()), "size_complete": complete})
 
+    if covered_by is not None:
+        for item in items:
+            item["covered"] = item["item_id"] in covered_by
+
     def counts(members, files):
         incomplete = sum(not item["size_complete"] for item in members)
         return {"total": len(members), "with_words": sum(item["has_words"] is True for item in members),
@@ -625,6 +631,17 @@ def audit_library(*, shelf=None):
     shelves = [{"shelf": spellings[key], **counts(members, shelf_files[key])}
                for key, members in sorted(by_shelf.items())]
     duplicates = _audit_duplicates(rows)
-    return {"ok": True, "audit": True, "shelf": shelf, **counts(items, all_files),
-            "duplicate_items": sum(len(group["item_ids"]) - 1 for group in duplicates),
-            "duplicates": duplicates, "shelves": shelves, "items": items}
+    result = {"ok": True, "audit": True, "shelf": shelf, **counts(items, all_files),
+              "duplicate_items": sum(len(group["item_ids"]) - 1 for group in duplicates),
+              "duplicates": duplicates, "shelves": shelves, "items": items}
+    if covered_by is not None:
+        # A shared item counts on each shelf but only once in the total.
+        for group in shelves:
+            members = by_shelf[_shelf_match_key(group["shelf"])]
+            group["matched"] = sum(item["covered"] for item in members)
+            group["missing"] = len(members) - group["matched"]
+        missing = sorted(item["item_id"] for item in items if not item["covered"])
+        matched = len(items) - len(missing)
+        result["coverage"] = {"listed": len(covered_by), "matched": matched, "outside": len(covered_by) - matched,
+                              "missing": len(missing), "missing_ids": missing}
+    return result

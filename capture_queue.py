@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
+from concurrent.futures import Future, TimeoutError as ProbeTimeout
 from functools import lru_cache, partial
 import json
 import logging
@@ -24,6 +25,8 @@ STATE = {"pending": "waiting", "publishing": "running", "running": "running",
 PRIORITY = {"high": 0, "normal": 1, "low": 2}
 RETRIES = {"busy": (60, 120, 240, 480), "network": (60, 120, 240, 480),
            "bot_check": (1800, 3600, 14400, 14400), "rate_limited": (300, 1200, 3600, 3600)}
+CAPTION_RETRIES = {"captions_bot_check": "bot_check", "captions_bot_check_cooldown": "bot_check",
+                   "captions_rate_limited": "rate_limited", "captions_failed": "network"}
 local = threading.local()
 
 
@@ -45,6 +48,11 @@ def add(server, urls, shelf, detail, priority):
     lookup = library_lookup.lookup_library(urls, data_root=server.DATA_ROOT)
     if not lookup["ok"]:
         return lookup
+    retries = set()
+    if detail == "light" and not shelf:
+        gaps = {item["item_id"] for match in lookup["results"] for item in match.get("items", ())
+                if "transcript" in item.get("missing", ())}
+        retries = {item_id for item_id in gaps if _caption_needs_retry(server, idx.get_yoink(item_id))}
     with idx.write_transaction() as db:
         indexed = library_lookup.lookup_library(urls, data_root=server.DATA_ROOT, db=db,
                                                 resolve_sidecar_roots=lambda _: ())
@@ -83,7 +91,7 @@ def add(server, urls, shelf, detail, priority):
                         if not video or needs_refresh(video, idx.get_yoink(video["item_id"]), shelf, detail):
                             continuation = {"remaining_video_url": target, "text_item_id": item["item_id"]}
                             needs_capture = True
-                    repair = needs_refresh(item, row, shelf, detail) and not target
+                    repair = needs_refresh(item, row, shelf, detail, retry=item["item_id"] in retries) and not target
                     needs_capture |= repair
                     if shelf and (pending_id or not repair):
                         names = idx.add_capture_shelves(db, item["item_id"], [shelf])
@@ -185,8 +193,25 @@ def saved_match(root, url, *, video=False, db=None):
     return None
 
 
-def needs_refresh(item, row, shelf, detail):
+def _caption_needs_retry(server, row):
+    # The reason is saved in the sidecar, including for older partial saves.
+    # Check only wordless light copies, outside the queue write transaction.
+    if not library_lookup.is_light_capture(row) or not row.get("sidecar_path"):
+        return False
+    try:
+        side = server.read_checked_json(server.DESKTOP_ROOT, Path(row["sidecar_path"]))
+    except (OSError, ValueError):
+        return False
+    return (isinstance(side, dict) and side.get("video_id") == row["video_id"]
+            and side.get("long_video_mode") == "agent_light" and side.get("transcript") == []
+            and not side.get("pending_transcript_review") and not side.get("held_transcript_lines")
+            and isinstance(side.get("captions_skipped_reason"), str)
+            and side.get("captions_skipped_reason") in CAPTION_RETRIES)
+
+
+def needs_refresh(item, row, shelf, detail, *, retry=False):
     return ((detail != "light" and library_lookup.is_light_capture(row))
+            or (retry and "transcript" in item.get("missing", ()) and library_lookup.is_light_capture(row))
             or (row and library_lookup._object(row.get("metadata_json")).get("cut_off_reason") == "later_posts")
             or (bool(shelf) and item.get("completeness") in ("partial", "empty")))
 
@@ -237,7 +262,7 @@ def fail_missing_transcript(db, entry, root, pending_id, item_id, transcript_rea
     return True
 
 
-def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None):
+def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None, caption_reason=None):
     with idx.write_transaction() as db:
         state = db.execute("SELECT queue_status,url,detail,long_video_mode,result_json,attempt_count FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
         if not state or state[0] not in ("running", "publishing"):
@@ -251,6 +276,17 @@ def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None)
         if row and requires_full(state) and library_lookup.is_light_capture(row):
             receipt["item_id"] = item_id
             settle_light_only(idx, db, pending_id, state["attempt_count"], receipt)
+            return True
+        if (isinstance(caption_reason, str) and caption_reason in CAPTION_RETRIES
+                and "transcript" in receipt.get("missing", ())
+                and library_lookup.is_light_capture(row)):
+            # A light copy was published. Keep it and its shelves while the
+            # same row retries the missing words, including any research join.
+            apply_pending_shelves(idx, db, pending_id, receipt, [item_id])
+            message = ("The caption download failed." if caption_reason == "captions_failed"
+                       else "YouTube paused the caption download.")
+            _record_failure(db, pending_id, state["attempt_count"], receipt,
+                            CAPTION_RETRIES[caption_reason], message, state["result_json"])
             return True
         if fail_missing_transcript(db, state, idx._path.parent, pending_id, item_id, transcript_reader):
             return True
@@ -289,10 +325,14 @@ def settle(server, idx, row):
                 with idx.write_transaction() as db:
                     db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=? AND queue_status='running'",
                                (json.dumps({"remaining_video_url": target, "text_item_id": text_id}), pending_id))
-            elif saved and (needs_refresh(existing, saved, row["shelf"], row["detail"]) or
-                            (requires_transcript(row, server.DATA_ROOT, pending_id) and not server._research_library_transcript(item_id))):
-                repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
-                existing = None
+            elif saved:
+                retry = (row["detail"] == "light" and not row["shelf"]
+                         and "transcript" in existing.get("missing", ()) and _caption_needs_retry(server, saved))
+                if (needs_refresh(existing, saved, row["shelf"], row["detail"], retry=retry)
+                        or (requires_transcript(row, server.DATA_ROOT, pending_id)
+                            and not server._research_library_transcript(item_id))):
+                    repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
+                    existing = None
         if row.get("session_id"):
             handler = object.__new__(server.Handler)
             session_save = partial(handler._handle_session_add, pending_id=pending_id)
@@ -353,7 +393,9 @@ def settle(server, idx, row):
                             if k in video}
     video_pending = video.get("queued") and video.get("pending_id") == pending_id
     if result.get("ok") and not result.get("queued") and not result.get("partial") and not video_pending:
-        return finish_row(idx, pending_id, receipt, result.get("job_id"), transcript_reader=server._research_library_transcript)
+        return finish_row(idx, pending_id, receipt, result.get("job_id"),
+                          transcript_reader=server._research_library_transcript,
+                          caption_reason=result.get("captions_skipped_reason") if not row.get("session_id") else None)
     code = result.get("code") or result.get("reason") or "save_failed"
     if code == "live_stream":
         due = datetime.now() + timedelta(seconds=server._LIVE_RETRY_INTERVAL_SEC)
@@ -361,22 +403,26 @@ def settle(server, idx, row):
     if video_pending or result.get("partial"):
         code = video.get("code") or video.get("reason") or ("busy" if video_pending else code)
     code = {"youtube_bot_check": "bot_check", "capture_busy": "busy", "youtube_rate_limit": "rate_limited"}.get(code, code)
-    attempts = row["attempt_count"] + 1
-    delay = RETRIES.get(code)
-    retry = delay and attempts < 5
-    when = datetime.now() + timedelta(seconds=delay[attempts - 1] if retry else 0)
     message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
     with idx.write_transaction() as db:
         stored = db.execute("SELECT result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
-        pending_result = json.loads(stored[0] or "{}") if stored else {}
-        for key in ("require_transcript", "text_item_id", "remaining_video_url"):
-            if pending_result.get(key):
-                receipt[key] = pending_result[key]
-        db.execute("UPDATE pending_yoinks SET status=?, attempt_count=?, last_error_code=?, "
-                   "last_error=?, retry_after=?, result_json=? WHERE pending_id=? AND queue_status IN ('running','publishing')",
-                   ("pending" if retry else "failed", attempts, "gave_up" if delay and not retry else code,
-                    message, when.isoformat(timespec="seconds"), json.dumps(receipt), pending_id))
+        _record_failure(db, pending_id, row["attempt_count"], receipt, code, message, stored[0] if stored else None)
     return True
+
+
+def _record_failure(db, pending_id, prior_attempts, receipt, code, message, previous):
+    attempts = prior_attempts + 1
+    delay = RETRIES.get(code)
+    retry = delay and attempts < 5
+    when = datetime.now() + timedelta(seconds=delay[attempts - 1] if retry else 0)
+    pending_result = json.loads(previous or "{}")
+    for key in ("require_transcript", "text_item_id", "remaining_video_url"):
+        if pending_result.get(key):
+            receipt[key] = pending_result[key]
+    db.execute("UPDATE pending_yoinks SET status=?, attempt_count=?, last_error_code=?, "
+               "last_error=?, retry_after=?, result_json=? WHERE pending_id=? AND queue_status IN ('running','publishing')",
+               ("pending" if retry else "failed", attempts, "gave_up" if delay and not retry else code,
+                message, when.isoformat(timespec="seconds"), json.dumps(receipt), pending_id))
 
 
 def control(idx, action, ids=(), *, every=False):
@@ -677,7 +723,51 @@ def capture_scope(cli=False, interactive=False):
 SOURCE_CLASSES = ("video", "page", "reddit", "hn", "x")
 
 
-def worker_pass(server, source_class="video"):
+_OUTPUT_CHECK_SECONDS = 5
+_output_check_lock = threading.Lock()
+_output_checks = {}
+
+
+def _probe_output(root, writable, result):
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        ok = writable(root)
+    except (OSError, ValueError, RuntimeError):
+        ok = False
+    with _output_check_lock:
+        _output_checks.pop(root, None)
+    result.set_result(ok)
+
+
+def check_output(server):
+    """One bounded check per active root, shared by concurrent queue workers.
+
+    A disconnected volume can leave a filesystem call waiting in the OS. A
+    daemon lets the foreground CLI exit in that case. Keep sharing the same
+    check until it finishes, rather than leaking a new thread on every poll.
+    """
+    root = server.DESKTOP_ROOT
+    with _output_check_lock:
+        result = _output_checks.get(root)
+        if result is None:
+            result = Future()
+            thread = threading.Thread(target=_probe_output, name="output-check", daemon=True,
+                                      args=(root, server._is_writable_dir, result))
+            thread.start()
+            _output_checks[root] = result
+    info = {"output_dir": str(root)}
+    try:
+        writable = result.result(timeout=_OUTPUT_CHECK_SECONDS)
+    except ProbeTimeout:
+        return dict(info, ok=False, output_writable=None, code="output_check_timeout",
+                    error="The output folder did not respond. Check the drive and try again.")
+    if not writable:
+        return dict(info, ok=False, output_writable=False, code="output_unwritable",
+                    error="Uoink could not write to the output folder. Check permissions and free space.")
+    return dict(info, ok=True, output_writable=True)
+
+
+def worker_pass(server, source_class="video", *, on_blocked=None):
     idx = server._get_index()
     if not idx.queue_work_due(source_class, server._now_iso(), recover_publication=True):
         return False
@@ -685,6 +775,16 @@ def worker_pass(server, source_class="video"):
     if lock is None:
         return False
     try:
+        # Do not claim a row, reset interrupted work, or reserve a YouTube
+        # slot until this process can actually write to its capture folder.
+        output = check_output(server)
+        if not output["ok"]:
+            if on_blocked:
+                on_blocked(output)
+            elif time.monotonic() >= getattr(local, "warn_output_after", 0):
+                logging.getLogger(__name__).warning("Queue waiting. %s", output["error"])
+                local.warn_output_after = time.monotonic() + 60
+            return False
         local.worker = True
         idx.reset_running_pending(source_class)
         return server._retry_pending_one(source_class)
@@ -715,14 +815,14 @@ def call_cli_save(server, save, name, args, timing):
             return {"ok": False, "code": "cancelled", "error": "Capture cancelled."}
 
 
-def start_text_workers(server, stop=None, source_classes=SOURCE_CLASSES[1:]):
+def start_text_workers(server, stop=None, source_classes=SOURCE_CLASSES[1:], *, on_blocked=None):
     stop = stop or threading.Event()
     threads = []
     def drain(source_class):
         local.stop = stop
         while not stop.is_set():
             try:
-                if worker_pass(server, source_class):
+                if worker_pass(server, source_class, on_blocked=on_blocked):
                     continue
             except Exception:
                 logging.getLogger(__name__).exception("Queue worker failed for %s", source_class)
@@ -881,6 +981,12 @@ def foreground(server):
     stop = threading.Event()
     threads = []
     handlers = {}
+    blocked = []
+
+    def stop_on_blocked(output):
+        blocked.append(output)
+        stop.set()
+
     try:
         if threading.current_thread() is threading.main_thread():
             for sig in (signal.SIGINT, getattr(signal, "SIGBREAK", None)):
@@ -895,12 +1001,14 @@ def foreground(server):
                 if not any(overview["counts"].get(s) for s in ACTIVE):
                     return {"ok": True, "message": "Queue empty."}
                 if not threads:
-                    threads = start_text_workers(server, stop, SOURCE_CLASSES)
+                    threads = start_text_workers(server, stop, SOURCE_CLASSES, on_blocked=stop_on_blocked)
                 due = overview["next_retry_at"]
                 if due and due > server._now_iso() and due != previous_due:
                     print("Next queued retry at " + due, file=sys.stderr, flush=True)
                     previous_due = due
                 stop.wait(.25)
+            if blocked:
+                return blocked[0]
             return {"ok": True, "message": "Stopped. Remaining rows are saved."}
     finally:
         stop.set()

@@ -74,7 +74,7 @@ def parser():
     call.add_argument("tool", help="tool name; run 'uoink tools --text' to list them")
     source = call.add_mutually_exclusive_group()
     source.add_argument("--args", help="tool arguments as one JSON object")
-    source.add_argument("--args-file", type=Path, help="read the JSON arguments from a file")
+    source.add_argument("--args-file", type=Path, help="read JSON arguments from a file or - for stdin")
     call.add_argument("pairs", nargs="*", metavar="key=value", help="one argument, repeatable")
     search = command("search", help="search saved items and show matching timestamps")
     search.add_argument("query", help="words to look for in your library")
@@ -102,10 +102,21 @@ def parser():
     check.add_argument("--fail-on-dead", action="store_true", help="exit 3 when any link is gone")
     audit = command("audit", help="count words, incomplete saves, file bytes and duplicate links")
     audit.add_argument("--shelf", help="only audit this shelf")
+    audit.add_argument("--videos-only", action="store_true", help="only count videos and Shorts")
+    audit.add_argument("--covered-by", action="append", type=Path, metavar="FILE",
+                       help="compare with saved IDs, YouTube links, an export index or JSONL. "
+                            "Repeat to combine files. Exit 3 for missing items or an empty scope.")
     for name in ("pack", "export"):
         pack = command(name, help="export a shelf as portable text with source citations")
         pack.add_argument("--shelf", required=True, help="shelf to export")
         pack.add_argument("--output", type=Path, required=True, help="new destination directory")
+        pack.add_argument("--comments", action="store_true",
+                          help="include saved YouTube comments separately in comments.jsonl")
+        pack.add_argument("--audience-sample", action="store_true",
+                          help="export up to 40 most liked and 20 newest saved comments per video, "
+                               "excluding known uploader comments")
+        pack.add_argument("--cues", action="store_true",
+                          help="include timed transcript lines and source links in cues.jsonl")
         if name == "pack":
             pack.add_argument("--token-budget", type=int, default=20000,
                               help="estimated tokens per Markdown part (UTF-8 bytes / 4)")
@@ -212,7 +223,15 @@ def parser():
     research.add_argument("--explain", action="store_true", help="show the full candidate score breakdown")
     research.add_argument("--sort", choices=("score", "outlier"),
                           help="list and capture candidates by score (default) or by outlier score, "
-                               "views per subscriber, highest first")
+                               "views per subscriber with a 1,000-subscriber floor, highest first")
+    for target, action in ((check, "mark"), (research, "shortlist")):
+        target.add_argument("--under-subscribers", type=int, metavar="N",
+                            help=f"{action} YouTube videos from channels with fewer than N subscribers "
+                                 "(1 to 10,000,000,000)")
+        target.add_argument("--min-views-per-subscriber", type=float, metavar="RATIO",
+                            help=f"{action} YouTube videos with at least this many views per reported "
+                                 "subscriber (0.000001 to 1,000,000,000). Zero or hidden subscribers "
+                                 "give an unknown ratio")
     note = command("note", help="save a note to your library")
     note.add_argument("text", help="the note text")
     note.add_argument("--title", help="a title for the note")
@@ -223,7 +242,9 @@ def parser():
     models.add_argument("action", nargs="?", default="list", choices=("list", "download", "delete", "use"),
                         help="list (default), download, delete or use")
     models.add_argument("model", nargs="?", help="model id from 'uoink models', for example distil-small.en")
-    command("status", help="show the version, data folder and whether the helper is running")
+    status = command("status", help="show the version, data folder and whether the helper is running")
+    status.add_argument("--check-output", action="store_true",
+                        help="create the output folder if needed and check that this CLI can write to it")
     backfill = command("backfill", help="transcribe saves that have video but no words (runs in the helper)",
                        description="Find saves that have video but no transcript and transcribe them with "
                                    "the local model, one at a time, longest first. It runs inside the "
@@ -288,7 +309,10 @@ def arguments(ns):
         raise UsageError("use one of --args, --args-file, or key=value arguments")
     if ns.args is not None or ns.args_file is not None:
         try:
-            raw = ns.args if ns.args is not None else ns.args_file.read_text(encoding="utf-8-sig")
+            if ns.args_file == Path("-"):
+                raw = sys.stdin.read().removeprefix("\ufeff")
+            else:
+                raw = ns.args if ns.args is not None else ns.args_file.read_text(encoding="utf-8-sig")
             result = strict_json(raw)
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise UsageError(f"cannot read JSON arguments: {exc}") from exc
@@ -553,6 +577,97 @@ def link_inputs(ns):
     if not urls:
         raise UsageError("provide at least one URL or a file containing links")
     return urls
+
+
+def _coverage_ids(paths):
+    """Read only source identities. Never follow links or paths in a supplied export."""
+    import shelf_router
+
+    ids = set()
+    remaining = 128 * 1024 * 1024
+    if len(paths) > 64:
+        raise UsageError("--covered-by accepts up to 64 files")
+
+    def identity(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[\w.:-]{1,200}", value):
+            raise ValueError("invalid item id")
+        return value
+
+    def record(row):
+        if not isinstance(row, dict):
+            raise ValueError("expected one record")
+        key = identity(row.get("item_id", row.get("video_id")))
+        if row.get("video_id", key) != key:
+            raise ValueError("conflicting IDs")
+        return key
+
+    def read_json(text):
+        try:
+            return strict_json(text)
+        except UsageError:
+            # Detail from an external file can contain private field names.
+            raise ValueError("ambiguous coverage record") from None
+
+    def read_rows(f, ext, size):
+        if ext == ".json":
+            if size > 8 * 1024 * 1024:
+                raise UsageError("--covered-by accepts export indexes up to 8 MiB each")
+            raw = f.read(size + 1)
+            if len(raw) != size:
+                raise ValueError("file size changed")
+            data = read_json(raw.decode("utf-8-sig"))
+            if (not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1
+                    or data.get("format") not in ("pack", "flat") or data.get("complete") is not True
+                    or not isinstance(data.get("items"), list)):
+                raise ValueError("expected a complete export index")
+            for row in data["items"]:
+                key = record(row)
+                if row.get("status") == "exported":
+                    yield key
+                elif row.get("status") != "skipped":
+                    raise ValueError("unknown export status")
+            return
+        # A live extractor can still be appending. Never chase the writer.
+        while raw := f.readline(min(size, 1024 * 1024) + 1):
+            size -= len(raw)
+            if size < 0:
+                raise ValueError("file size changed")
+            if len(raw) > 1024 * 1024:
+                raise UsageError("--covered-by accepts lines up to 1 MiB each")
+            text = raw.decode("utf-8-sig").strip()
+            if not text:
+                continue
+            if ext == ".jsonl":
+                yield record(read_json(text))
+            elif "/" in text:
+                key = shelf_router.url_key(text)
+                if not key or not key.startswith("yt:"):
+                    raise ValueError("expected a YouTube link")
+                yield identity(key[3:])
+            else:
+                yield identity(text)
+
+    for path in paths:
+        try:
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("expected a regular file")
+            remaining -= info.st_size
+            if remaining < 0:
+                raise UsageError("--covered-by accepts up to 128 MiB in total")
+            with path.open("rb") as f:
+                for key in read_rows(f, path.suffix.lower(), info.st_size):
+                    ids.add(key)
+                    if len(ids) > 100000:
+                        raise UsageError("--covered-by accepts up to 100000 distinct IDs")
+                if f.tell() != info.st_size:
+                    raise ValueError("file size changed")
+        except UsageError:
+            raise
+        except (OSError, ValueError, RecursionError):
+            raise UsageError("--covered-by needs readable UTF-8 IDs or YouTube links, "
+                             "an export index.json, or JSONL with an item_id or video_id per row") from None
+    return ids
 
 
 def lookup_command(ns):
@@ -1136,7 +1251,18 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
     return payload
 
 
+def _youtube_filters(ns):
+    import research
+    try:
+        return research.youtube_filters({k: v for k, v in vars(ns).items() if v is not None})
+    except research.ResearchError as exc:
+        raise UsageError(str(exc)) from exc
+
+
 def check_command(ns):
+    import list_imports
+    import research
+    filters = _youtube_filters(ns)
     if not 0 <= ns.max_lookups <= CHECK_MAX_LIMIT:
         raise UsageError(f"--max must be from 0 to {CHECK_MAX_LIMIT}")
     urls = link_inputs(ns)
@@ -1145,7 +1271,18 @@ def check_command(ns):
         # Only YouTube lookups need the helper's code (its slot and cooldown).
         with redirect_stdout(sys.stderr):
             return backend()
-    return check_links(urls, max_lookups=ns.max_lookups, load_backend=load_backend)
+    payload = check_links(urls, max_lookups=ns.max_lookups, load_backend=load_backend)
+    if filters:
+        matches = {}
+        for row in payload["results"]:
+            key = row["key"]
+            status, reason = research.youtube_filter_result(
+                key, row["views"], row["subscribers"], filters, alive=row["alive"])
+            row.update(filter_status=status, filter_reason=reason)
+            if status == "match":
+                matches[key] = list_imports.watch_url(key[3:])
+        payload["matching_urls"] = list(matches.values())
+    return payload
 
 
 def check_exit(payload, fail_on_dead=False):
@@ -1184,6 +1321,8 @@ def check_text(payload):
             if row.get("retry_after_seconds"):
                 reason += f", try again in {text_duration(row['retry_after_seconds']).replace('about ', '')}"
             parts += [reason, terminal_label(row["url"])[:240]]
+        if "filter_status" in row:
+            parts.append(row["filter_status"].replace("_", " ") + " | " + row["filter_reason"])
         lines.append(" | ".join(parts))
     summary = payload["summary"]
     lines.append(f"{summary['alive']} alive, {summary['dead']} gone, {summary['unknown']} unknown. "
@@ -1414,6 +1553,7 @@ def research_action(ns):
     import re
     import research
     words = ns.words
+    filters = _youtube_filters(ns)
     action, value = "question", " ".join(words)
     if words[0] == "list":
         if len(words) != 1:
@@ -1424,6 +1564,8 @@ def research_action(ns):
             raise UsageError(f"research {words[0]}: invalid or missing run_id; quote a multiword question")
         action, value = words
     if action != "question":
+        if filters:
+            raise UsageError("YouTube filters require a research question")
         for flag, attr in (("--sources", "sources"), ("--max", "max_sources"),
                            ("--asr-minutes", "asr_minutes"), ("--since", "since"),
                            ("--yes", "yes"), ("--no-wait", "no_wait"), ("--wait-minutes", "wait_minutes"),
@@ -1553,6 +1695,42 @@ def research_progress(status):
             f"ASR budget left: {status.get('asr_minutes_left', 0)} min.")
 
 
+def _research_picks(run_id, rows, scope):
+    """Give a resumed run exactly the same download permissions as --yes."""
+    saved = [row["key"] for row in rows if row.get("in_library")]
+    picks = {"run_id": run_id}
+    if saved or scope.get("sort") == "outlier":
+        # Per-item permissions and locally sorted previews require fixed keys.
+        picks["keys"] = [row["key"] for row in rows]
+    else:
+        picks["top"] = len(rows)
+    if scope["source_kinds"] == ["library"] or len(saved) == len(rows):
+        picks["saved_only"] = True
+    elif saved:
+        picks["saved_keys"] = saved
+    return picks
+
+
+def _research_resume_command(picks, *, windows):
+    # Windows PowerShell strips quotes in JSON passed through a .cmd file.
+    # Pipe ASCII to the CLI instead. No candidate text reaches cmd.exe.
+    call = "uoink call research_capture"
+    if windows and "keys" in picks:
+        body = json.dumps(picks, separators=(",", ":")).replace("'", r"\u0027")
+        return f"echo '{body}' | {call} --args-file -"
+    # Keep each JSON array inside a single-quoted argument in POSIX shells.
+    args = []
+    for key, value in picks.items():
+        if isinstance(value, list):
+            array = json.dumps(value, separators=(",", ":")).replace("'", r"\u0027")
+            args.append(f"'{key}={array}'")
+        elif key == "run_id":
+            args.append(f"run_id={value}")
+        else:
+            args.append(f"{key}={json.dumps(value)}")
+    return " ".join([call, *args])
+
+
 def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
                      stdin=None, progress=None, opener=None):
     """Orchestrate existing tools; injectable I/O keeps the workflow offline-testable."""
@@ -1602,6 +1780,9 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
         scope["source_kinds"] = [kind.strip() for kind in ns.sources.split(",")]
     if ns.since is not None:
         scope["since"] = ns.since
+    if getattr(ns, "sort", None) == "outlier":
+        scope["sort"] = "outlier"
+    scope.update(_youtube_filters(ns))
     scope = research.normalize_scope(scope)
     start = call_tool("research_start", scope)
     if start.get("ok") is not True:
@@ -1621,10 +1802,15 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
     candidates = discovery.get("candidates", [])
     by_outlier = getattr(ns, "sort", None) == "outlier"
     if by_outlier:
-        # Highest views per subscriber first; unknown scores keep their rank order, last.
+        # Older backends and injected adapters may return unsorted results.
+        # Keep relevance ties stable and unknown scores last.
         candidates = sorted(candidates, key=lambda c: (c.get("outlier_score") is None,
                                                        -(c.get("outlier_score") or 0)))
         discovery = {**discovery, "candidates": candidates}
+    counts = discovery.get("filter_counts")
+    if counts:
+        progress(f"Before limits, {counts['match']} matched the YouTube filters, {counts['no_match']} did not "
+                 f"and {counts['unknown']} unknown results lacked counts or had an undefined ratio.")
     for rank, candidate in enumerate(candidates, 1):
         progress(research_candidate_text(rank, candidate, explain=ns.explain))
     for skipped in discovery.get("skipped", []):
@@ -1636,28 +1822,40 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
               "needs_consent": needs_consent, "consent_help": consent_help,
               "captured": False, "timed_out": False,
               "prompt": research.continuation_prompt(run_id, scope["question"])}
-    confirmed = ns.yes
-    if top and not confirmed and stdin.isatty():
-        progress(f"Capture the top {top}? [y/N]")
-        confirmed = stdin.readline().strip().casefold() in {"y", "yes"}
-    if not top or not confirmed:
-        # Quoted so a shell keeps the JSON list as one argument.
-        picks = (f"'keys={json.dumps([c['key'] for c in candidates[:top]], separators=(',', ':'))}'"
-                 if by_outlier else f"top={top}")
-        result["next_step"] = (f"No capture started. Continue this run with: uoink call research_capture "
-                               f"run_id={run_id} {picks}. Use --yes to capture without a TTY on a new run."
-                               if top else "No candidates found. Enable sources in Settings or try more focused queries.")
+    if not top:
+        result["next_step"] = "No candidates found. Enable sources in Settings or try more focused queries."
+        if counts and not counts["match"]:
+            result["next_step"] = "No confirmed YouTube matches. Try another query or adjust the filters."
         progress(result["next_step"])
         return result
-    # The run's own order is by score, so an outlier order names its picks.
-    capture = call_tool("research_capture", {"run_id": run_id, "keys": [c["key"] for c in candidates[:top]]}
-                        if by_outlier else {"run_id": run_id, "top": top})
+    picks = _research_picks(run_id, candidates[:top], scope)
+    confirmed = ns.yes
+    if not confirmed and stdin.isatty():
+        if picks.get("saved_only"):
+            progress(f"Use saved transcripts for the top {top}? [y/N]")
+        else:
+            progress(f"Capture the top {top}? [y/N]")
+        confirmed = stdin.readline().strip().casefold() in {"y", "yes"}
+    if not confirmed:
+        result["capture_args"] = picks
+        command = _research_resume_command(picks, windows=sys.platform == "win32")
+        result["next_step"] = (f"No capture started. Continue this run with: {command}. "
+                               "Use --yes to capture without a TTY on a new run.")
+        progress(result["next_step"])
+        return result
+    capture = call_tool("research_capture", picks)
     result["capture"] = capture
     if capture.get("ok") is not True:
         return {**result, "ok": False, "error": error_text(capture)}
     result["captured"] = True
-    eta = capture.get("eta", {})
-    progress(f"Capture queued. Estimated {eta.get('min_minutes', '?')}-{eta.get('max_minutes', '?')} min.")
+    saved_count = len(capture.get("already", []))
+    if saved_count:
+        progress(f"Using {saved_count} saved transcript{'s' if saved_count != 1 else ''}.")
+    if capture.get("queued"):
+        eta = capture.get("eta", {})
+        progress(f"Capture queued. Estimated {eta.get('min_minutes', '?')}-{eta.get('max_minutes', '?')} min.")
+    elif not saved_count:
+        progress("No transcripts selected. Nothing queued.")
     if capture.get("message"):
         progress(terminal_label(capture["message"]))
     for skipped in capture.get("skipped", []):
@@ -1728,11 +1926,20 @@ def text_item(payload, index):
 
 def human(payload, *, index=None):
     if payload.get("export"):
+        cues = (f"{payload['cue_count']} transcript lines in cues.jsonl. " if "cues_file" in payload else "")
+        comments = (f"{payload['comment_count']} saved comments in comments.jsonl "
+                    f"({payload['comments_skipped']} skipped). " if "comments_file" in payload else "")
         return (f"Exported {payload['exported_count']} items to {terminal_label(payload['output'])}\n"
                 f"{len(payload['files'])} text files; {payload['skipped_count']} skipped. "
-                "Read INDEX.md for sources and limitations.")
+                f"{cues}{comments}Read INDEX.md for sources and limitations.")
     if payload.get("audit"):
         lines = []
+        coverage = payload.get("coverage")
+        if coverage is not None:
+            lines.append(f"IDs listed for {coverage['matched']} of {payload['total']} saved items | "
+                         f"{coverage['missing']} missing | {coverage['outside']} outside this selection")
+            if not payload["total"]:
+                lines.append("No saved items match this selection.")
         for shelf in payload["shelves"]:
             states = shelf["completeness"]
             size = str(shelf["size_bytes"]) + " bytes"
@@ -1741,6 +1948,13 @@ def human(payload, *, index=None):
             lines.append(f"{terminal_label(shelf['shelf'])} | {shelf['total']} items | "
                          f"{shelf['with_words']} with words | {size} | "
                          f"{states['partial']} partial, {states['empty']} empty, {states['unknown']} unknown")
+            if coverage is not None:
+                lines[-1] += f" | {shelf['matched']} listed, {shelf['missing']} missing"
+        if coverage and coverage["missing"]:
+            lines.append("Missing IDs")
+            lines.extend(terminal_label(key) for key in coverage["missing_ids"][:20])
+            if coverage["missing"] > 20:
+                lines.append("See coverage.missing_ids in JSON for the full list.")
         if "duplicate_items" in payload:
             lines.append(f"Duplicate links: {payload['duplicate_items']} extra items")
         return "\n".join(lines) or "No saved items."
@@ -1826,6 +2040,8 @@ def human(payload, *, index=None):
             retry += f"\nYouTube gap: {pacer['gap_seconds']:g}s ({pacer['reason']})."
             if pacer["next_allowed_at"] > time.time():
                 retry += " Next allowed at " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(pacer["next_allowed_at"])) + "."
+        if payload.get("output_writable"):
+            retry += f"\nOutput folder is writable: {terminal_label(payload['output_dir'])}"
         return (f"Uoink {payload['version']}\nData: {payload['data_dir']}\n"
                 f"Helper: {'running' if payload['helper_running'] else 'not running (open Uoink to start it)'}\n"
                 f"Tools: {payload['tool_counts']['full']} full, {payload['tool_counts']['core']} core{retry}")
@@ -2149,13 +2365,19 @@ def main(argv=None):
                 raise UsageError("--shelf must name a shelf")
             import library_pack
             return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
-                        token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export"), text_mode)
+                        token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export",
+                        comments=ns.comments, cues=ns.cues, audience_sample=ns.audience_sample), text_mode)
         if ns.command == "audit" or (ns.command == "shelves" and ns.shelves_command == "counts" and ns.size):
             import library_lookup
             shelf = getattr(ns, "shelf", None)
             if shelf is not None and not shelf.strip():
                 raise UsageError("--shelf must name a shelf")
-            payload = library_lookup.audit_library(shelf=shelf)
+            files = getattr(ns, "covered_by", None)
+            payload = library_lookup.audit_library(shelf=shelf, videos_only=getattr(ns, "videos_only", False),
+                                                   covered_by=_coverage_ids(files) if files else None)
+            if files and payload.get("ok"):
+                status = emit(payload, text_mode)
+                return EXIT_MISSING if not payload["total"] or payload["coverage"]["missing"] else status
             if ns.command == "shelves" and payload.get("ok"):
                 payload = {key: value for key, value in payload.items()
                            if key not in ("items", "duplicates", "duplicate_items", "shelf")}
@@ -2222,6 +2444,9 @@ def main(argv=None):
                     pause = read_pause()
                     if pause.get("until"):
                         payload["youtube_bot_check"] = pause
+                if ns.check_output:
+                    import capture_queue
+                    payload.update(capture_queue.check_output(server))
                 if sys.platform == "darwin" or sys.platform.startswith("linux"):
                     payload["capabilities"] = server._platform.platform_capabilities()
                 if sys.platform.startswith("linux"):

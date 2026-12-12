@@ -1753,7 +1753,16 @@ and `needs_consent`. The question is required (1–500 characters); defaults are
 Only settings can grant network consent through `research_network_sources`
 (default `[]`). Starting a run makes no network requests.
 
-Arguments: `question`, `max_sources`, `source_kinds`, `since`, `max_asr_minutes`. The registry schema in `tools/list` defines required fields and bounds.
+The arguments are `question`, `max_sources`, `source_kinds`, `since`,
+`max_asr_minutes`, `sort`, `under_subscribers` and `min_views_per_subscriber`.
+See `tools/list` for bounds. Ranking defaults to `score`. Choose `outlier`
+to sort by views relative to channel size before the shortlist limits.
+The optional YouTube filters apply a strict subscriber ceiling and an
+inclusive minimum ratio using the reported subscriber count.
+
+```json
+{"question":"Claude Code","source_kinds":["library"],"sort":"outlier","under_subscribers":250000,"min_views_per_subscriber":3}
+```
 
 ### research_discover
 
@@ -1764,7 +1773,9 @@ Each candidate includes metadata, source signals, a deterministic score with
 library/caption availability and HackerTube quality contribute to ranking.
 Each candidate also has `outlier_score`, views divided by the channel's
 subscribers (at least 1,000), rounded to 2 places. It is null unless the source
-gave both counts, and it does not change the ranking.
+gave both counts. It affects ranking only when you select `outlier`.
+With an audience filter, `filter_counts` tallies `match`, `no_match` and
+`unknown` before the limits. `matching_urls` lists the shortlisted links.
 When `since` is set, known older items are dropped and recency adds a bonus;
 unknown publication dates remain eligible. At most three candidates per named
 channel are returned; candidates without a channel are exempt. `capped_by_channel`
@@ -1794,6 +1805,20 @@ The `research` stdio toolset includes all six research tools and `uoink_url`.
 Arguments: `run_id`, `queries`, `per_query`. The registry schema in `tools/list` defines required fields and bounds.
 
 ### research_capture
+
+To build a report from existing transcripts, set `saved_only` to `true`. Uoink rechecks each pick, adds usable transcripts to `already` and returns `saved_transcript_unavailable` in `skipped` for missing ones. This option never queues a capture or reserves extra transcription time. The dashboard uses it for **Use saved**.
+
+For a mixed batch, put every pick in `keys` and list the ones that must use a saved transcript in `saved_keys`. For example, to keep the first talk local and allow a capture of the second, send this request with your run ID and candidate keys.
+
+```json
+{
+  "run_id": "rr_20261211093000_1234abcd",
+  "keys": ["yt:qyPCVqFUyDo", "yt:JoXbk2fm7jM"],
+  "saved_keys": ["yt:qyPCVqFUyDo"]
+}
+```
+
+Each entry in `saved_keys` must appear once in `keys`. Pass a nonempty list of distinct entries. You cannot use it with `top`. Setting `saved_only` to `true` protects every pick, even if `saved_keys` lists only some of them. These restrictions apply to this request. A later request can explicitly queue a missing video.
 
 Queue sources from a saved run: provide `run_id` and exactly one of `keys`
 (1–30 distinct candidate keys, in the desired order) or `top` (1–30, descending

@@ -528,7 +528,17 @@ def test_research_outlier_next_step_quotes_the_keys_for_a_shell(tmp_path):
     ns = cli.parser().parse_args(["research", "tides", "--sort", "outlier"])
     result = cli.research_command(ns, SimpleNamespace(DATA_ROOT=tmp_path), call_tool=tools,
                                   progress=lambda _m: None, stdin=io.StringIO())
-    assert """'keys=["yt:ccccccccccc","yt:aaaaaaaaaaa"]'""" in result["next_step"]
+    import sys
+    picks = result["capture_args"]
+    assert picks["keys"] == ["yt:ccccccccccc", "yt:aaaaaaaaaaa"]
+    # Bash and zsh keep JSON quotes intact. Windows PowerShell strips them
+    # before a .cmd sees them, so it passes the same object on stdin.
+    unix = cli._research_resume_command(picks, windows=False)
+    assert """'keys=["yt:ccccccccccc","yt:aaaaaaaaaaa"]'""" in unix
+    ps = cli._research_resume_command(picks, windows=True)
+    assert ps.startswith("echo '") and ps.endswith("' | uoink call research_capture --args-file -")
+    assert json.loads(ps.split("'")[1]) == picks
+    assert (ps if sys.platform == "win32" else unix) in result["next_step"]
 
 
 # ---- review fixes: exit 4 only for retryable rows, alive only for the item -----

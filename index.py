@@ -1700,12 +1700,12 @@ class Index:
                    "rowid=(SELECT MAX(rowid) + 1 FROM pending_capture_shelves)", (pending_id, shelf_key(shelf), shelf))
 
     @staticmethod
-    def add_pending_shelf(db, pending_id, url, detail):
+    def add_pending_shelf(db, pending_id, url, detail, *, preserve_light=False):
         from shelf_router import current_capture_shelf
         shelf = current_capture_shelf(url)
         if shelf:
             Index.remember_pending_shelf(db, pending_id, shelf)
-        if detail != "agent_light":
+        if detail != "agent_light" and not preserve_light:
             db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=? WHERE pending_id=? "
                        "AND (detail='light' OR long_video_mode='agent_light')", (detail, pending_id))
 
@@ -1857,7 +1857,12 @@ class Index:
                     elif job_id:
                         self._conn.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job_id,))
             elif pending_id is not None:
-                self._conn.execute("UPDATE pending_yoinks SET result_json=NULL WHERE pending_id=?", (pending_id,))
+                # Drop the previous receipt, but keep a research requirement
+                # until the worker has verified the published transcript.
+                self._conn.execute(
+                    "UPDATE pending_yoinks SET result_json=CASE WHEN json_valid(result_json) "
+                    "AND json_extract(result_json,'$.require_transcript') THEN json_object('require_transcript',1) END "
+                    "WHERE pending_id=?", (pending_id,))
         if (explicit or hand or requested) and record.get("sidecar_path"):
             self.sync_capture_shelves(video_id, root=record.get("_storage_root"))
         self._invalidate_library_sources([video_id])
@@ -3672,7 +3677,10 @@ class Index:
                     (url, lookup_key(url)),
                 ).fetchone()
                 if row is not None:
-                    self.add_pending_shelf(self._conn, row["pending_id"], url, long_video_mode)
+                    # A transcript-only research pick can use a waiting light
+                    # save. Its default lite mode is for new captures only.
+                    self.add_pending_shelf(self._conn, row["pending_id"], url, long_video_mode,
+                                           preserve_light=require_transcript and long_video_mode == "lite")
                     if require_transcript:
                         self._conn.execute("UPDATE pending_yoinks SET result_json=json_set(coalesce(result_json,'{}'),"
                                            "'$.require_transcript',1) WHERE pending_id=?", (row["pending_id"],))

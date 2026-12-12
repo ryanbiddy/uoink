@@ -128,7 +128,7 @@ def call_tool(name, arguments, backend, *, running=None):
                              start_new_session=os.name != "nt")
         except OSError:
             result["message"] = "Your request is saved. Open Uoink to finish it."
-    if name == "research_capture" and result.get("ok") is True and not (
+    if name == "research_capture" and result.get("ok") is True and result.get("queued") and not (
             running() if running is not None else helper_running(backend)):
         result["warnings"] = ["helper_not_running"]
         result["message"] = "Your captures are queued. Open Uoink to start them."

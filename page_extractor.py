@@ -415,7 +415,9 @@ def list_allowed(idx, *, active_only: bool = False) -> list[dict]:
         sql += " WHERE active = 1"
     sql += " ORDER BY added_at ASC"
     sites = []
-    for record in idx._conn.execute(sql):
+    with idx._lock:
+        rows = idx._conn.execute(sql).fetchall()
+    for record in rows:
         row = dict(record)
         if row["active"] and not _site_pattern_host(row["url_pattern"].lower()):
             # Keep legacy rules visible for removal without granting access.
@@ -453,9 +455,10 @@ def remove_allowed(idx, url_pattern: str) -> bool:
 
 
 def _get_allowed(idx, allowed_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM allowed_sites WHERE id=?",
-        (allowed_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM allowed_sites WHERE id=?",
+            (allowed_id,)).fetchone()
     return dict(row) if row else None
 
 
@@ -478,7 +481,9 @@ def host_is_allowed(idx, url: str) -> bool:
     host = (parsed.hostname or "").lower()
     if not host:
         return False
-    rules = idx._conn.execute("SELECT url_pattern FROM allowed_sites WHERE active = 1")
+    with idx._lock:
+        rules = idx._conn.execute(
+            "SELECT url_pattern FROM allowed_sites WHERE active = 1").fetchall()
     return any(_host_matches(host, rule["url_pattern"]) for rule in rules)
 
 

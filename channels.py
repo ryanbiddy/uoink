@@ -67,9 +67,10 @@ def _normalise_handle(raw: str) -> str:
 
 # ---- index helpers (user_channels table) ----------------------------------
 def list_channels(idx) -> list[dict]:
-    rows = idx._conn.execute(
-        "SELECT handle, channel_id, name, added_at, verified_at "
-        "FROM user_channels ORDER BY added_at").fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT handle, channel_id, name, added_at, verified_at "
+            "FROM user_channels ORDER BY added_at").fetchall()
     return [dict(r) for r in rows]
 
 
@@ -103,10 +104,11 @@ def get_channel(idx, handle: str) -> dict | None:
     keep their preferred capitalisation) but matched case-insensitively
     because YouTube treats handles that way."""
     handle = _normalise_handle(handle)
-    row = idx._conn.execute(
-        "SELECT handle, channel_id, name, added_at, verified_at "
-        "FROM user_channels WHERE lower(handle) = lower(?)",
-        (handle,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT handle, channel_id, name, added_at, verified_at "
+            "FROM user_channels WHERE lower(handle) = lower(?)",
+            (handle,)).fetchone()
     return dict(row) if row else None
 
 
@@ -198,13 +200,14 @@ def is_self_channel(idx, channel_name: str | None) -> bool:
     name = channel_name.strip()
     if not name:
         return False
-    row = idx._conn.execute(
-        "SELECT 1 FROM user_channels "
-        "WHERE name IS NOT NULL AND lower(name) = lower(?) "
-        "   OR lower(handle) = lower(?) "
-        "   OR lower(handle) = lower(?) "
-        "LIMIT 1",
-        (name, name, name.lstrip("@"))).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT 1 FROM user_channels "
+            "WHERE name IS NOT NULL AND lower(name) = lower(?) "
+            "   OR lower(handle) = lower(?) "
+            "   OR lower(handle) = lower(?) "
+            "LIMIT 1",
+            (name, name, name.lstrip("@"))).fetchone()
     return row is not None
 
 
@@ -236,9 +239,10 @@ def recognize_now(idx) -> dict:
     """Backfill: scan every yoink, tag any whose channel matches a user
     channel. Returns counts. Cheap enough to run on demand because both
     user_channels and yoinks are small."""
-    rows = idx._conn.execute(
-        "SELECT video_id, channel FROM yoinks WHERE deleted_at IS NULL"
-    ).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT video_id, channel FROM yoinks WHERE deleted_at IS NULL"
+        ).fetchall()
     tagged = 0
     for r in rows:
         if tag_if_self(idx, r["video_id"], r["channel"]):
@@ -261,12 +265,13 @@ def _yoinked_month(ts: str | None) -> str:
 def self_yoink_rows(idx) -> list[dict]:
     """Pull every yoink the user owns (tagged is_self), newest first."""
     from index import capture_time_sql  # noqa: WPS433 -- index imports this module
-    rows = idx._conn.execute(
-        "SELECT y.* FROM yoinks y "
-        "JOIN yoink_tags t ON t.video_id = y.video_id "
-        "WHERE t.tag = 'is_self' AND y.deleted_at IS NULL "
-        f"ORDER BY {capture_time_sql('y.yoinked_at')} DESC NULLS LAST"
-    ).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT y.* FROM yoinks y "
+            "JOIN yoink_tags t ON t.video_id = y.video_id "
+            "WHERE t.tag = 'is_self' AND y.deleted_at IS NULL "
+            f"ORDER BY {capture_time_sql('y.yoinked_at')} DESC NULLS LAST"
+        ).fetchall()
     return [dict(r) for r in rows]
 
 

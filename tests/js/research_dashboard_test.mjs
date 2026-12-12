@@ -96,7 +96,8 @@ context.authFetch = async (path, options = {}) => {
   }
   assert.ok(path === "/research" || path === `/research/${runId}`, path);
   if (path !== "/research" && viewFailure) throw viewFailure;
-  return path === "/research" ? { runs: [{ run_id: runId, question: attack, created_at: "2026-11-03" }] } : structuredClone(view);
+  return path === "/research" ? { runs: [{ run_id: runId, question: attack, created_at: "2026-11-03T12:05:00Z",
+    candidate_count: view.candidates.length }] } : structuredClone(view);
 };
 context.callRegistryTool = async (name, args) => {
   calls.push([name, args]);
@@ -134,6 +135,8 @@ if (["mixed_selection", "mixed_saved_guard", "saved_only", "completed_selection"
     await nodes.get("researchCapture").listeners.click();
     assert.deepEqual([...calls.at(-1)[1].keys], [saved.key, episode.key, candidate.key],
       "one capture request includes every eligible selected source");
+    assert.deepEqual(Array.from(calls.at(-1)[1].saved_keys || []), [saved.key, episode.key],
+      "a mixed request never gives permission to capture a missing saved transcript");
     assert.match(nodes.get("researchProgress").textContent, /Queued 1; already saved 2/);
     assert.equal(timers.size, 1);
     view.scope.max_sources = 2;
@@ -218,7 +221,7 @@ if (["mixed_selection", "mixed_saved_guard", "saved_only", "completed_selection"
 }
 
 if (process.argv[2] === "source_actions") {
-  const saved = { ...candidate, key: "lib:saved", title: "Saved talk", in_library: true };
+  const saved = { ...candidate, key: "lib:saved", title: "Saved talk", in_library: true, duration_s: null };
   const episode = { ...saved, key: "pod:saved", kind: "podcast", capturable: false };
   const unavailable = { ...candidate, key: "pod:new", kind: "podcast", capturable: false };
   view.candidates = [saved, episode];
@@ -227,6 +230,7 @@ if (process.argv[2] === "source_actions") {
   assert.ok(nodes.get("researchCapture").classList.contains("hidden"));
   assert.equal(nodes.get("researchUseSaved").disabled, false);
   assert.match(nodes.get("researchCandidates").textContent, /Use saved/);
+  assert.doesNotMatch(nodes.get("researchCandidates").textContent, /--:--/, "unknown duration should leave no dummy clock");
   const before = calls.length;
   await context.researchWork(context.captureResearch);
   assert.equal(calls.length, before, "Capture new never submits saved-only selections");
@@ -242,6 +246,7 @@ if (process.argv[2] === "source_actions") {
   context.wireResearch();
   await nodes.get("researchUseSaved").listeners.click();
   assert.deepEqual([...calls.at(-1)[1].keys], [saved.key, episode.key]);
+  assert.equal(calls.at(-1)[1].saved_only, true, "Use saved must never enqueue a missing transcript");
   assert.match(nodes.get("researchProgress").textContent, /Using 2 saved transcripts/);
   assert.doesNotMatch(nodes.get("researchProgress").textContent, /Queued|Estimated/);
 
@@ -253,11 +258,21 @@ if (process.argv[2] === "source_actions") {
   assert.equal(nodes.get("researchCandidates").children[2].children[0].children[0].disabled, true);
   assert.ok(nodes.get("researchUseSaved").disabled);
   const beforeMixed = calls.length;
+  const bulk = nodes.get("researchTogglePicks");
+  assert.equal(bulk.textContent, "Clear selection");
+  await bulk.listeners.click();
+  assert.ok(nodes.get("researchUseSaved").disabled && nodes.get("researchCapture").disabled);
+  assert.equal(bulk.textContent, "Select top 2");
+  assert.ok(nodes.get("researchCandidates").children.every(row => !row.children[0].children[0].checked));
+  await bulk.listeners.click();
+  assert.ok(!nodes.get("researchCandidates").children[2].children[0].children[0].checked, "skip the unavailable episode");
+  assert.equal(calls.length, beforeMixed, "selection controls never call a tool");
   await nodes.get("researchUseSaved").listeners.click();
   assert.equal(calls.length, beforeMixed, "Use saved cannot submit only part of the selection");
   await context.researchWork(context.captureResearch);
   assert.deepEqual([...calls.at(-1)[1].keys], [saved.key, candidate.key], "capture includes saved and new sources");
 
+  assert.notEqual(calls.at(-1)[1].saved_only, true, "Capture new remains explicit");
   // Status marks the transcript saved and removes the completed pick.
   status = { ...status, items: [{ key: candidate.key, state: "captioned" }] };
   await context.refreshResearch();
@@ -265,6 +280,62 @@ if (process.argv[2] === "source_actions") {
   assert.ok(nodes.get("researchCapture").classList.contains("hidden"));
   assert.ok(nodes.get("researchUseSaved").disabled);
   assert.match(nodes.get("researchCandidates").textContent, /Use saved/);
+  view.candidates = [saved];
+  await selectRun();
+  context.callRegistryTool = async (name, args) => {
+    assert.equal(name, "research_capture");
+    assert.equal(args.saved_only, true);
+    return { ok: true, queued: [], already: [], skipped: [{ key: saved.key, reason: "saved_transcript_unavailable" }] };
+  };
+  await nodes.get("researchUseSaved").listeners.click();
+  assert.match(nodes.get("researchProgress").textContent, /1 source has no saved transcript/);
+  assert.doesNotMatch(nodes.get("researchProgress").textContent, /lib:saved|Copy the prompt|saved_transcript_unavailable/);
+  assert.ok(nodes.get("researchCapture").disabled, "a lib key cannot be queued as a video");
+  assert.ok(nodes.get("researchUseSaved").disabled, "do not offer the missing transcript again");
+  assert.ok(nodes.get("researchCandidates").children[0].children[0].children[0].disabled);
+
+  const staleVideo = { ...candidate, in_library: true };
+  view.candidates = [staleVideo, episode, saved];
+  await selectRun();
+  const attempts = [];
+  context.callRegistryTool = async (name, args) => {
+    if (name === "research_status") return structuredClone(status);
+    assert.equal(name, "research_capture");
+    attempts.push(args);
+    if (args.saved_only) return { ok: true, queued: [], already: [saved],
+      skipped: [staleVideo, episode].map(row => ({ key: row.key, reason: "saved_transcript_unavailable" })) };
+    return { ok: true, queued: [candidate], already: [], skipped: [], eta: { min_minutes: 1, max_minutes: 2 } };
+  };
+  await nodes.get("researchUseSaved").listeners.click();
+  assert.equal(attempts.length, 1, "no automatic retry after Use saved");
+  assert.match(nodes.get("researchProgress").textContent, /2 sources have no saved transcript/);
+  assert.ok(nodes.get("researchUseSaved").disabled);
+  assert.equal(nodes.get("researchCapture").disabled, false);
+  assert.ok(!nodes.get("researchCapture").classList.contains("hidden"));
+  const rows = nodes.get("researchCandidates").children;
+  assert.equal(rows[0].children[0].children[0].checked, true);
+  assert.ok(rows[1].children[0].children[0].disabled);
+  assert.equal(rows[2].children[0].children[0].checked, false);
+  await nodes.get("researchCapture").listeners.click();
+  assert.equal(attempts.length, 2);
+  assert.notEqual(attempts[1].saved_only, true);
+  assert.deepEqual([...attempts[1].keys], [candidate.key], "only a deliberate Capture new can fetch the stale video");
+  assert.equal(attempts[1].saved_keys, undefined);
+  for (const state of ["queued", "capturing", "asr_running", "failed"]) {
+    status = { ...status, done: state === "failed", ready_count: 1, counts: { ready: 1, [state]: 1 },
+      items: [{ key: candidate.key, state }, { key: saved.key, state: "ready" }] };
+    await context.refreshResearch();
+    const row = nodes.get("researchCandidates").children[0];
+    assert.doesNotMatch(row.textContent, /Use saved/, "the old discovery snapshot is not a transcript");
+    if (state === "failed") {
+      assert.match(row.textContent, /Capture new/);
+      assert.equal(row.children[0].children[0].disabled, false);
+    } else {
+      assert.match(row.textContent, /Queued|Capturing|Transcribing/);
+      assert.equal(row.children[0].children[0].disabled, true);
+    }
+    assert.equal(attempts.length, 2, "polling cannot schedule a second repair");
+  }
   console.log("Research source actions passed.");
   process.exit(0);
 }
@@ -331,7 +402,29 @@ assert.equal(chips[3].checked, false, "revoking consent in Settings clears the c
 context.wireResearch();
 nodes.get("researchQuestion").value = "Synthetic evals";
 nodes.get("researchMax").value = "12"; nodes.get("researchAsr").value = "120";
+nodes.get("researchSort").value = "outlier";
+assert.equal(context.researchVideoFilters().under_subscribers, undefined);
+assert.equal(context.researchVideoFilters().min_views_per_subscriber, undefined);
+nodes.get("researchUnderSubscribers").value = "250000";
+nodes.get("researchMinRatio").value = "3";
+assert.match(context.researchFilterSummary({match:3,no_match:4,unknown:5}), /3 .*5 .*missing counts/);
+assert.equal(context.researchFilterSummary(null), "");
+candidate.signals = {view_count: 72000, subscribers: 350, metadata_source: "saved"};
+candidate.outlier_score = 72;
 await context.researchWork(context.startResearch);
+assert.equal(calls[0][1].sort, "outlier", "discovery ranks before trimming candidates");
+assert.equal(calls[0][1].under_subscribers, 250000);
+assert.equal(calls[0][1].min_views_per_subscriber, 3);
+nodes.get("researchUnderSubscribers").value = "";
+nodes.get("researchMinRatio").value = "";
+assert.match(nodes.get("researchCandidates").textContent, /72,?000 views/);
+assert.match(nodes.get("researchCandidates").textContent, /350 subscribers/);
+assert.match(nodes.get("researchCandidates").textContent, /Outlier score 72/);
+assert.match(nodes.get("researchCandidates").textContent, /205[.,]71 views per subscriber/);
+assert.match(nodes.get("researchCandidates").textContent, /Counts when saved/);
+delete candidate.outlier_score;
+delete candidate.signals;
+nodes.get("researchSort").value = "score";
 assert.deepEqual(calls.map(([name]) => name), ["research_start", "research_discover"]);
 assert.equal(calls[0][1].source_kinds.join(","), "library,youtube,podcast");
 assert.equal(calls[1][1].queries.length, 3);
@@ -347,7 +440,52 @@ assert.equal(timers.size, 0, "a finished capture stops polling");
 status = { ok: true, ready_count: 0, counts: {}, items: [], asr_minutes_left: 120, done: true };
 await selectRun(); await poll();
 assert.ok(nodes.get("researchProgress").textContent.includes("No capture has started"));
+assert.doesNotMatch(nodes.get("researchProgress").textContent, /0 failed|0 ready|0 capturing/);
 assert.equal(timers.size, 0, "browsing an uncaptured run probes status once");
+{
+  const before = view;
+  view = { ...before, candidates: [{ ...candidate, signals: {view_count: 239, subscribers: 239} }],
+    scope: { ...before.scope, under_subscribers: 250000, min_views_per_subscriber: 1 } };
+  await selectRun(); await poll();
+  assert.match(nodes.get("researchRunLabel").textContent, /At least 1 view per subscriber/);
+  assert.match(nodes.get("researchCandidates").textContent, /1 view per subscriber/);
+  view = { ...before, candidates: [], scope: { ...before.scope, under_subscribers: 1 } };
+  await selectRun(); await poll();
+  assert.match(nodes.get("researchRunLabel").textContent, /Under 1 subscriber\b/);
+  view = before;
+  view = { ...view, candidates: [], filter_counts: {match:0, no_match:7, unknown:2}, scope: { ...view.scope, sort: "outlier", question: "Local AI",
+    source_kinds: ["youtube"], under_subscribers: 250000, min_views_per_subscriber: 3, since: "2026-04-02" } };
+  await context.loadResearchRuns();
+  assert.match(nodes.get("researchRuns").textContent, /0 candidates/);
+  await selectRun(); await poll();
+  assert.doesNotMatch(nodes.get("researchProgress").textContent, /Choose Use saved|Capture new/);
+  assert.match(nodes.get("researchCandidates").textContent, /No confirmed YouTube matches/);
+  assert.match(nodes.get("researchRunLabel").textContent, /2 .*missing counts/);
+  assert.equal(nodes.get("researchSelection").textContent, "");
+  assert.equal(nodes.get("researchCopyPrompt").disabled, true);
+  assert.equal(nodes.get("researchPodcastNote").classList.contains("hidden"), true);
+  const permissions = chips.map((chip) => chip.checked);
+  const counts = [calls.length, requests.length];
+  await nodes.get("researchReuse").listeners.click();
+  assert.deepEqual(chips.map((chip) => chip.checked), permissions, "reuse does not change consent or source selection");
+  assert.deepEqual([calls.length, requests.length], counts, "reuse is local and starts no requests");
+  assert.equal(nodes.get("researchQuestion").value, "Local AI");
+  assert.equal(nodes.get("researchQuestion").focused, true);
+  assert.equal(nodes.get("researchSort").value, "outlier");
+  assert.equal(nodes.get("researchVideoFilters").open, true);
+  assert.equal(String(nodes.get("researchUnderSubscribers").value), "250000");
+  assert.equal(String(nodes.get("researchMinRatio").value), "3");
+  assert.equal(nodes.get("researchSince").value, "2026-04-02");
+  view = before;
+  await selectRun(); await poll();
+  assert.equal(nodes.get("researchCopyPrompt").disabled, false);
+  await nodes.get("researchReuse").listeners.click();
+  assert.equal(nodes.get("researchUnderSubscribers").value, "");
+  assert.equal(nodes.get("researchMinRatio").value, "");
+  assert.equal(nodes.get("researchSort").value, "score");
+  assert.equal(nodes.get("researchSince").value, "");
+  for (let i = 0; i < 2; i++) assert.match(String(toasts.pop()), /sources and limits are unchanged/);
+}
 status = { ok: true, ready_count: 0, counts: { failed: 1 },
   items: [{ state: "failed", title: attack, error: "transcript_unavailable" }], asr_minutes_left: 120, done: true };
 await selectRun(); await poll();
@@ -357,13 +495,20 @@ assert.equal(timers.size, 0);
 // Each displayed field is inert text. Dropped quotes never appear, even if supplied.
 view.report = { title: attack, question: attack, summary: attack, date: "2026-11-03", sources_searched: 1,
   sources: [{ item_id: "source", title: attack, channel: "Example", kind: "youtube", duration_s: 900, claim_count: 1 }], disagreements: [],
-  claims: [{ id: "good", text: attack, section: "Evals", flags: [], receipts: [{ item_id: "source", deep_link: candidate.url, time_label: "00:20", channel: "Example", title: attack }] },
+  claims: [{ id: "good", text: attack, section: "Evals", flags: [], receipts: [{ item_id: "source", deep_link: candidate.url, start: 20.73, time_label: "00:20", channel: "Example", title: attack }] },
     { id: "flagged", text: "Flagged claim", section: "Evals", flags: ["asr_doubt", "overstated", "low_overlap", "one_sided_search"], receipts: [] }] };
-view.verification = { accepted: [{ id: "good" }], stats: { accepted: 1, flagged: 1, dropped: 1, tiers_run: ["1", "2"] },
+view.verification = { accepted: [{ id: "good" }], stats: { accepted: 1, flagged: 1, dropped: 1, distinct_channels: 1, max_channel_share: 1, tiers_run: ["1", "2"] },
   dropped: [{ text: attack, reasons: ["quote_not_found"], quote: "DO NOT DISPLAY THIS QUOTE" }] };
 context.renderResearchReport(view);
 const report = nodes.get("researchReport");
 assert.ok(report.textContent.includes("receipt"));
+assert.ok(report.textContent.includes("1 claim"));
+assert.ok(report.textContent.includes("1 source searched"));
+assert.ok(report.textContent.includes("1 channel cited"));
+assert.doesNotMatch(report.textContent, /\b1 (?:claims|sources|channels)\b/);
+assert.ok(report.textContent.includes("Tiers run: 1, 2"));
+assert.ok(report.textContent.includes("Quote matched"));
+assert.ok(report.textContent.includes("Summary (not verified)"));
 assert.ok(report.textContent.includes("flagged: asr_doubt"));
 assert.ok(report.textContent.includes("channel-level attribution"));
 assert.ok(report.textContent.includes("Didn't make the cut (1)"));
@@ -373,6 +518,23 @@ const descendants = (node) => node.children.flatMap((child) => [child, ...descen
 assert.equal(descendants(report).filter((node) => ["IMG", "SCRIPT", "IFRAME"].includes(node.tagName)).length, 0);
 const link = descendants(report).find((node) => node.tagName === "A");
 assert.equal(link.rel, "noopener noreferrer"); assert.equal(link.target, "_blank");
+// A report also opens the exact saved cue without starting an external player.
+// Use the bound source, never a URL or quote passed in the payload.
+const passage = descendants(report).find((node) => node.href?.startsWith("#item/"));
+assert.ok(passage, "receipt links to the saved passage");
+assert.equal(passage.href, "#item/source?t=20.73");
+assert.equal(passage.textContent, "Read at 00:20");
+assert.equal(passage.hasAttribute("data-source-link"), false);
+assert.ok(!passage.target);
+const bound = {item_id: "podcast_123", kind: "podcast"};
+const ref = {item_id: bound.item_id, start: 0, time_label: "00:00", deep_link: "https://example.test/"};
+assert.equal(context.researchPassageLink(ref, bound).href, "#item/podcast_123?t=0");
+for (const start of [undefined, null, false, "", "2&x", -1, Infinity, NaN]) {
+  assert.equal(context.researchPassageLink({...ref, start}, bound), null);
+}
+assert.equal(context.researchPassageLink(ref), null);
+assert.equal(context.researchPassageLink({...ref, item_id: "other"}, bound), null);
+assert.equal(context.researchPassageLink({...ref, item_id: "../q?x"}, {...bound, item_id: "../q?x"}), null);
 const candidateLink = descendants(nodes.get("researchCandidates")).find((node) => node.tagName === "A");
 // Follow the shipped delegated click/auxclick handlers all the way to the opener.
 for (const sourceLink of [candidateLink, link,
@@ -390,6 +552,20 @@ for (const sourceLink of [candidateLink, link,
 assert.equal(toasts.length, 0, "validated source links must not trigger the blocked-link toast");
 const dropped = descendants(report).find((node) => node.tagName === "DETAILS");
 assert.ok(!dropped.open);
+// Hide the empty rejection panel, but keep methodology and concentration.
+{
+  const next = {
+    ...view, run_id: "rr_20261212000001_12345678", report: { ...view.report, sources_searched: 3 },
+    verification: { ...view.verification, dropped: [], stats: { ...view.verification.stats,
+      distinct_channels: 2, max_channel_share: 0.6, dropped: 0 } }
+  };
+  context.renderResearchReport(next);
+  assert.ok(!report.textContent.includes("Didn't make the cut (0)"));
+  assert.ok(report.textContent.includes("3 sources searched"));
+  assert.ok(report.textContent.includes("2 channels cited"));
+  assert.ok(report.textContent.includes("60%"));
+}
+
 context.renderResearchReport({ ...view, exports: { html: false, md: true }, report: null });
 assert.equal(nodes.get("researchPublished").classList.contains("hidden"), false);
 assert.equal(nodes.get("researchMarkdown").disabled, false);
@@ -471,4 +647,24 @@ await context.openResearchRun(laterId);
 finishOld(view); await old;
 assert.equal(evaluate("researchState.runId"), laterId);
 assert.ok(nodes.get("researchRunLabel").textContent.includes("Later question"));
+// Back from a local receipt restores the report on both scroll layouts.
+{
+  const origin = { content: 958, page: 432 };
+  let placed;
+  context.pageScrollPosition = () => origin;
+  context.setPageScrollPosition = (pos) => { placed = pos; };
+  context.renderYoinkDetail = () => {};
+  context.researchWork = () => {};
+  context.state.activeTab = "research";
+  context.document.activeElement = passage;
+  passage.isConnected = true;
+  context.switchTab("yoink", { fromRoute: true });
+  context.document.activeElement = null;
+  context.switchTab("research", { fromRoute: true });
+  assert.deepEqual(placed, origin, "return to the report instead of the search form");
+  assert.equal(passage.focused, true, "the next citation remains within keyboard reach");
+  context.switchTab("library", { fromRoute: true });
+  context.switchTab("research", { fromRoute: true });
+  assert.equal(placed.content, 0, "ordinary navigation does not inherit reader state");
+}
 console.log("Research dashboard: links, consent, capture, safe rendering, clipboard and polling passed.");

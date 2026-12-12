@@ -93,9 +93,11 @@ origin checks used by confirmation routes. No new MCP tools are added.
 Each entry has `run_id`, `question`, `created_at` and `candidate_count`.
 `GET /research/<run_id>` returns the scope, ranked candidates, heuristic queries,
 continuation prompt, verification ledger, quote-free report display, share text
-and an `exports` object with `html` and `md` availability. It does not return
-stored evidence excerpts. Report display is absent for reports written before
-the dashboard feature; publishing the same payload again adds it.
+and an `exports` object with `html` and `md` availability. It omits stored evidence
+excerpts. A receipt’s `start` is the cue time in seconds, including fractions.
+**Read at** opens the saved transcript at that cue. The source link starts
+playback two seconds earlier where possible. Older reports can lack the display
+or cue times. Republish the same claims to add them.
 
 ### GET /research/<run_id>/report
 

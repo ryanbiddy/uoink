@@ -108,41 +108,48 @@ def _shape_anchor(row) -> dict | None:
     return d
 
 
+# Activity installs a Python progress handler on this same SQLite connection.
+# Hold the shared lock through fetch, including for a single count on startup.
 def list_style_anchors(idx, *, active_only: bool = False) -> list[dict]:
     sql = "SELECT * FROM style_anchors"
     if active_only:
         sql += " WHERE active = 1"
     sql += " ORDER BY added_at DESC"
-    rows = idx._conn.execute(sql).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(sql).fetchall()
     return [_shape_anchor(r) for r in rows]
 
 
 def list_default_anchors(idx) -> list[dict]:
     """The curated default anchors (is_default=1), for the 'Browse defaults'
     UI. Includes each one's current active flag so the toggle reflects state."""
-    rows = idx._conn.execute(
-        "SELECT * FROM style_anchors WHERE is_default = 1 ORDER BY name"
-    ).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT * FROM style_anchors WHERE is_default = 1 ORDER BY name"
+        ).fetchall()
     return [_shape_anchor(r) for r in rows]
 
 
 def get_style_anchor(idx, anchor_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM style_anchors WHERE id=?", (anchor_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM style_anchors WHERE id=?", (anchor_id,)).fetchone()
     return _shape_anchor(row)
 
 
 def style_anchor_count(idx) -> int:
-    row = idx._conn.execute(
-        "SELECT COUNT(*) AS c FROM style_anchors").fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT COUNT(*) AS c FROM style_anchors").fetchone()
     return int(row["c"]) if row else 0
 
 
 def active_style_anchor_count(idx) -> int:
     """The cap (STYLE_ANCHOR_CAP) counts ACTIVE anchors, not total. Inactive
     seeded defaults don't consume a user's slots; activating one does."""
-    row = idx._conn.execute(
-        "SELECT COUNT(*) AS c FROM style_anchors WHERE active = 1").fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT COUNT(*) AS c FROM style_anchors WHERE active = 1").fetchone()
     return int(row["c"]) if row else 0
 
 
@@ -527,15 +534,17 @@ def persist_piece(idx, *, yoink_id: str | None,
 def _next_version(idx, yoink_id: str | None,
                     parent_id: int | None) -> int:
     if parent_id:
-        row = idx._conn.execute(
-            "SELECT version FROM writing_pieces WHERE id=?",
-            (parent_id,)).fetchone()
+        with idx._lock:
+            row = idx._conn.execute(
+                "SELECT version FROM writing_pieces WHERE id=?",
+                (parent_id,)).fetchone()
         return (int(row["version"]) + 1) if row else 1
     if not yoink_id:
         return 1
-    row = idx._conn.execute(
-        "SELECT MAX(version) AS v FROM writing_pieces WHERE yoink_id=?",
-        (yoink_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT MAX(version) AS v FROM writing_pieces WHERE yoink_id=?",
+            (yoink_id,)).fetchone()
     return (int(row["v"]) + 1) if row and row["v"] else 1
 
 
@@ -553,9 +562,10 @@ def _shape_piece(row: dict | None) -> dict | None:
 
 
 def get_piece(idx, piece_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM writing_pieces WHERE id=?",
-        (piece_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM writing_pieces WHERE id=?",
+            (piece_id,)).fetchone()
     return _shape_piece(dict(row) if row else None)
 
 
@@ -574,10 +584,11 @@ def list_pieces(idx, *, kind: str | None = None,
         params.append(yoink_id)
     where_sql = (" WHERE " + " AND ".join(wheres)) if wheres else ""
     params.append(max(1, min(int(limit), 500)))
-    rows = idx._conn.execute(
-        "SELECT * FROM writing_pieces" + where_sql +
-        " ORDER BY generated_at DESC LIMIT ?",
-        params).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT * FROM writing_pieces" + where_sql +
+            " ORDER BY generated_at DESC LIMIT ?",
+            params).fetchall()
     return [_shape_piece(dict(r)) for r in rows]
 
 
