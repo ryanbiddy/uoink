@@ -47,7 +47,8 @@ The audit compares the video IDs on the shelf with those in the cue file. It exi
 
 ### Other changes
 
-- The optional YouTube Data API key lets video checks read metadata during a scraping pause. Uoink also keeps replay peaks when a video supplies them.
+- If you set `UOINK_YOUTUBE_API_KEY`, `uoink check` uses the YouTube Data API for videos and Shorts, even when scraping is paused. If the API returns an error, Uoink reports it without trying to scrape the video.
+- Uoink keeps replay peaks when a video supplies them.
 - The article reader keeps text that some sites put in the same layout as their table of contents. In Settings, **Pages you save** and **Pages agents save** have separate permissions. Agents start with listed sites.
 - To look for later posts in an X thread, turn on both FxTwitter options in Settings. This sends saved post IDs to FxTwitter. Both options start off. Check the save result for missing posts.
 - The [CLI reference](https://github.com/ryanbiddy/uoink/blob/v3.20.0/docs/cli.md) covers save results, exit codes, `bot_check`, and passing JSON with `uoink call --args` or `--args-file -`.
@@ -106,7 +107,7 @@ If you want an agent to save public pages beyond your site list, open **Settings
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `Uoink-Setup-3.20.0.exe` | TBD | `TBD` |
-| `uoink-3.20.0.mcpb` | TBD | `TBD` |
-| `Uoink-3.20.0-macos-arm64.dmg` | TBD | `TBD` |
-| `uoink-3.20.0-macos.mcpb` | TBD | `TBD` |
+| `Uoink-Setup-3.20.0.exe` | 577,916,351 B | `d0c4b6d8f12c66861f052e71daa291ea4dc00f7e679a3f868fa9a9d7ca466606` |
+| `uoink-3.20.0.mcpb` | 122,728 B | `36208dd52ae489f416383815ffc0525b6fa16f9ca822ed7d6adb5a773ef9e9a5` |
+| `Uoink-3.20.0-macos-arm64.dmg` | 543,236,497 B | `7cfae54b304dc840f996cc80fb0076010a84978864f0e356447aefbb157837be` |
+| `uoink-3.20.0-macos.mcpb` | 120,630 B | `05b77e47144631ef57641b1ed465d351c8f03e5cbc255bfa29e3463f1521c1d8` |

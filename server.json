@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ryanbiddy/uoink",
   "title": "Uoink",
-  "description": "Search and cite your saved YouTube and podcast transcripts. Needs the Uoink app for Windows or Mac.",
+  "description": "Search and cite saved YouTube and podcast transcripts. This bundle needs Uoink for Windows.",
   "websiteUrl": "https://uoink.app",
   "repository": {
     "url": "https://github.com/ryanbiddy/uoink",
@@ -13,7 +13,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.20.0/uoink-3.20.0.mcpb",
-      "fileSha256": "be1d96d91d5726ce573ff925b1a6231aa0b5adbfbb380ee89e99f603c1011920",
+      "fileSha256": "36208dd52ae489f416383815ffc0525b6fa16f9ca822ed7d6adb5a773ef9e9a5",
       "transport": {
         "type": "stdio"
       }
