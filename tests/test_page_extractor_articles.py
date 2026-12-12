@@ -150,6 +150,8 @@ def redirects(monkeypatch, tmp_path, dns_lookups):
         body.msg = "Moved Permanently" if code == 301 else "OK"
         return body
     monkeypatch.setattr(urllib.request.AbstractHTTPHandler, "do_open", send)
+    # 3.20: these pin the listed-sites rule, which is now a setting (default: public pages).
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     with index.Index.open(tmp_path / "permissions.db") as idx:
         pages.add_allowed(idx, "example.org")
         pages.add_allowed(idx, "allowed.example.net")
@@ -540,12 +542,14 @@ def test_extractor_limits_try_fallbacks(monkeypatch, browser, limit):
     else:
         monkeypatch.setattr(article, "MAX_INPUT", 100)
     monkeypatch.setattr(pages, "_CRAWL4AI_AVAILABLE", browser)
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"agent_page_capture": "public"})  # 3.20 review: renderer needs open pages
     crawler = Mock(return_value={"ok": True, "markdown": body})
     monkeypatch.setattr(pages, "_extract_crawl4ai", crawler)
     result = pages.extract_page(None, URL, enforce_allowlist=False, check_url=lambda u: u,
                                 http_open=lambda *a, **k: response(document.encode()))
     assert result["ok"] and body in result["markdown"]
-    assert result["extraction_engine"] == ("crawl4ai" if browser else "stdlib")
+    assert result["extraction_engine"] == "stdlib"
+    crawler.assert_not_called()
     assert "limit" in result["extraction_attempts"][0]["diagnostic"]
     assert len(result["extraction_attempts"]) == 2
 
@@ -620,25 +624,30 @@ def test_fallback_order_and_single_static_fetch(monkeypatch):
     fetched = Mock(side_effect=lambda *a, **k: response(html("noisy-news")))
     monkeypatch.setattr(article, "extract", Mock(side_effect=ValueError("private details")))
     monkeypatch.setattr(pages, "_CRAWL4AI_AVAILABLE", True)
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"agent_page_capture": "public"})  # 3.20 review: renderer needs open pages
     crawler = Mock(side_effect=RuntimeError("private browser details"))
     monkeypatch.setattr(pages, "_extract_crawl4ai", crawler)
     result = pages.extract_page(None, URL, enforce_allowlist=False, http_open=fetched, check_url=lambda u: u)
     assert result["ok"] and result["extraction_engine"] == "stdlib"
-    assert [a["engine"] for a in result["extraction_attempts"]] == [article.ENGINE, "crawl4ai", "stdlib"]
+    assert [a["engine"] for a in result["extraction_attempts"]] == [article.ENGINE, "stdlib"]
+    crawler.assert_not_called()
     assert all(a["version"] for a in result["extraction_attempts"])
     assert "private" not in json.dumps(result)
     fetched.assert_called_once()
 
 
-def test_crawl4ai_can_recover_js_body_but_not_a_shell(monkeypatch):
+def test_js_shell_requires_a_browser_tab_capture(monkeypatch):
     monkeypatch.setattr(pages, "_CRAWL4AI_AVAILABLE", True)
+    monkeypatch.setattr(pages, "_settings_reader", lambda: {"agent_page_capture": "public"})  # 3.20 review: renderer needs open pages
     crawler = Mock(return_value={"ok": True, "url": URL, "markdown": prose(364)})
     monkeypatch.setattr(pages, "_extract_crawl4ai", crawler)
     def run():
         return pages.extract_page(None, URL, enforce_allowlist=False, check_url=lambda u: u,
                                   http_open=lambda *a, **k: response(html("js-shell")))
     result = run()
-    assert result["ok"] and result["extraction_engine"] == "crawl4ai"
+    assert not result["ok"] and result["code"] == "article_body_not_found"
+    assert result["page_state"] == "shell"
+    crawler.assert_not_called()
     crawler.return_value = {"ok": True, "markdown": "Sign in to continue"}
     assert not run()["ok"]
     crawler.return_value = {"ok": True, "markdown": "Loading the reader. " * 21}
@@ -726,7 +735,9 @@ def capture(tmp_path, http_open, document=None):
     try:
         result = pages.extract_page(None, URL, enforce_allowlist=False,
                                     http_open=lambda *a, **k: response(document or html("wiki-skin")))
-        identifier = pages.persist_page_yoink(idx, result, data_root=tmp_path / "corpus", http_open=http_open)
+        # 3.20 review: saved as the dashboard user would, so the lead image follows open-page rules.
+        identifier = pages.persist_page_yoink(idx, result, data_root=tmp_path / "corpus", http_open=http_open,
+                                              actor="user")
         return idx.get_yoink(identifier)
     finally:
         idx.close()

@@ -78,7 +78,7 @@ def add(idx, video_id, seconds, *, pending_id=None):
                 SELECT 1 FROM yoinks WHERE video_id=:video_id
             ) THEN NULL ELSE :pending_id END
             WHERE :pending_id IS NULL OR EXISTS (
-                SELECT 1 FROM pending_yoinks WHERE pending_id=:pending_id AND status!='cancelled'
+                SELECT 1 FROM capture_queue_rows WHERE pending_id=:pending_id AND status!='cancelled'
             )
             ON CONFLICT(video_id, seconds) DO UPDATE SET rowid=excluded.rowid
         """, {"video_id": video_id, "seconds": seconds, "pending_id": pending_id})
@@ -98,7 +98,7 @@ def remove(idx, video_id, seconds):
 def pending_capture(idx, url):
     with idx._lock:
         row = idx._conn.execute(
-            "SELECT pending_id, retry_after FROM pending_yoinks WHERE url=? "
+            "SELECT pending_id, retry_after FROM capture_queue_rows WHERE url=? "
             "AND status IN ('pending','running','publishing') ORDER BY pending_id LIMIT 1", (url,)
         ).fetchone()
         return dict(row) if row else None

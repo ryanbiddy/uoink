@@ -362,10 +362,13 @@ class IndexSources:
             clauses.append("COALESCE(NULLIF(y.source_type, ''), 'video') IN ("
                            + ",".join("?" for _ in source_types) + ")")
             params.extend(source_types)
-        from index import capture_time_sql, facet_column
+        from index import _register_shelf_filter, capture_time_sql, facet_filter
+        if filters.get("topic"):
+            # The shelf filter is a SQL function; register it on this connection too.
+            _register_shelf_filter(_db)
         for key in sorted(FILTERS - {"date_from", "date_to"}):
             if filters.get(key):
-                clauses.append(f"{facet_column(key)} = ?")
+                clauses.append(facet_filter(key))
                 params.append(filters[key])
         # Same local-day bounds as the keyword search.
         if filters.get("date_from"):

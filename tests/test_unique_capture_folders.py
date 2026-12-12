@@ -6,7 +6,7 @@ the real index upsert against an in-memory copy of the schema.
 from __future__ import annotations
 
 import ast
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import nullcontext
 from datetime import datetime
 from functools import lru_cache
 import hashlib
@@ -22,7 +22,6 @@ import sys
 import tempfile
 import threading
 import time
-import unicodedata
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
@@ -30,15 +29,15 @@ import urllib.request
 
 import pytest
 import _platform
+import index as index_module
 import list_imports
 import source_subscriptions
 import transcript_review
 import uoink_reliability
 import uoink_usage
 import yt_extract
-from provenance import clamp_title
 from tests.offline_dns import public_address
-from uoink_core.storage import checked_path, open_regular, read_export_markdown
+from uoink_core.storage import checked_path, open_regular, read_export_markdown, read_checked_json
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,23 +104,10 @@ def capture(tmp_path, monkeypatch):
     for column, kind in (("schema_version", "INTEGER"), ("source_type", "TEXT"),
                          ("platform", "TEXT"), ("author", "TEXT"), ("deleted_at", "TEXT")):
         conn.execute(f"ALTER TABLE yoinks ADD COLUMN {column} {kind}")
-    # The AST loader copies methods without their module-level imports.
-    index_scope = {"threading": threading, "unicodedata": unicodedata,
-                   "contextmanager": contextmanager, "suppress": suppress,
-                   "_clamp_title": clamp_title,
-                   # 3.18: upsert_yoink keeps a shelf set by hand (no such
-                   # table in this schema, so it never applies here).
-                   "sqlite3": sqlite3, "_explicit_shelf_hook": None}
-    _load(ROOT / "index.py", {"_search_title_key", "_entity_keyword_score", "_search_terms", "_fts_terms"},
-          index_scope, constants={"_YOINK_COLUMNS", "CURRENT_YOINK_SCHEMA", "SEARCH_STOPWORDS"})
-    _load(ROOT / "index.py", {"__init__", "upsert_yoink", "_rollback_on_error", "get_yoink", "get_by_slug",
-                              "_notify_source_changed", "_explicit_shelf"},
-          index_scope, class_name="Index")
-    if "def list_capture_sources(" in (ROOT / "index.py").read_text(encoding="utf-8"):
-        _load(ROOT / "index.py", {"list_capture_sources"}, index_scope, class_name="Index")
-    index_class = type("Index", (), {name: value for name, value in index_scope.items()
-                                    if callable(value)})
-    idx = index_class(conn, tmp_path / "unused-index.db")
+    # Exercise the real Index against this in-memory legacy schema. The
+    # server functions below still have their network and media I/O stubbed.
+    monkeypatch.setattr(index_module, "_explicit_shelf_hook", None)
+    idx = index_module.Index(conn, tmp_path / "unused-index.db")
     idx._invalidate_library_sources = Mock()
     idx.insert_citations = Mock()
 
@@ -160,7 +146,7 @@ def capture(tmp_path, monkeypatch):
         "LITE_SHOT_INTERVAL_SEC": 120, "MAX_SCREENSHOTS": 100,
         "YTDLP_CMD": ["yt-dlp"], "YTDLP_MAX_FILESIZE_BYTES": 1024,
         "CURRENT_SIDECAR_SCHEMA": 2, "DESKTOP_ROOT": tmp_path,
-        "open_regular": open_regular, "checked_path": checked_path,
+        "open_regular": open_regular, "checked_path": checked_path, "read_checked_json": read_checked_json,
         "_get_index": lambda: idx, "_classify_topic": lambda m: "Test",
         "_normalize_long_video_mode": lambda mode: mode,
         "_screenshot_interval_for": lambda d, i: i,
@@ -202,7 +188,7 @@ def capture(tmp_path, monkeypatch):
         "_index_yoink", "_corpus_path", "_resolve_corpus_path", "_build_corpus", "_demote_headings",
         "_playlist_worker", "_unique_child_folder", "_write_failed_marker",
         "_build_playlist_corpus", "_strip_image_refs", "_raise_if_cancelled", "_finish_job_cancelled",
-        "_keep_placed_shelf", "_reroute_with_transcript",
+        "_keep_placed_shelf", "_reroute_with_transcript", "_sidecar_has_words",
     }, scope, constants={
         "_YOUTUBE_HOSTS", "_TWITTER_HOSTS", "_TIKTOK_HOSTS", "_INSTAGRAM_HOSTS",
         "_VIDEO_ID_RE", "_TWITTER_STATUS_RE", "_TWITTER_HANDLE_RE", "_INSTAGRAM_KIND_RE",
@@ -559,7 +545,8 @@ def _session_handler(capture, tmp_path, *, reused=None):
     scope["_read_session"] = lambda sid: session
     scope["_write_session"] = lambda sid, value: scope["_atomic_write_text"](
         folder / "session.json", json.dumps(value))
-    scope["_session_lock"] = threading.RLock()
+    _load(ROOT / "server.py", {"_session_lock", "_get_youtube_pacer", "_queue_session_wait",
+                               "_copy_queued_session_video"}, scope)
     scope["_fetch_metadata"] = lambda url: _metadata(url)
     scope["_manual_extraction_ownership"] = lambda url: nullcontext(SimpleNamespace(
         ok=True, conflict=None, completed_while_waiting=bool(reused), reused=reused))

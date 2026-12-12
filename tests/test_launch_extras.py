@@ -368,18 +368,28 @@ def test_activity_labels_podcast_jobs_without_remote_artwork(job_state):
     assert "<img" not in result and "cdn.example" not in result
 
 
-def test_item_toolbar_requires_connected_agent_and_updates_after_setup():
+def test_reader_opens_manual_studio_but_generation_still_requires_setup():
     result = run_js('''(() => {
       selectedWritingMode = () => "tweet";
-      state.selectedYoink = {video_id: "one"}; state.agents = [];
+      state.agents = []; state.selectedYoink = null;
       renderYoinkWriteFrom();
+      const empty = els.yoinkWriteFrom.disabled;
+      state.selectedYoink = {video_id: "one"};
+      state.writingSelectedSourceRow = state.selectedYoink;
+      els.writingSource.value = "one";
+      renderYoinkWriteFrom();
+      syncWritingGenerateState();
       const fresh = {disabled: els.yoinkWriteFrom.disabled, hint: els.yoinkWriteHint.textContent,
-        hidden: els.yoinkWriteHint.classList.contains("hidden")};
+        generateDisabled: document.getElementById("generateWriting").disabled};
       state.agents = [{connected: true}]; renderAgentSetup();
-      return {fresh, connected: els.yoinkWriteFrom.disabled, hintHidden: els.yoinkWriteHint.classList.contains("hidden")};
+      return {empty, fresh, connected: els.yoinkWriteFrom.disabled,
+        generateDisabled: document.getElementById("generateWriting").disabled,
+        hintHidden: els.yoinkWriteHint.classList.contains("hidden")};
     })()''')
-    assert result == {"fresh": {"disabled": True, "hint": "Connect Claude first", "hidden": False},
-                      "connected": False, "hintHidden": True}
+    assert result == {"empty": True,
+                      "fresh": {"disabled": False, "hint": "Write or paste a draft in Writing Studio.",
+                                "generateDisabled": True},
+                      "connected": False, "generateDisabled": False, "hintHidden": True}
 
 
 def test_sources_show_poll_progress_then_episode_and_keep_refreshing():

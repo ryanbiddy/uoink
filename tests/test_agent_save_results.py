@@ -218,6 +218,8 @@ def test_extractor_http_failure(name, url, status, code, helper, media, monkeypa
 @pytest.mark.parametrize("name", ["uoink_page", "uoink_url"])
 @pytest.mark.parametrize("status,code", [(429, "rate_limited"), (404, "not_found"), (503, "busy")])
 def test_hn_extractor_http_failure(name, status, code, helper, api):
+    import page_extractor
+    page_extractor.add_allowed(helper, "news.ycombinator.com")
     api.status = status
     assert tools.call_tool(name, {"url": HN})["code"] == code
 
@@ -237,7 +239,9 @@ def test_extractor_network_failure(name, url, helper, media, monkeypatch):
 
 def test_hn_network_failure(helper, monkeypatch):
     import hn_extractor
-    monkeypatch.setattr(hn_extractor.http.client.HTTPSConnection, "request", _raise_at_fetch(TimeoutError()))
+    import page_extractor
+    page_extractor.add_allowed(helper, "news.ycombinator.com")
+    monkeypatch.setattr(hn_extractor.source_subscriptions, "public_http_open", _raise_at_fetch(TimeoutError()))
     assert tools.call_tool("uoink_url", {"url": HN})["code"] == "network"
 
 

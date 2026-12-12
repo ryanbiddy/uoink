@@ -25,6 +25,7 @@ for (const [label, count, status, expected] of [
 ]) {
   test(label, async () => {
     let hidden = true;
+    let compact = false;
     let requests = 0;
     let filtered = false;
     let response = status;
@@ -35,7 +36,10 @@ for (const [label, count, status, expected] of [
       hasLibraryFilters: () => filtered,
       document: { getElementById(id) {
         assert.equal(id, "homeConnectAi");
-        return { classList: { toggle(name, value) { assert.equal(name, "hidden"); hidden = value; } } };
+        return { classList: { toggle(name, value) {
+          if (name === "compact") { compact = value; return; }
+          assert.equal(name, "hidden"); hidden = value;
+        } } };
       } },
       authFetch: async path => {
         assert.equal(path, "/setup/status");
@@ -47,6 +51,7 @@ for (const [label, count, status, expected] of [
     await vm.runInContext(source + "refreshHomeConnection()", context);
     assert.equal(vm.runInContext("homeStep(state.corpusTotal, state.homeAi)", context), expected);
     assert.equal(hidden, expected !== "connect-ai");
+    assert.equal(compact, expected === "connect-ai" && count > 1);
     if (expected === "connect-ai") {
       filtered = true;
       vm.runInContext("renderHomeConnection()", context);

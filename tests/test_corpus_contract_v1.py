@@ -214,12 +214,19 @@ def test_generate_tab_dogfoods_contract():
     assert "normalizeFacetItems(facets.channel)" in smart_inputs
 
     selection = _section(
-        "async function selectWritingSourceById(id)",
+        "async function selectWritingSourceById(id, canRestore = null)",
         "function toggleWritingSourceCombo(open)",
     )
     assert "/api/corpus/v1/items/${encodeURIComponent" in selection
     assert "detail.content" in selection
     assert "detail.attachments" in selection
+    # A late corpus response may not replace the source of an edited draft.
+    assert (
+        selection.index("await authFetch(")
+        < selection.index("if (canRestore && !canRestore()) return;")
+        < selection.index("if (canRestore && writingRowId(row) !== id) return;")
+        < selection.index("state.writingSelectedSourceRow = row;")
+    )
 
     image_loader = _section(
         "async function loadDetailFileImages()",

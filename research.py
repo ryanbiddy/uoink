@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from copy import deepcopy
 from datetime import date, datetime, timezone
+from fractions import Fraction
 import hashlib
 import ipaddress
 import json
@@ -141,9 +142,22 @@ def _integer(value, name, low, high):
     return value
 
 
+def youtube_filters(scope: dict) -> dict:
+    filters = {}
+    if "under_subscribers" in scope:
+        filters["under_subscribers"] = _integer(scope["under_subscribers"], "under_subscribers", 1, 10_000_000_000)
+    if "min_views_per_subscriber" in scope:
+        ratio = scope["min_views_per_subscriber"]
+        if type(ratio) not in (int, float) or not 0.000001 <= ratio <= 1_000_000_000:
+            raise ResearchError("min_views_per_subscriber must be a number from 0.000001 to 1000000000.")
+        filters["min_views_per_subscriber"] = ratio
+    return filters
+
+
 def normalize_scope(scope: dict) -> dict:
     if not isinstance(scope, dict) or set(scope) - {
-            "question", "max_sources", "source_kinds", "since", "max_asr_minutes"}:
+            "question", "max_sources", "source_kinds", "since", "max_asr_minutes", "sort",
+            "under_subscribers", "min_views_per_subscriber"}:
         raise ResearchError("Research scope contains unknown fields.")
     question = scope.get("question")
     if not isinstance(question, str) or not 1 <= len(question.strip()) <= 500:
@@ -165,9 +179,14 @@ def normalize_scope(scope: dict) -> dict:
         "max_sources": _integer(scope.get("max_sources", 12), "max_sources", 1, 30),
         "source_kinds": list(kinds),
         "max_asr_minutes": _integer(scope.get("max_asr_minutes", 120), "max_asr_minutes", 0, 1440),
+        **youtube_filters(scope),
     }
     if since is not None:
         normalized["since"] = since
+    if "sort" in scope:
+        if scope["sort"] not in ("score", "outlier"):
+            raise ResearchError("sort must be score or outlier.")
+        normalized["sort"] = scope["sort"]
     return normalized
 
 
@@ -309,7 +328,12 @@ def run_view(data_root: Path, run_id: str) -> dict:
             ledger = {}
         except (OSError, ValueError):
             raise ResearchError("Could not read the research report.", "store_failed") from None
-        return {"ok": True, "run_id": run_id, "scope": run["scope"],
+        counts = run.get("filter_counts")
+        tally = {}
+        fields = ("match", "no_match", "unknown")
+        if isinstance(counts, dict) and all(type(counts.get(k)) is int and counts[k] >= 0 for k in fields):
+            tally["filter_counts"] = {k: counts[k] for k in fields}
+        return {"ok": True, "run_id": run_id, "scope": run["scope"], **tally,
                 "candidates": run.get("candidates", []),
                 "queries": heuristic_queries(run["scope"]["question"]),
                 "prompt": continuation_prompt(run_id, run["scope"]["question"]),
@@ -333,14 +357,18 @@ def normalize_discovery(args: dict) -> dict:
 
 
 def normalize_capture(args: dict) -> dict:
-    if not isinstance(args, dict) or set(args) - {"run_id", "keys", "top", "transcript_only"}:
-        raise ResearchError("Capture accepts only run_id, keys, top and transcript_only.")
+    if not isinstance(args, dict) or set(args) - {"run_id", "keys", "top", "transcript_only", "saved_only", "saved_keys"}:
+        raise ResearchError("Capture accepts only run_id, keys, top, transcript_only, saved_only and saved_keys.")
     run_id = validate_run_id(args.get("run_id"))
     if ("keys" in args) == ("top" in args):
         raise ResearchError("Provide exactly one of keys or top.")
     normalized = {"run_id": run_id, "transcript_only": args.get("transcript_only", True)}
     if type(normalized["transcript_only"]) is not bool:
         raise ResearchError("transcript_only must be a boolean.")
+    if "saved_only" in args:
+        if type(args["saved_only"]) is not bool:
+            raise ResearchError("saved_only must be a boolean.")
+        normalized["saved_only"] = args["saved_only"]
     if "keys" in args:
         keys = args["keys"]
         if (not isinstance(keys, list) or not 1 <= len(keys) <= 30
@@ -350,6 +378,15 @@ def normalize_capture(args: dict) -> dict:
         normalized["keys"] = list(keys)
     else:
         normalized["top"] = _integer(args["top"], "top", 1, 30)
+    if "saved_keys" in args:
+        saved = args["saved_keys"]
+        # A separate restriction for each library pick in a mixed selection.
+        # Never apply key-specific permission to a moving top-N shortlist.
+        if ("keys" not in normalized or not isinstance(saved, list) or not 1 <= len(saved) <= len(normalized["keys"])
+                or any(not isinstance(k, str) or k not in normalized["keys"] for k in saved)
+                or len(set(saved)) != len(saved)):
+            raise ResearchError("saved_keys must be a nonempty, distinct subset of keys.")
+        normalized["saved_keys"] = list(saved)
     return normalized
 
 
@@ -645,7 +682,8 @@ def publish(data_root: Path, args: dict, *, index, source_reader=read_source, no
             if source:
                 sources[item_id] = {**source, **{k: v for k, v in run.get("source_metadata", {}).get(item_id, {}).items()
                                                 if v is not None}}
-        cache_input = {"version": 3, "payload": payload, "excerpts": excerpts,
+        # v4 adds exact cue starts to the local report view.
+        cache_input = {"version": 4, "payload": payload, "excerpts": excerpts,
                        "evidence_calls": run.get("evidence_calls", []), "scope": run["scope"],
                        "sources_searched": sorted(research_verify.searched_keys(run)),
                        "paths": {key: str(path) for key, path in paths.items()},
@@ -682,7 +720,7 @@ def publish(data_root: Path, args: dict, *, index, source_reader=read_source, no
         display["claims"] = [{
             **{key: claim[key] for key in ("id", "text", "section", "attribution", "flags")},
             "receipts": [{key: ref.get(key) for key in (
-                             "item_id", "time_label", "deep_link", "channel", "title", "listen_at")}
+                             "item_id", "start", "time_label", "deep_link", "channel", "title", "listen_at")}
                          | {"counter": counter}
                          for counter, refs in ((False, claim["quotes"]), (True, claim["counter_quotes"]))
                          for ref in refs],
@@ -717,6 +755,21 @@ def _committed_minutes(run: dict) -> int:
     return sum(_reserved_minutes(c) for c in run.get("captures", {}).values())
 
 
+def _record_transcript_availability(run: dict, key: str, available: bool) -> None:
+    """Keep the run view and the next discovery merge consistent after a local recheck."""
+    for group in ("candidates", "candidates_pool"):
+        for entry in run.get(group, []):
+            if entry["key"] != key or entry.get("in_library") is available:
+                continue
+            entry["in_library"] = available
+            if available or entry.get("has_captions") is True:
+                entry["est_capture"] = "captions"
+            elif entry.get("duration_s") and entry.get("capturable") is not False:
+                entry["est_capture"] = f"asr ~{estimated_asr_minutes(entry)} min"
+            else:
+                entry["est_capture"] = "unknown"
+
+
 def capture(data_root: Path, args: dict, *, index, library_lookup, library_transcript,
             publication_pending, asr_expectation, queue_now,
             interval: int = 30, now=None) -> dict:
@@ -731,10 +784,11 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
         keys = args.get("keys")
         if keys is None:
             keys = [c["key"] for c in sorted(run.get("candidates", []),
-                    key=lambda c: (-c.get("score", 0), c["key"]))[:args["top"]]]
+                    key=lambda c: _rank_order(c, run["scope"]))[:args["top"]]]
         captures = run.setdefault("captures", {})
         committed = _committed_minutes(run)
         budget = run["scope"]["max_asr_minutes"]
+        filters = youtube_filters(run["scope"])
         queued, already, skipped = [], [], []
         eta_min = eta_max = 0.0
         for key in keys:
@@ -742,10 +796,17 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
             if candidate is None:
                 skipped.append({"key": key, "reason": "unknown_key"})
                 continue
+            # Explicit picks can name rows in the saved pool outside the shortlist.
+            if filters:
+                status = _candidate_filter(candidate, filters)
+                if status != "match":
+                    skipped.append({"key": key, "reason": "filter_" + status})
+                    continue
             item = {field: candidate.get(field) for field in ("key", "title", "channel", "url")}
             row = library_lookup(candidate)
             previous = captures.get(key, {})
             transcript = library_transcript(row["video_id"]) if row and not row.get("deleted_at") else None
+            _record_transcript_availability(run, key, bool(transcript))
             if transcript:
                 # Keep library picks in the run for the later evidence step too.
                 captures[key] = {**item, **previous, "url": candidate["url"],
@@ -757,6 +818,11 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
                     "asr_expected": _asr_expected(candidate, in_library=True)}
                 save_run(data_root, run)
                 already.append({**item, "video_id": row["video_id"], "reason": "in_library"})
+                continue
+            # Discovery is a snapshot. A light copy can lack words, and a
+            # transcript may be removed after it was selected in the UI.
+            if args.get("saved_only") or key in args.get("saved_keys", ()):
+                skipped.append({"key": key, "reason": "saved_transcript_unavailable"})
                 continue
             if candidate.get("capturable") is False:
                 skipped.append({"key": key, "reason": "not_capturable"})
@@ -785,12 +851,13 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
             else:
                 pending_id, inserted = index.enqueue_pending_once(
                     url, interval, retry_after=queue_now(),
-                    long_video_mode="lite" if args["transcript_only"] else "full")
+                    long_video_mode="lite" if args["transcript_only"] else "full", require_transcript=True)
             pending_row = index.get_pending(pending_id)
             captures[key] = {**(previous if reuse else {}), **item,
                 "url": url, "video_id": video_id, "pending_id": pending_id,
                 "queued_at": previous.get("queued_at") if reuse else timestamp(now),
-                "transcript_only": pending_row["long_video_mode"] == "lite",
+                "transcript_only": (pending_row.get("detail") == "light"
+                                    or pending_row["long_video_mode"] in ("lite", "agent_light")),
                 "est_asr_minutes": estimate, "asr_minutes_reserved": reservation,
                 "asr_expected": expected}
             committed = run["asr_minutes_committed"] = _committed_minutes(run)
@@ -870,6 +937,7 @@ def _reconcile_captures(run: dict, *, index, library_transcript, publication_pen
             reserved = minutes
         elif state in {"queued", "capturing", "asr_running"} and capture["asr_expected"] is not False:
             reserved = capture.get("est_asr_minutes", reserved)
+        _record_transcript_availability(run, key, state in {"ready", "captioned"})
         capture["asr_minutes_reserved"] = reserved
         counts[state] += 1
         items.append({"key": key, "title": candidate.get("title") or "",
@@ -895,7 +963,7 @@ def status(data_root: Path, args: dict, *, index, library_transcript, publicatio
         return result
 
 
-def active_research_pending_ids(data_root: Path, *, now=None) -> dict[int, bool | None]:
+def active_research_pending_ids(data_root: Path, *, now=None, include_older=False) -> dict[int, bool | None]:
     """Recent run membership, cached by each run file's mtime/size; no queue I/O."""
     root = Path(data_root).resolve() / "research"
     current = _utc(now)
@@ -917,7 +985,7 @@ def active_research_pending_ids(data_root: Path, *, now=None) -> dict[int, bool 
                            for c in run.get("captures", {}).values()
                            if type(c.get("pending_id")) is int}
                     cached = _ACTIVE_RUN_CACHE[path] = (signature, created, ids)
-                if 0 <= (current - cached[1]).total_seconds() <= ACTIVE_RUN_DAYS * 86400:
+                if include_older or 0 <= (current - cached[1]).total_seconds() <= ACTIVE_RUN_DAYS * 86400:
                     for pending_id, expected in cached[2].items():
                         previous = result.get(pending_id, False)
                         result[pending_id] = (True if previous is True or expected is True else
@@ -946,6 +1014,68 @@ def _number(value):
         return number if math.isfinite(number) and number >= 0 else None
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _reported_count(value):
+    # Data API counts are unsigned 64-bit integers. Search also supplies floats.
+    if type(value) is int and 0 <= value < 2**64:
+        return value
+    if type(value) is float and 0 <= value < 2**53 and value.is_integer():
+        return int(value)
+    return None
+
+
+def youtube_filter_result(key, views, subscribers, filters, *, alive=True) -> tuple[str, str]:
+    """Evaluate validated filters against a video's reported counts, without smoothing."""
+    if not key or not key.startswith("yt:"):
+        return "no_match", "Only YouTube videos qualify."
+    if alive is False:
+        return "no_match", "The video is unavailable."
+    if alive is not True:
+        return "unknown", "The video could not be checked."
+    if not filters:
+        return "match", "No audience filters applied."
+    subscribers = _reported_count(subscribers)
+    if subscribers is None:
+        return "unknown", "The subscriber count is unavailable."
+    limit = filters.get("under_subscribers")
+    if limit is not None and subscribers >= limit:
+        return "no_match", f"The filter requires fewer than {limit:,} subscribers."
+    minimum = filters.get("min_views_per_subscriber")
+    if minimum is None:
+        return "match", f"The channel has fewer than {limit:,} subscribers."
+    if not subscribers:
+        return "unknown", "Cannot calculate a ratio with zero subscribers."
+    views = _reported_count(views)
+    if views is None:
+        return "unknown", "The view count is unavailable."
+    # Compare integer counts exactly, including decimal cutoffs such as 0.29.
+    threshold = Fraction(str(minimum))
+    meets = views * threshold.denominator >= subscribers * threshold.numerator
+    if meets:
+        return "match", f"At least {minimum} views per reported subscriber."
+    return "no_match", f"Views fall below the minimum of {minimum} per reported subscriber."
+
+
+def _candidate_filter(candidate, filters):
+    signals = candidate.get("signals", {})
+    return youtube_filter_result(candidate["key"], signals.get("view_count"), signals.get("subscribers"), filters)[0]
+
+
+OUTLIER_SUBSCRIBER_FLOOR = 1000
+
+
+def outlier_score(views, subscribers):
+    """Views per subscriber, with tiny channels counted as 1,000 subscribers.
+
+    One number for `uoink check` and research discovery: a video with far
+    more views than its channel has subscribers scores high. Rounded to two
+    places; None when either count is unknown.
+    """
+    views, subscribers = _number(views), _number(subscribers)
+    if views is None or subscribers is None:
+        return None
+    return round(views / max(subscribers, OUTLIER_SUBSCRIBER_FLOOR), 2)
 
 
 def _published(value):
@@ -1023,10 +1153,14 @@ def parse_ytsearch(payload: Any) -> list[dict]:
         title = _text(row.get("title"), 500)
         if title.casefold() in {"[private video]", "[deleted video]"}:
             continue
+        # yt-dlp's search rows carry views; a subscriber count rides along only
+        # when the row has one. No extra request is made for either.
+        subscribers = _number(row.get("channel_follower_count"))
         out.append(_candidate("yt:" + ident, "youtube", list_imports.watch_url(ident),
                               title, row.get("channel") or row.get("uploader"), row.get("duration"),
                               row.get("upload_date") or row.get("timestamp"), row.get("description"),
-                              signals={"view_count": _number(row.get("view_count"))}))
+                              signals={"view_count": _number(row.get("view_count")),
+                                       **({"subscribers": subscribers} if subscribers is not None else {})}))
     return out
 
 
@@ -1133,6 +1267,11 @@ def parse_library(rows: Any) -> list[dict]:
         if type(row.get("has_captions")) is bool:
             candidate["has_captions"] = row["has_captions"]
         candidate["video_id"] = ident or video_id
+        if video_id and not audio and ident == video_id:
+            views = _reported_count(row.get("view_count"))
+            subscribers = _reported_count(row.get("channel_follower_count"))
+            if views is not None or subscribers is not None:
+                candidate["signals"].update(view_count=views, subscribers=subscribers, metadata_source="saved")
         if audio:
             candidate["episodeUrl"] = audio
             page = _url(row.get("trackViewUrl")) or _url(row.get("episode_page_url")) or _url(row.get("source_url"))
@@ -1140,6 +1279,15 @@ def parse_library(rows: Any) -> list[dict]:
                 candidate["trackViewUrl"] = page
         out.append(candidate)
     return out
+
+
+def _count_priority(signals):
+    # Keep snapshots together. Mixing today's views with the subscriber
+    # count from a past save creates a ratio nobody actually reported.
+    if signals.get("metadata_source") == "youtube_data_api":
+        return 5  # A hidden count from the API must remain hidden.
+    available = sum(signals.get(k) is not None for k in ("view_count", "subscribers"))
+    return available * 2 - int(signals.get("metadata_source") == "saved")
 
 
 def merge_candidates(candidates: list[dict]) -> list[dict]:
@@ -1160,7 +1308,17 @@ def merge_candidates(candidates: list[dict]) -> list[dict]:
             elif not target.get(field) and value is not None:
                 target[field] = deepcopy(value)
         signals = target["signals"]
-        for name, value in candidate["signals"].items():
+        incoming = candidate["signals"]
+        paired = any(s.get("metadata_source") in ("saved", "youtube_data_api") for s in (signals, incoming))
+        if paired and _count_priority(incoming) >= _count_priority(signals):
+            signals.update({k: incoming.get(k) for k in ("view_count", "subscribers")})
+            if "metadata_source" in incoming:
+                signals["metadata_source"] = incoming["metadata_source"]
+            else:
+                signals.pop("metadata_source", None)
+        for name, value in incoming.items():
+            if paired and name in {"view_count", "subscribers", "metadata_source"}:
+                continue
             if name == "found_by":
                 for found in value:
                     if found not in signals["found_by"]:
@@ -1170,6 +1328,14 @@ def merge_candidates(candidates: list[dict]) -> list[dict]:
             elif not signals.get(name):
                 signals[name] = value
     return list(merged.values())
+
+
+def _rank_order(candidate, scope):
+    relevance = (-candidate.get("score", 0), candidate["key"])
+    if scope.get("sort") != "outlier":
+        return relevance
+    value = candidate.get("outlier_score")
+    return (value is None, -(value or 0), *relevance)
 
 
 def _rank_pool(candidates: list[dict], queries: list[str], scope: dict, *, now) -> list[dict]:
@@ -1211,7 +1377,15 @@ def _rank_pool(candidates: list[dict], queries: list[str], scope: dict, *, now) 
             "captions" if candidate["in_library"] or candidate["has_captions"] is True else
             f"asr ~{estimated_asr_minutes(candidate)} min" if duration is not None and duration > 0 else
             "unknown")
-    pool.sort(key=lambda c: (-c["score"], c["key"]))
+        # Shown beside the score, never part of it: views per subscriber.
+        candidate["outlier_score"] = outlier_score(signals.get("view_count"), signals.get("subscribers"))
+        if scope.get("sort") == "outlier":
+            score = candidate["outlier_score"]
+            reason = ("Outlier score unavailable. Results with both counts come first." if score is None
+                      else f"Outlier score {score:,.2f}. Views divided by subscribers, counting at least 1,000 subscribers.")
+            candidate["why_ranked"].insert(0, reason)
+    # Truncating a relevance shortlist first would lose low-ranked breakouts.
+    pool.sort(key=lambda c: _rank_order(c, scope))
     return pool
 
 
@@ -1228,8 +1402,29 @@ def _shortlist(pool: list[dict], scope: dict) -> tuple[list[dict], int]:
     return diverse[:scope["max_sources"] * 2], capped
 
 
+def _filter_pool(pool, scope):
+    """Return eligible rows, the pool to retain, and pre-cap filter counts."""
+    filters = youtube_filters(scope)
+    if not filters:
+        return pool, pool, {}
+    counts = {"match": 0, "no_match": 0, "unknown": 0}
+    matches, excluded = [], []
+    for candidate in pool:
+        status = _candidate_filter(candidate, filters)
+        counts[status] += 1
+        if status == "match":
+            matches.append(candidate)
+        else:
+            excluded.append(candidate)
+    # Save nonmatches too so later searches can fill in missing metadata.
+    # Give matches priority if the run hits its storage limit.
+    retained = matches + excluded if len(pool) > MAX_CANDIDATES_POOL else pool
+    return matches, retained, counts
+
+
 def rank_candidates(candidates: list[dict], queries: list[str], scope: dict, *, now) -> tuple[list[dict], int]:
-    return _shortlist(_rank_pool(candidates, queries, scope, now=now), scope)
+    eligible, _, _ = _filter_pool(_rank_pool(candidates, queries, scope, now=now), scope)
+    return _shortlist(eligible[:MAX_CANDIDATES_POOL], scope)
 
 
 def merge_and_rank(run: dict, collected: dict, queries: list[str], *, now,
@@ -1244,10 +1439,14 @@ def merge_and_rank(run: dict, collected: dict, queries: list[str], *, now,
     all_queries = list(dict.fromkeys([query for call in run.get("discover_calls", [])
                                      for query in call["queries"]] + queries))
     scope = normalize_scope(run["scope"])
-    pool = _rank_pool(candidates, all_queries, scope, now=now)[:MAX_CANDIDATES_POOL]
-    ranked, capped = _shortlist(pool, scope)
-    return {**collected, "candidates": ranked, "candidates_pool": pool,
-            "capped_by_channel": capped}
+    pool = _rank_pool(candidates, all_queries, scope, now=now)
+    eligible, retained, counts = _filter_pool(pool, scope)
+    ranked, capped = _shortlist(eligible[:MAX_CANDIDATES_POOL], scope)
+    result = {**collected, "candidates": ranked, "candidates_pool": retained[:MAX_CANDIDATES_POOL],
+              "capped_by_channel": capped}
+    if counts:
+        result.update(filter_counts=counts, matching_urls=[c["url"] for c in ranked])
+    return result
 
 
 def http_get_json(url: str) -> Any:
@@ -1284,7 +1483,7 @@ def fetch_hackertube():
 
 
 def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dict,
-            consented_kinds: list[str]) -> dict:
+            consented_kinds: list[str], cancelled=None) -> dict:
     """Fetch and parse this call's candidates, without reading or writing the store."""
     args = normalize_discovery({"run_id": run["run_id"], "queries": queries, "per_query": per_query})
     queries = args["queries"]
@@ -1304,6 +1503,8 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
     # Library always precedes remote calls, even if source_kinds was reordered.
     kinds = sorted(scope["source_kinds"], key=lambda k: k != "library")
     for kind in kinds:
+        if cancelled and cancelled():
+            break
         counts[kind] = 0
         if kind == "reddit":
             skipped.append({"kind": kind, "reason": "reddit_search_off_in_mvp"})
@@ -1320,6 +1521,8 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
             except Exception as error:
                 listing_error = error
         for index, query in enumerate(queries[:4] if kind == "podcast" else queries):
+            if cancelled and cancelled():
+                break
             try:
                 if fetch is None:
                     raise ResearchError("The source is unavailable.", "unavailable")
@@ -1339,6 +1542,28 @@ def collect(run: dict, queries: list[str], per_query: int = 10, *, fetchers: dic
                     break
         if kind == "podcast" and len(queries) > 4:
             skipped.append({"kind": kind, "reason": "itunes_call_cap"})
+    # Only IDs from consented YouTube searches leave the process. Each query
+    # has already been capped. Duplicate candidates share the same API reply.
+    if counts.get("youtube") and adapters.get("youtube_metadata_client") and not (cancelled and cancelled()):
+        api = adapters["youtube_metadata_client"]()
+        if api is not None:
+            rows = [c for c in candidates if c["signals"]["found_by"][0]["source"] == "youtube"]
+            ids = list(dict.fromkeys(c["key"][3:] for c in rows))[:scope["max_sources"] * 2]
+            facts = api.lookup(ids, cancelled=cancelled)
+            for candidate in rows:
+                data = facts.get(candidate["key"][3:])
+                # An omitted video cannot confirm the search counts. Leave
+                # this hit unknown without overwriting a saved observation.
+                if data and data.get("code") == "unconfirmed":
+                    candidate["signals"].update(view_count=None, subscribers=None)
+                # An explicit hidden subscriber count on a returned video
+                # still supersedes any older counts from the library.
+                elif data and data.get("alive") and not data.get("code"):
+                    candidate["signals"].update(metadata_source="youtube_data_api",
+                                                view_count=data.get("views"), subscribers=data.get("subscribers"))
+            if api.failure:
+                errors.append({"kind": "youtube", "query": None, "code": api.failure.code,
+                               "message": str(api.failure)})
     return {"candidates": candidates, "by_source": counts, "skipped": skipped, "errors": errors}
 
 

@@ -344,7 +344,8 @@ function makePage() {
   vm.createContext(ctx);
   vm.runInContext(`${SCRIPT}
 ;globalThis.__page = { state, els, saveWritingDraft, restoreWritingDraft, selectWritingSourceById,
-  clearWritingSource, generateWriting, syncThreadInput, setWritingOutput, currentWritingText };`, ctx);
+  clearWritingSource, generateWriting, syncThreadInput, renderWritingResult, setWritingOutput, currentWritingText,
+  updateWritingComposerFromText, splitDraftIntoTweets, writingAttributionLine };`, ctx);
   const page = ctx.__page;
   page.state.writingSourceRows = SOURCES.map((s) => ({ ...s }));
   page.state.writingSourceLoaded = true;
@@ -510,8 +511,32 @@ async function groupRecoveredDraft() {
     check(JSON.stringify(draftRow(p, 8)) === JSON.stringify({ yoink_id: "yoink-B", body: "Recovered draft for video A, reworked for B." }), "B's draft is saved on its own", draftRow(p, 8));
   });
 
-  await scenario("a recovered draft saved before its source is picked keeps its source", async () => {
+  await scenario("a recovered draft restores its source and updates without a second pick", async () => {
     const p = seeded();
+    await p.page.restoreWritingDraft();
+    check(p.els.writingSource.value === "yoink-A", "reload restores the linked source", p.els.writingSource.value);
+    check(p.getEl("writingPreviewSource").textContent === "Video A", "preview restores the original title", p.getEl("writingPreviewSource").textContent);
+    p.type("My updated draft.");
+    await p.save();
+    const sent = p.posts()[0] || {};
+    check(sent.id === 7 && sent.source_yoink_id === "yoink-A" && p.helper.drafts.size === 1, "Save after reload updates the original", sent);
+  });
+
+  await scenario("typing during recovery wins over the late reply", async () => {
+    const p = seeded();
+    p.helper.holdNext.push("/writing/draft/7");
+    const waiting = p.page.restoreWritingDraft();
+    await settle();
+    p.type("My new draft.");
+    check(p.release("/writing/draft/7"), "the read was in flight", p.held());
+    await waiting;
+    check(p.page.currentWritingText() === "My new draft." && !p.state.writingDraftId, "late text and draft id stay out of a new edit", p.page.currentWritingText());
+    check(!p.els.writingSource.value, "typing does not pick a source behind the writer's back", p.els.writingSource.value);
+  });
+
+  await scenario("a recovered draft saved without an available source keeps its original", async () => {
+    const p = seeded();
+    p.state.writingSourceRows = [];
     await p.page.restoreWritingDraft();
     await settle();
     p.type("Recovered draft for video A, edited.");
@@ -709,7 +734,101 @@ async function groupScriptRun() {
   });
 }
 
+async function groupManualPreview() {
+  await scenario("bylines stay names and explicit handles stay handles", async () => {
+    const p = makePage();
+    const url = "https://science.nasa.gov/moon/formation/";
+    for (const [row, expected] of [
+      [{ author: "Tracy Vogel" }, "Tracy Vogel"],
+      [{ credit: { creator: "Mary Ann Lee" } }, "Mary Ann Lee"],
+      [{ host: "Audio Desk" }, "Audio Desk"],
+      [{ channel: "OpenStax" }, "OpenStax"],
+      [{ channel: "Lab", channel_handle: "lab_notes" }, "@lab_notes"],
+      [{ author: "@planetary" }, "@planetary"],
+      [{ credit: { handle: "@lunar", creator: "Lunar Desk" } }, "@lunar"],
+      [{ creator_handle: "Lunar Desk" }, "Lunar Desk"],
+      [{}, "the creator"],
+    ]) {
+      const actual = p.page.writingAttributionLine({ ...row, url });
+      check(actual === `via ${expected} · ${url} · uoink.app`, "credit uses only the supplied identity", { row, actual });
+    }
+    await p.pick("A");
+    p.type("Here is my manual take.");
+    await p.save();
+    const saved = p.posts()[0];
+    check(saved?.source_credit_line === "via Creator A · https://www.youtube.com/watch?v=vidAAAAAAAA · uoink.app",
+      "Save draft preserves the display name and source URL", saved);
+  });
+  await scenario("a reader deep link can supply the source beyond the picker page", async () => {
+    const p = makePage();
+    p.state.selectedYoink = { id: "yoink-A", video_id: "vidA", title: "Video A" };
+    p.state.library = [];
+    p.state.writingSourceRows = [];
+    await p.page.selectWritingSourceById("yoink-A");
+    await settle();
+    check(p.state.writingSelectedSourceRow?.video_id === "vidA", "use the opened item even outside the first 200");
+    check(p.generateOff(), "opening the editor does not connect an agent");
+  });
+  await scenario("a hand edit retires the old generated wording check", async () => {
+    const p = makePage();
+    await p.pick("A");
+    const panel = p.getEl("voiceWarningPanel");
+    p.page.renderWritingResult({body: "The original version of this draft.", voice_warnings: [{phrase: "original version"}]});
+    check(!panel.classList.contains("hidden") && p.getEl("voiceWarningCopy").textContent.includes("original version"),
+      "the agent's warnings remain visible on its own draft");
+    p.type("An entirely different paragraph.");
+    check(panel.classList.contains("hidden"), "an edit has no stale warning or regenerate prompt");
+  });
+  await scenario("an empty thread stays empty when the author changes source", async () => {
+    const p = makePage();
+    p.view.mode = "thread";
+    await p.pick("A");
+    p.page.updateWritingComposerFromText("");
+    check(p.page.currentWritingText() === "", "the credit line stays separate from the draft", p.composer());
+    await p.pick("B");
+    check(p.actionsOff() && p.page.currentWritingText() === "", "switching sources cannot promote the old credit to a typed draft");
+    const words = "word ".repeat(620).trim();
+    const split = p.page.splitDraftIntoTweets(words);
+    check(split.length <= 10 && split.join(" ") === words, "a long paragraph survives the ten-card split");
+  });
+  await scenario("manual preview follows the editor, with literal markup", async () => {
+    const p = makePage();
+    await p.pick("A");
+    check(p.getEl("writingPreviewSource").textContent.includes("Video A"), "the preview names the chosen source");
+    p.type("Notes on <svg> & timing");
+    check(p.preview().html.includes("Notes on &lt;svg&gt; &amp; timing"), "pasted text is visible and escaped", p.preview());
+    check(p.actionsOn(), "manual text is ready to copy or save");
+    await p.pick("B");
+    check(p.getEl("writingPreviewSource").textContent.includes("Video B") && p.preview().html.includes("Notes on"),
+      "changing the source updates its label and keeps the edit");
+    p.type("");
+    check(p.actionsOff() && !p.preview().html.includes("Notes on"), "clearing the editor clears the preview and actions");
+  });
+  await scenario("editing a generated draft keeps the same text in preview, copy and Save", async () => {
+    const p = makePage();
+    await p.pick("A");
+    p.page.setWritingOutput("The original draft.");
+    p.type("The revised draft.");
+    check(p.preview().html.includes("The revised draft.") && !p.preview().html.includes("The original draft."),
+      "the preview drops the stale generated version", p.preview());
+    check((p.preview().raw || p.page.currentWritingText()) === "The revised draft.", "switching format uses the edit");
+    await p.save();
+    check(p.posts()[0]?.body === "The revised draft.", "the saved body matches the preview", p.posts());
+    p.type("");
+    check(p.actionsOff() && !p.preview().html.includes("draft.") && !p.preview().raw,
+      "erasing a generated draft cannot leave the old words ready to copy");
+  });
+  await scenario("thread preview keeps both cards and their order", async () => {
+    const p = makePage();
+    p.view.mode = "thread";
+    p.type("First post.");
+    p.type("Second post.", 1);
+    check(p.preview().html === "First post.\n\nSecond post.", "thread paragraphs match the editor", p.preview());
+  });
+}
+
 const GROUPS = {
+  manual_preview: groupManualPreview,
   source_switch: groupSourceSwitch,
   recovered_draft: groupRecoveredDraft,
   generate_run: groupGenerateRun,

@@ -251,6 +251,34 @@ def test_done_never_sits_beside_a_problem():
         assert '<span class="state-word done"><i class="state-dot" aria-hidden="true"></i>Ready</span>' in lines[key]
 
 
+def test_usable_video_names_the_ready_part_and_keeps_missing_comments_actionable():
+    out = run_js("""(() => {
+      const video = {video_id: "lesson", source_type: "video", platform: "youtube", transcript_source: "captions",
+        health: {transcript: "ok", screenshots: "skipped", comments: "missing"}};
+      const full = {...video, health: {...video.health, screenshots: "ok"}};
+      video.source_url = "https://www.youtube.com/watch?v=abcdefghijk";
+      state.library = [video];
+      openItemHealth("lesson", null);
+      const drawer = {label: getEl("itemHealthLabel").textContent,
+        retryHidden: getEl("reuoinkItemHealth").classList.contains("hidden"),
+        text: getEl("itemHealthIssues").innerHTML};
+      const withComments = savedStateLine({...video, health: {...video.health, comments: "ok"}});
+      return {drawer, withComments, line: savedStateLine(video), badge: healthException(video.health, video),
+        full: savedStateLine(full), fullBadge: healthException(full.health, full),
+        failure: healthException({comments: "failed"}, video)};
+    })()""")
+    assert ">Transcript ready</span>" in out["line"] and "YouTube captions" in out["line"]
+    assert ">Ready</span>" in out["full"] and "No comments saved" in out["fullBadge"]
+    assert 'data-health-open="lesson"' in out["badge"] and "No comments saved" in out["badge"]
+    assert ">Transcript ready</span>" in out["withComments"]
+    for badge in (out["badge"], out["fullBadge"]):
+        assert 'class="health-exception info"' in badge
+        assert "Needs attention" not in badge and "Still working" not in badge
+    assert out["drawer"]["label"] == "Capture details"
+    assert "may have no comments" in out["drawer"]["text"] and not out["drawer"]["retryHidden"]
+    assert 'class="health-exception fail"' in out["failure"] and "Comments failed" in out["failure"]
+
+
 def test_health_drawer_says_why_and_reuoinks_the_same_link():
     result = run_js("""(() => {
       const video = {video_id: "v1", title: "A video", source_type: "video", source_url: "https://www.youtube.com/watch?v=abc",
@@ -285,7 +313,7 @@ def test_health_drawer_says_why_and_reuoinks_the_same_link():
     video = result["video"]
     assert video["open"] is True
     assert video["label"] == "Needs attention"
-    assert "<strong>No transcript</strong>" in video["issues"] and "<strong>Comments failed</strong>" in video["issues"]
+    assert "<strong>No transcript</strong>" in video["issues"] and "<strong>No comments saved</strong>" in video["issues"]
     assert "local transcription is turned off" in video["issues"]
     assert video["reuoinkHidden"] is False
     assert "refreshes this item in place" in video["note"]

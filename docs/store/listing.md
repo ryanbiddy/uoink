@@ -1,4 +1,4 @@
-# Uoink 3.19.0 listing fields
+# Uoink 3.20.0 listing fields
 
 Use the manifest name and summary below. They are already in the upload zip.
 The dashboard may populate them from the manifest instead of offering editable

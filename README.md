@@ -7,8 +7,8 @@
 <p align="center"><b>Save what you watch. Your AI cites it to the minute.</b></p>
 
 <p align="center">
-  A local library of YouTube videos, podcasts, X posts, Reddit threads and web pages, with full transcripts.<br>
-  Claude, Cursor or Codex searches all of it and quotes the exact timestamp.
+  Search saved videos, podcasts, posts and web pages on your computer.<br>
+  Open a line in the transcript or ask Claude, Cursor or Codex to find it for you.
 </p>
 
 <p align="center">
@@ -27,10 +27,19 @@
 </p>
 
 <p align="center">
-  <img src="docs/store/screenshots/02-your-local-library.png" width="840" alt="The Uoink library on a computer: saved YouTube lessons and web pages, each with its transcript, grouped by topic">
+  <a href="https://www.youtube.com/watch?v=V9w3Fhh9BkM&amp;t=230s">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/find-a-line-dark.png">
+      <img src="docs/screenshots/find-a-line-light.png" width="900" alt="Searching for size of Mars in Uoink opens the saved Moon lecture at 3:50, with the matching words highlighted beside the search result.">
+    </picture>
+  </a>
 </p>
 
-**[Download for Windows or Mac](https://uoink.app/get)**, or use Homebrew on a Mac. Then connect your AI:
+You remember “size of Mars.” Which video was it in? In this library, those three words lead to [3:50 in The Origin of the Moon](https://www.youtube.com/watch?v=V9w3Fhh9BkM&t=230s). **Copy quote** copies the passage, title, time and link. Uoink starts the copied link two seconds early so you can hear the lead-in.
+
+*Lecture by Introduction to Astronomy, [CC BY](docs/store/screenshots/SOURCES.md). The screenshots show the 3.20 preview.*
+
+**[Download for Windows or Mac](https://uoink.app/get)** or use these commands on a Mac to install Uoink with Homebrew and connect Claude Code.
 
 ```sh
 brew install --cask ryanbiddy/uoink/uoink
@@ -39,37 +48,31 @@ uoink connect claude-code --write
 
 Installed from the Mac DMG? In the Uoink menu bar, choose **Install the uoink command**, or run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` in Terminal.
 
-Paste a YouTube link into an AI chat and it guesses. Paste the transcript and the timestamps are gone, so when it says "they mention this around the middle" you can't check.
+## Try it on a video you know
 
-Uoink is a YouTube transcript MCP server that remembers. Save a video once and the whole thing lands on your computer: transcript, screenshots, top comments and channel details. Your AI reads the real words and tells you the minute they were said.
+1. **Save the link.** Click Uoink under the video, press `Alt+U` or paste the link into Library. Uoink saves captions when available. For a full capture, you can turn on local transcription for videos without captions.
+2. **Find a few words.** Try a phrase someone said. Click the time to read the surrounding lines. Click the time in the transcript to play the original.
+3. **Use the source.** Save the quote as a note, open **Write from this** to draft a post or ask a connected AI to compare two talks and link to the moments where they disagree.
 
-A transcript fetcher grabs the captions for one video when asked and keeps nothing. Uoink keeps everything you save in one library, so your AI can search across months of videos, podcasts and posts at once.
+Uoink is free and open source (MIT). The Markdown and JSON files stay on your disk. You can search without an account or an AI connection. If you use Uoink as a YouTube transcript MCP server, your AI client can send retrieved material to its provider.
 
-- **Yours.** Free and open source (MIT). No account, no Uoink cloud. Files stay on your disk as Markdown and JSON.
-- **Any AI you already use.** Claude Desktop, Claude Code, Cursor, Codex and 40+ more over MCP, plus a CLI.
-- **Every platform.** Windows 10/11, Mac (Apple silicon, macOS 15+) and [Linux](docs/linux.md).
+## Research a batch of videos
 
-## What it does
+Looking for videos with at least three views per subscriber on channels under 250,000 subscribers? Check a list of links first. Missing counts stay unknown. For videos you’ve saved to a shelf, you can check for gaps and export viewer comments separately from the speaker’s words.
 
-**Save it.** Click the Uoink button under a video, press `Alt+U`, paste a link into the dashboard, or tell your agent to do it. Videos without captions are transcribed on your machine with Whisper.
-
-**Find it.** One search covers every transcript, post and page you've saved. Each hit comes with its source and timestamp.
-
-**Write from it, with receipts.** Your AI quotes what you saved and links the moment. Ask it which of your saved talks disagree, or run a research playbook over the library.
-
-```text
-You:  uoink https://youtu.be/... and tell me where they explain the eval setup
-AI:   They cover it at 14:32. "We run every prompt against 200 held-out cases..."
-
-You:  which of my saved talks disagreed about that?
-AI:   Two of them. Talk A (08:15) argues for it. Talk B (41:02) says it breaks at scale.
+```sh
+uoink check --file links.txt --under-subscribers 250000 --min-views-per-subscriber 3
+uoink audit --shelf Research --text
+uoink pack --shelf Research --output ./research-evidence --cues --comments
 ```
+
+The [CLI guide](docs/cli.md) covers saving a list, resuming a paused queue and checking what’s missing. The [research guide](docs/research.md) covers finding candidates and checking citations.
 
 ## Quick start
 
 1. **Install.** Download from **[uoink.app/get](https://uoink.app/get)**, or on a Mac run `brew install --cask ryanbiddy/uoink/uoink`. For Linux, see [the Linux guide](docs/linux.md).
 2. **Connect your AI.** Choose your desktop app in Uoink setup and click **Connect**. Reopen the app. When it reaches Uoink, setup gives you a question about your latest save. For terminal clients, run `uoink connect --list`.
-3. **Ask.** *"uoink https://youtu.be/… and tell me where they explain the eval setup."*
+3. **Ask.** Try *“Find ‘size of Mars’ in my astronomy lectures and link to the exact passage.”* Use a phrase from a video you’ve saved.
 
 Good to know: the Windows installer is unsigned, so SmartScreen asks first (choose **More info → Run anyway**). The Mac app is signed and notarized. The browser button loads from the app's setup screen while the Chrome Web Store listing is pending.
 
@@ -77,7 +80,7 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 
 | Source | What Uoink keeps |
 |---|---|
-| **YouTube** | Timestamped transcript, screenshots, top comments, channel details, full metadata |
+| **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
 | **Podcasts** | Feeds you follow and Apple Podcasts episode links, with new episodes transcribed on your computer if you turn that on |
 | **X posts and videos** | Post text, video transcript, author credit and thread context. Long posts and X Articles save in full from the open tab |
 | **Reddit** | The thread and its top comments |
@@ -118,13 +121,13 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## Install, step by step
 
-1. **Download the installer.** Download `Uoink-Setup-3.19.0.exe` from the [v3.19.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.19.0). For Windows 10/11; Mac steps are below. The installer is unsigned: if SmartScreen shows "Windows protected your PC", choose **More info -> Run anyway**, and check the file against the SHA-256 listed on the release page.
+1. **Download the installer.** Download `Uoink-Setup-3.20.0.exe` from the [v3.20.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.20.0). For Windows 10/11; Mac steps are below. The installer is unsigned: if SmartScreen shows "Windows protected your PC", choose **More info -> Run anyway**, and check the file against the SHA-256 listed on the release page.
 2. **Run it.** Defaults install to `%LOCALAPPDATA%\Uoink\` (no admin required). The finish page can launch the helper immediately, and an autostart entry runs it on each login.
 <!-- store-install:start -->
 3. **Load the bundled extension.** On the one-time setup splash, click **Open extensions page** to open your browser's extensions page. If you get a blank tab, enter the address shown on the splash. Click **Copy path** on the splash to copy the installed extension path. Turn on **Developer mode**, click **Load unpacked**, and select that folder. Pin **Uoink** from the browser's Extensions menu.
 <!-- store-install:end -->
 
-**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.19.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. Then load the extension from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
+**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.20.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. Then load the extension from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
 
 The store install link is controlled by [store-config.json](extension/store-config.json). When the listing is live, the setup splash and these steps offer **Add to Chrome**, with sideloading under **Advanced**. Release maintainers: follow [SUBMIT-NOW.md](docs/store/SUBMIT-NOW.md).
 

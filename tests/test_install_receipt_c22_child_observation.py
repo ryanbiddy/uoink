@@ -51,7 +51,12 @@ def guarded_child(tmp_path, monkeypatch):
         def poll(self):
             return self.returncode
 
+    # _run_subprocess imports capture_queue on first use. Keep its production
+    # lock dependency available even when this test runs alone in a fresh process.
+    from source_subscriptions import CaptureLock
+
     sources = SimpleNamespace(
+        CaptureLock=CaptureLock,
         current_capture_context=lambda: {"start_id": "start-1", "instance": "instance-1"},
         record_child_launch_intent=Mock(), resolve_child_launch_intent=Mock(),
         record_child_start=Mock(), record_child_end=Mock(),

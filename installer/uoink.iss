@@ -28,7 +28,7 @@
 
 #define AppName       "Uoink"
 ; build.ps1 rewrites AppVersion from helper/_version.py before compiling.
-#define AppVersion    "3.19.0"
+#define AppVersion    "3.20.0"
 #define AppPublisher  "ReplayRyan"
 #define AppURL        "https://uoink.app"
 
@@ -224,6 +224,7 @@ Source: "staging\corpus_provider.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\corpus_intelligence.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\writer_peer.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\engagement_contract.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\youtube_metadata.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\media_handoff.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\suite_service.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\page_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -252,8 +253,10 @@ Source: "staging\list_imports.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\show_capture.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\timed_cues.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\moments.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\capture_queue.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\shelf_router.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\library_lookup.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\library_pack.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\local_embed.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\research.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staging\research_verify.py"; DestDir: "{app}"; Flags: ignoreversion

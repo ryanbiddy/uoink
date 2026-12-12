@@ -45,6 +45,8 @@ def test_optional_shelf_schema(name):
     ("capture", X), ("capture", REDDIT), ("capture", HN), ("capture", PAGE),
 ])
 def test_named_shelf_on_save_and_recapture(helper, monkeypatch, name, url):
+    if url == HN:
+        server.page_extractor.add_allowed(helper, "news.ycombinator.com")
     monkeypatch.setattr(server.x_extractor, "extract_x_thread", lambda u, **kw: page_result(u))
     monkeypatch.setattr(server.reddit_extractor, "extract_reddit_thread", lambda u, **kw: page_result(u))
     monkeypatch.setattr(server.hn_extractor, "extract_hn_thread", lambda u: page_result(u))
@@ -191,6 +193,7 @@ def test_page_query_does_not_inherit_another_shelf(helper, monkeypatch, placed):
 
 @pytest.mark.parametrize("write_ok", [True, False])
 def test_hn_comment_does_not_leave_a_hint_on_the_story(helper, monkeypatch, write_ok):
+    server.page_extractor.add_allowed(helper, "news.ycombinator.com")
     story = HN + "1"
     monkeypatch.setattr(server.hn_extractor, "extract_hn_thread", lambda _: page_result(story))
     if not write_ok:

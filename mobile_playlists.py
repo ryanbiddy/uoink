@@ -98,9 +98,10 @@ def add_playlist(idx, playlist_url: str, *,
 
 
 def get_playlist(idx, playlist_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM monitored_playlists WHERE id=?",
-        (playlist_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM monitored_playlists WHERE id=?",
+            (playlist_id,)).fetchone()
     return _shape_row(dict(row)) if row else None
 
 
@@ -109,7 +110,8 @@ def list_playlists(idx, *, enabled_only: bool = False) -> list[dict]:
     if enabled_only:
         sql += " WHERE enabled = 1"
     sql += " ORDER BY added_at DESC"
-    rows = idx._conn.execute(sql).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(sql).fetchall()
     return [_shape_row(dict(r)) for r in rows]
 
 
@@ -457,10 +459,11 @@ def list_events(idx, *, playlist_id: int | None = None,
         params.append(status)
     where_sql = (" WHERE " + " AND ".join(wheres)) if wheres else ""
     params.append(max(1, min(int(limit), 1000)))
-    rows = idx._conn.execute(
-        "SELECT * FROM mobile_queue_events" + where_sql +
-        " ORDER BY discovered_at DESC LIMIT ?",
-        params).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT * FROM mobile_queue_events" + where_sql +
+            " ORDER BY discovered_at DESC LIMIT ?",
+            params).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -472,9 +475,10 @@ def list_taste_captures(idx, *, limit: int = 20) -> list[dict]:
     digest joins each to its corpus row (when extraction has finished) to
     offer a one-click 'Write from this'."""
     limit = max(1, min(int(limit or 20), 200))
-    rows = idx._conn.execute(
-        "SELECT * FROM mobile_queue_events "
-        "WHERE capture_reason IS NOT NULL "
-        "ORDER BY discovered_at DESC LIMIT ?",
-        (limit,)).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT * FROM mobile_queue_events "
+            "WHERE capture_reason IS NOT NULL "
+            "ORDER BY discovered_at DESC LIMIT ?",
+            (limit,)).fetchall()
     return [dict(r) for r in rows]

@@ -28,6 +28,10 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setenv("UOINK_ISOLATED_PORT", "18123")
     monkeypatch.setenv("UOINK_OUTPUT_DIR", str(tmp_path / "output"))
     import server
+    import capture_queue
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(capture_queue, "tracked_job", lambda *a: nullcontext({"cancel_event": threading.Event()}))
 
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(server, "_settings_path", lambda: tmp_path / "settings.json")
@@ -273,6 +277,31 @@ def test_disjoint_discoveries_keep_the_full_pool_and_all_query_relevance(tmp_pat
     assert second["candidates"] == expected
     assert "candidates_pool" not in second
     assert [c["queries"] for c in stored["discover_calls"]] == [["alpha"], ["bravo"]]
+
+
+def test_saved_research_finds_timed_sources_behind_text_matches(tmp_path, backend, monkeypatch):
+    import index
+
+    idx = index.Index.open(tmp_path / "search.db")
+    try:
+        monkeypatch.setattr(backend, "_get_index", lambda: idx)
+        kinds = ["video", "short_video", "episode", "note", "page", "x_article", "x_thread", "image", "reddit_thread", "hn_thread"]
+        for i, kind in enumerate(kinds):
+            ident = f"talk{i:07d}" if i < 2 else f"ep_{i}" if kind == "episode" else f"{kind}_{i}"
+            idx.upsert_yoink({"video_id": ident, "title": f"Rivers {i}" if i < 3 else "Rivers", "slug": ident,
+                             "yoinked_at": f"2026-10-{10 + i}T10:00:00",
+                             "corpus_path": str(tmp_path / (ident + ".md")),
+                             "sidecar_path": str(tmp_path / (ident + ".json")),
+                             "source_type": kind}, content="Rivers")
+        ordinary = idx.search_mode("Rivers", 3, mode="auto", passages=False)
+        assert ordinary["total"] == len(kinds)
+        assert any(row["source_type"] in kinds[3:] for row in ordinary["results"])
+        assert {row["video_id"] for row in backend._research_library_search("Rivers", 3)} == {
+            "talk0000000", "talk0000001", "ep_2"}
+        assert len(backend._research_library_search("Rivers", 1)) == 1
+        assert len(backend._research_library_search("Rivers", 12)) == 3
+    finally:
+        idx.close()
 
 
 def test_existing_library_marks_remote_matches_in_worker(tmp_path, backend, monkeypatch):

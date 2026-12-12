@@ -18,6 +18,44 @@ from tests.mcp_wire import StdioClient
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_320_release_notes_cover_batch_recovery_and_limits():
+    notes = (ROOT / "docs/release/RELEASE-NOTES-3.20.0.md").read_text(encoding="utf-8")
+    # A click skips the usual gap. A shared cooldown can still queue it.
+    assert "never held back" not in notes and "cooldown" in notes
+    assert "up to 20" in notes and "when available" in notes
+    assert "1,000" in notes and "outlier" in notes.lower()
+    for option in ("--sources library", "--under-subscribers", "--min-views-per-subscriber",
+                   "--check-output", "--covered-by", "--audience-sample", "--batches"):
+        assert option in notes
+
+
+def test_video_research_reference_matches_start_schema_and_export_names():
+    docs = ROOT / "docs"
+    matrix = (docs / "v2-mcp.md").read_text(encoding="utf-8")
+    start = matrix.split("### research_start\n", 1)[1].split("### ", 1)[0]
+    schema = uoink_mcp_tools.TOOL_REGISTRY["research_start"].input_schema
+    for name in schema["properties"]:
+        assert f"`{name}`" in start, name
+    cli = (docs / "cli.md").read_text(encoding="utf-8")
+    research = (docs / "research.md").read_text(encoding="utf-8")
+    for option in ("--under-subscribers", "--min-views-per-subscriber", "--sort outlier"):
+        assert option in cli and option in research
+    # The channel-size rule works with the number YouTube returns.
+    assert "statistics.subscriberCount" in cli and "three significant" in cli
+    for record in ("cues", "comments"):
+        assert f"--{record}" in cli and f"`{record}.jsonl`" in cli
+
+
+def test_unattended_capture_and_research_recovery_are_documented():
+    guide = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
+    for token in ("status --check-output", "output_unwritable", "output_check_timeout",
+                  "--args-file -", "--covered-by", "--audience-sample"):
+        assert token in guide
+    for text in (guide, (ROOT / "docs/research.md").read_text(encoding="utf-8")):
+        for token in ("--sources library", "saved_only", "saved_keys", "capture_args", "--batches", "cue-coverage.jsonl"):
+            assert token in text
+
+
 def test_connect_guide_documents_transcript_review_default():
     guide = (ROOT / "docs/connect-your-agent.md").read_text(encoding="utf-8")
     row = next((line for line in guide.splitlines() if line.startswith("|")
@@ -245,6 +283,13 @@ def test_security_model_does_not_promise_removed_live_aliases() -> None:
     for identifier in ("X-Yoink-Token", "X-Yoink-Client"):
         assert identifier in server_source
         assert identifier in extension_source
+
+
+def test_capture_membership_is_documented():
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs/v2-mcp.md").read_text(encoding="utf-8")
+    assert '"shelves": ["Clocks", "Research"]' in doc
+    assert "files_not_updated" in doc
 
 
 def test_mcp_docs_do_not_restore_removed_tool_aliases() -> None:

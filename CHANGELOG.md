@@ -8,26 +8,82 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
-## [Unreleased]
+## [3.20.0] - 2026-12-11
 
 ### Added
 
-- MCP server: 100 tools. Use `uoink_has` to check which links are already saved before starting a batch.
+- Check that a batch can write to its output folder with `uoink status --check-output`. A failed write check leaves waiting captures and their retry counts intact.
+- Resume a research preview with the same picks and download permissions. `--sources library` uses saved transcripts only, even with `--yes`. On Windows, PowerShell can send JSON through `uoink call --args-file -`.
+- Open a citation in a Research report with **Read at** to see the exact line in your saved transcript. Back returns you to that claim.
+- Pick a few research sources with **Clear selection**. **Use saved** now skips missing transcripts without starting a download. In a mixed selection, only videos marked new can start downloads. Agents can use `saved_only` for the whole request or `saved_keys` for individual picks in `research_capture`.
+- Start a draft from a saved item without connecting a writing agent. The preview, Copy and Save follow your edits. Reloading a saved draft restores its source and format. A name in the byline stays a name instead of turning into a guessed handle.
+- Search a saved transcript and open a matching line at its timestamp. **Copy quote** takes the words, title, time and available source link. The Reader also links to replay peaks when the source supplied them.
+- Use `--batches` with `pack` or `export --flat` to split a large shelf into numbered folders. One index lists the full export. With `--cues`, audit `cue-coverage.jsonl` to find videos missing timed lines.
+- Compare a digest with your shelf using `uoink audit --covered-by`. Missing IDs give exit 3. Use `--videos-only` to check videos and Shorts.
+- Use `--audience-sample` to combine each video's 40 most liked and 20 newest saved comments. Known uploader comments stay out. Older saves flag unknown uploader status.
+- Add `--cues` or `--comments` to `uoink pack` or `uoink export --flat` for separate files of timed transcript lines and viewer comments.
+- Save a link on Research and then on Clocks to keep it on both shelves. A complete save can gain a shelf without another download or copy. Library filters, counts and exports find it on either shelf.
+- Export a shelf with `uoink pack --shelf NAME --output DIR` for cited text parts, or `uoink export --shelf NAME --flat --output DIR` for one Markdown file per item. Both include source and completeness indexes and report missing text.
+- Audit a shelf with `uoink audit --shelf NAME` to count items with words, incomplete saves, duplicate links and file bytes. `uoink shelves counts --size` adds size and completeness to shelf counts.
+- Save a video with `uoink capture URL --light` or `detail=light` over MCP to keep the transcript and up to 20 top comments without screenshots or a raw comments dump.
+- Set `agent_default_detail` to `light` to use light video saves by default in the CLI and MCP.
+- Single saves report whether the item is complete and which content is missing.
+- Use `uoink has --complete` or pass `complete_only: true` to `uoink_has` to find links without a complete save. Older saves Uoink can't judge are reported as `unknown` and are not counted as missing unless you add `--strict` (`strict: true`).
+- A queued or failed save reports how complete the link's existing save is, or `none` when nothing is saved yet.
+- Add links or a file with `uoink queue add`. Uoink remembers each link, its shelf and its priority after a restart.
+- Check progress, pause, resume, cancel or retry queued saves. Use `uoink queue run` on a headless machine. Stop a foreground run from another terminal with `uoink jobs cancel`.
+- YouTube requests now share a pace across the helper and CLI. A waiting CLI capture reports the delay.
+- During a YouTube pause, adding a video to a session queues it for that session. The extension button shows Queued when the video has to wait.
+- Older helpers leave new queue entries for 3.20 to finish. Uoink backs up the index before upgrading an existing queue.
+- Use `uoink jobs` to see active captures and cancel work by ID.
+- Check YouTube views and channel subscribers with an optional Data API key. Research can use the same counts to find videos with unusually high views for their channel.
+- See the most replayed ranges when a video's ordinary metadata includes a heatmap. Captures save those ranges alongside the transcript.
+- The MCP server now exposes 100 tools by default, 36 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`. The new one is `uoink_has`: check which links are already saved before starting a batch.
 - Name a shelf when saving one link from an agent or the CLI. A queued save remembers your choice.
 - Check a batch of links with `uoink has` and see how many items each shelf holds with `uoink shelves counts`.
+- `uoink check` looks up links before you save them: whether each one is there or gone, its title, channel, views and subscribers, and whether it is already saved. It never changes your library. Without an API key, a video check makes up to three scraper requests. During a shared cooldown, scraper checks return a retry delay. Video and Short checks with a YouTube Data API key can continue.
+- Filter YouTube results by subscriber count and views per subscriber in Research, `uoink research` and `uoink check`. Reuse a question and its filters with your current sources and limits.
+- An outlier score, views divided by subscribers (counting a channel under 1,000 subscribers as 1,000), shows on `uoink check` results and on research candidates. `uoink research --sort outlier` lists and captures the highest first.
 - Single saves report the item ID, shelf and retry status. The [CLI reference](docs/cli.md) documents exit codes and shell quoting.
+- A new whole-thread switch in Settings, Capture sends each saved X post ID to FxTwitter. It starts off, including after upgrade, and requires the existing long-post and Article switch. With both on, Uoink looks up the author's own earlier posts (up to 25) and later posts (up to 100), each with its full text. A save says when some were left out. This works the same from agents, the CLI, the dashboard and the extension.
+- An X post save says how complete it is: `posts_saved`, `cut_off_reason`, `later_posts_checked` and a plain `notice` that says what is missing and how to get it.
+- Web pages you save from the dashboard or the extension now come from any public site without adding the site first. Your site list stays. Agents (MCP, the CLI, the phone inbox, other apps) still save only from listed sites; to let them save any public page, set `agent_page_capture` to `public` in settings. To keep your own saves to the list too, set `page_capture_sites` to `listed`.
+- Block sites from page capture with `page_blocked_sites` in settings. A blocked site is refused (`host_blocked`), also when a page redirects to it, for its preview image, and for Hacker News links.
 
 ### Fixed
 
+- The Library updates after a page or thread finishes saving, even if you paste the next link while you wait.
+- The Reader keeps article text inside some page layouts it mistook for a table of contents. Linked illustrations open from their captions, and code examples keep their punctuation.
+- Fixed a freeze when Activity opened alongside podcast suggestions, Writing Studio, Settings or Sources.
+- Sources now shows starts and reservations separately. The daily limit applies to each source. Channel links and controls wrap on narrow phones.
+- Light video saves with captions say **Transcript ready**. When no comments come back, you can open the details and try again without a failure warning.
+- A waiting light save stays light when a research run picks the same video. If a caption request fails, the queue keeps the copy and retries the missing words.
+- YouTube caption tracks with rolling lines and a final clear now keep the spoken words without repeating the previous line.
+- Outlier ranking now runs before the per-channel limit. An omitted YouTube API result keeps the last saved pair of view and subscriber counts.
+- Page saves keep the article when a site uses footer or sidebar names for its page layout, including arXiv and MDN. Hidden text and navigation are still excluded.
+- Videos with an empty caption segment and no spoken words now qualify for transcription backfill, including older saves whose transcript shows only timestamps.
+- Saving a video from another site again keeps its stored words and comments when the site's captions have none.
+- Unlisted pages use the usual web ports. Uoink refuses DNS answers that point to a private address, this computer or its public IPv6 /64. The static fetch checks redirects and preview images. Use the extension for pages that need JavaScript.
+- IPv6 site-local addresses (fec0::/10), the PCP and TURN anycast addresses and the old 6to4 relay range are refused like other private addresses, and so is a DNS answer that is not an address.
+- A page save stops after 45 seconds and its preview image after 20, however slowly the site answers, and a redirect's body is never downloaded. Agents can run at most 4 page saves at once; the next one is told to try again (`busy`).
+- If Uoink cannot read the saved site rules, page capture pauses until the file is repaired. Agents cannot change the owner's settings or site list through the capture tools.
 - Single saves report when only the post text landed. The CLI exits 5 if the video failed or 4 if it can be retried.
 - On a partial save, `--text` prints the video error message and `video.error` redacts local paths.
 - A missing ffmpeg or yt-dlp is named in the capture error when Uoink knows which program it tried to run.
 - When YouTube asks for a bot check, Uoink queues the video (`queued: true`, `reason: youtube_bot_check`) or refuses the save (`code: bot_check`). Both exit 4. Wait, then run it again or let Uoink retry a queued video.
-- A bot-check or caption rate-limit refusal includes the wait in seconds only when the process handling the save knows its own cooldown.
+- A bot-check or caption rate-limit refusal includes the wait in seconds when the shared YouTube pacer has an active cooldown for this profile.
 - A subtitle or bot-check warning no longer hides a video's final error. Region restrictions report `blocked`. Removed or unavailable videos report `not_found`.
 - `uoink status` shows when the helper will try YouTube again after a bot check.
 - `uoink has --shelf` finds a shelf whose name is typed or stored with repeated spaces.
 - A failed save reports an error and releases its shelf choice. `uoink has` counts each saved item once across different spellings of its link.
+- `uoink_x` now uses your FxTwitter setting like the dashboard does, so an agent gets the same full text.
+- Saving an X post again updates the same item, even if the handle is spelled another way. Text X cut short this time never replaces fuller saved text, and an edited post takes its new words.
+- Re-saving an X thread keeps earlier posts if X returns 404 for a parent. A confirmed removal ends the chain.
+- X thread saves check the author and clean third-party text and quotes before writing the Markdown.
+- A second save of the same X post returns `busy` before fetching. Video downloads can run alongside text saves.
+- A temporary X server error, timeout or rate limit can be retried. When X gives a wait time, the CLI and agents include it.
+- If a thread omits the pasted post, Uoink can still capture an earlier post's video and skips videos from later posts.
+- An X Article link sent to `uoink_x` or `uoink_url` says right away to open it on X and click Uoink this article.
 - When Reddit refuses a thread, Uoink explains why. If you can read the thread in your browser, right-click the page and choose 'Uoink this page' to save it.
 - Uoink follows redirects on approved sites and keeps the link you pasted. If a page moves to another site that needs approval, Uoink shows the new address so you can copy and save it.
 - `uoink capture` and the `uoink_url` tool save an X post's text instead of failing with "This X post has no video to save". A post with a video saves the text and the video, like the dashboard paste box.

@@ -149,17 +149,25 @@ import media_handoff  # noqa: E402  -- authenticated kept-media boundary
 import suite_service  # noqa: E402  -- suite discovery/health/runtime lease
 
 
-def _extract_page_to_prose(url: str, *, enforce_allowlist: bool = True) -> str | None:
+def _extract_page_to_prose(url: str, *, enforce_allowlist: bool = True,
+                           actor: str = page_extractor.ACTOR_AGENT) -> str | None:
     """Fetch a style reference. Only an explicit dashboard save grants one-off access."""
     try:
+        if page_extractor.dispatch_refusal(url):
+            return None
         if hn_extractor.item_id(url):
-            return hn_extractor.extract_hn_thread(url).get("markdown")
+            policy = page_extractor.page_site_policy(_get_index(), actor=actor, enforce_allowlist=enforce_allowlist)
+            if policy.admit(url):
+                return None
+            with page_extractor._agent_fetch_slot(actor) as available:
+                return hn_extractor.extract_hn_thread(url).get("markdown") if available else None
         result = page_extractor.extract_page(
             _get_index(), url,
             render_mode=page_extractor.RENDER_MODE_STATIC,
             include_screenshot=False,
             follow_links_depth=0,
-            enforce_allowlist=enforce_allowlist)
+            enforce_allowlist=enforce_allowlist,
+            actor=actor)
     except Exception as e:
         log.warning("style anchor URL extraction failed: %s", e)
         return None
@@ -1041,6 +1049,7 @@ class CredentialStoreError(RuntimeError):
 
 def _default_settings() -> dict:
     return {
+        "agent_default_detail": "full",
         "comment_intelligence_enabled": False,
         "hook_type_enabled": False,
         # D-17 (2026-09-04): entity extraction is the third background model
@@ -1051,6 +1060,7 @@ def _default_settings() -> dict:
         "smart_screenshot_picker_enabled": False,
         "clipboard_screenshot_cap": CLIPBOARD_SCREENSHOT_CAP_DEFAULT,
         "transcript_reliability_auto_check": False,
+        "youtube_pace_seconds": 60,
         "source_availability_check_enabled": True,
         # Library "Rediscover" shelf and idea starters. Local only.
         "rediscover_shelves_enabled": True,
@@ -1134,6 +1144,7 @@ def _default_settings() -> dict:
         # asked for X text only when the user turns this on. Long posts come
         # from X's own logged-out endpoints either way (x_fulltext).
         "fxtwitter_enrichment_enabled": False,
+        "fxtwitter_thread_lookup": False,
         # E-1 (Zing enabler): keep the downloaded media file for short-video
         # captures instead of deleting it after extraction, so a downstream
         # director tool (Zing) can analyze the actual clip (cuts / captions /
@@ -1270,6 +1281,10 @@ def _normalize_settings(data: dict) -> dict:
     clean = _default_settings()
     if isinstance(data, dict):
         clean.update(data)
+    if clean["agent_default_detail"] not in ("full", "light"):
+        clean["agent_default_detail"] = "full"
+    pace = clean.get("youtube_pace_seconds")
+    clean["youtube_pace_seconds"] = min(900, max(0, pace)) if type(pace) is int else 60
     clean["research_network_sources"] = research.normalize_consent(clean.get("research_network_sources"))
     clean.pop("anthropic_key", None)
     clean.pop("scrapecreators_key", None)
@@ -1347,6 +1362,7 @@ def _normalize_settings(data: dict) -> dict:
     clean["x_text_capture_enabled"] = bool(
         clean.get("x_text_capture_enabled", True)
     )
+    clean["fxtwitter_thread_lookup"] = clean.get("fxtwitter_thread_lookup") is True
     clean["fxtwitter_enrichment_enabled"] = clean.get("fxtwitter_enrichment_enabled") is True
     clean["keep_media"] = bool(clean.get("keep_media"))
     clean["keep_podcast_audio"] = bool(clean.get("keep_podcast_audio", True))
@@ -1385,6 +1401,18 @@ def _read_settings() -> dict:
     return _normalize_settings(_read_stored_settings())
 
 
+def _read_page_site_settings() -> dict:
+    """The stored settings object for page capture's site rules. A missing
+    file is a new install ({}). A file that exists but cannot be read as a JSON
+    object raises, so page capture pauses."""
+    with _settings_lock:
+        return page_extractor.read_site_settings_file(_settings_path())
+
+
+# Page capture reads its site rules (open or listed, agents, block list) here.
+page_extractor.configure_settings(lambda: _read_page_site_settings())
+
+
 @contextlib.contextmanager
 def _settings_file_lock(path: Path | None = None):
     """Serialize settings writers and consent sync across helper/stdio processes.
@@ -1412,12 +1440,29 @@ def _settings_file_lock(path: Path | None = None):
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def _write_settings(data: dict, *, usage_choice: bool | None = None) -> None:
+def _write_settings(data: dict, *, usage_choice: bool | None = None, page_choices=None) -> None:
     with _settings_lock, _settings_file_lock():
         settings_file = _settings_path()
         settings_file.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            previous = _read_page_site_settings()
+        except (OSError, ValueError) as exc:
+            raise OSError("Uoink cannot read the settings file. Repair it before saving changes.") from exc
         clean = _normalize_settings(data)
-        previous = _read_stored_settings()
+        # Read under the cross-process file lock. A stale MCP settings snapshot
+        # must never restore an older owner choice or erase a newly blocked site.
+        page_choices = page_choices or {}
+        for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"):
+            if key in page_choices:
+                clean[key] = page_choices[key]
+            elif key in previous:
+                clean[key] = previous[key]
+            else:
+                clean.pop(key, None)
+        try:
+            page_extractor.read_page_site_settings(clean)
+        except ValueError as exc:
+            raise OSError("Repair the saved page site rules before saving settings.") from exc
         # Only an explicit /settings choice can change consent. All other
         # writers preserve the value read here, including stale stdio snapshots.
         if usage_choice is not None:
@@ -2143,12 +2188,14 @@ def _public_settings(data: dict | None = None) -> dict:
     data = data or _read_settings()
     key = _get_saved_anthropic_key()
     normalized = _normalize_settings(data)
+    site_settings = page_extractor.page_site_settings()
     configured_output_dir = str(
         Path(data.get("output_dir") or DESKTOP_ROOT).expanduser()
     )
     return {
         "usage_sharing": data.get("usage_sharing") is True and not uoink_usage.forced_off(),
         "transcript_review_summary": transcript_review.last_summary(DATA_ROOT),
+        "youtube_pace_seconds": normalized.get("youtube_pace_seconds", 60),
         "usage_sharing_forced_off": uoink_usage.forced_off(),
         "usage_sharing_prompt_seen": data.get("usage_sharing_prompt_seen") is True,
         "usage_sharing_disclosure": uoink_usage.disclosure(),
@@ -2183,6 +2230,10 @@ def _public_settings(data: dict | None = None) -> dict:
         "scrapecreators_agent_calls_enabled": data.get("scrapecreators_agent_calls_enabled") is True,
         "scrapecreators_daily_credit_cap": normalized["scrapecreators_daily_credit_cap"],
         "research_network_sources": normalized["research_network_sources"],
+        # Report one consistent snapshot of the effective page policy.
+        **{key: value for key, value in site_settings.items()
+           if key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites")},
+        "page_site_settings_unreadable": site_settings["settings_unreadable"],
         "scrapecreators_key_set": bool(_get_saved_scrapecreators_key()),
         "scrapecreators_key_invalid": data.get("scrapecreators_key_invalid") is True,
         # Tier 2 dashboard Settings tab additions:
@@ -2237,6 +2288,7 @@ def _public_settings(data: dict | None = None) -> dict:
         ),
         "auto_update_check": data.get("auto_update_check") is True,
         "suggest_podcasts": data.get("suggest_podcasts") is True,
+        "fxtwitter_thread_lookup": data.get("fxtwitter_thread_lookup") is True,
         "fxtwitter_enrichment_enabled": data.get("fxtwitter_enrichment_enabled") is True,
         # E-1 (Zing enabler): opt-in short-video media retention, default
         # OFF. Backend setting only for now -- no dashboard control yet.
@@ -3141,8 +3193,13 @@ _error_detail_log.addHandler(_server_log_handler)
 
 # Serialize extractions — yt-dlp + ffmpeg are I/O heavy.
 _extract_lock = threading.Lock()
-# Serialize session.json mutations to keep the on-disk state consistent.
-_session_lock = threading.Lock()
+
+
+def _session_lock():
+    # A foreground CLI can finish a queued session member while the helper
+    # closes the same session. Serialize their file updates across processes.
+    return source_subscriptions.CaptureLock.acquire(DATA_ROOT, "session-metadata")
+
 
 # v2.1 persists public job snapshots to jobs.json. Worker internals stay
 # process-local; on restart, non-terminal jobs are marked failed so users have
@@ -3434,7 +3491,7 @@ def compute_health(sidecar: dict) -> dict:
         comments_health = _HEALTH_COMMENTS_NOT_FETCHED[comments_status]
     else:
         comments_health = "missing"
-    transcript_health = "ok" if sidecar.get("transcript") else "missing"
+    transcript_health = "ok" if _sidecar_has_words(sidecar) else "missing"
     asr_fallback = sidecar.get("asr_fallback")
     if transcript_health == "missing" and isinstance(asr_fallback, dict):
         # Nothing to transcribe: the media has no audio stream, or Whisper
@@ -3457,7 +3514,7 @@ def compute_health(sidecar: dict) -> dict:
     if sidecar.get("extraction_mode") == "generic":
         # /extract/any saves a transcript only; no screenshots by design.
         skipped.add("screenshots")
-    if sidecar.get("long_video_mode") in TRANSCRIPT_ONLY_MODES:
+    if sidecar.get("long_video_mode") in (*TRANSCRIPT_ONLY_MODES, "agent_light"):
         # A transcript-only save (whole-show capture) has no screenshots by design.
         skipped.add("screenshots")
     for key in skipped:
@@ -3533,7 +3590,7 @@ def _media_has_audio(media_path: Path,
 
 def _resolve_video_transcript(
         caption_entries: list[tuple[float, float, str]],
-        media_path: Path,
+        media_path: Path | None,
         duration_seconds: object,
         *,
         url: str | None = None,
@@ -3542,6 +3599,7 @@ def _resolve_video_transcript(
         media_chunks: list[tuple[Path, float, float]] | None = None,
         cancel_event: threading.Event | None = None,
         asr_titles: tuple = (), progress=None, checkpoint=None, asr_checkpoint=None,
+        audio_only_dir: Path | None = None,
 ) -> tuple[list[tuple[float, float, str]], str | None, dict]:
     """Prefer platform captions, then try cache-only local ASR.
 
@@ -3598,7 +3656,7 @@ def _resolve_video_transcript(
                 _raise_if_cancelled(cancel_event)
                 asr_info = {}
                 guard_kw = {"info": asr_info} if uoink_reliability.is_english_only(model_name) else {}
-                has_audio = _media_has_audio(path, cancel_event)
+                has_audio = False if audio_only_dir else _media_has_audio(path, cancel_event)
                 _raise_if_cancelled(cancel_event)
                 needs_source_audio = has_audio is False
                 if not needs_source_audio:
@@ -3628,10 +3686,11 @@ def _resolve_video_transcript(
                         # Keep fallback files within this capture and remove them
                         # on success, failure, or cancellation.
                         tmp_dir = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
-                            prefix=".asr-", dir=media_path.parent,
+                            prefix=".asr-", dir=audio_only_dir or media_path.parent,
                             ignore_cleanup_errors=True)))
                         try:
-                            audio_path = _download_reliability_audio(url, tmp_dir, cancel_event)
+                            audio_path = _download_reliability_audio(
+                                url, tmp_dir, cancel_event, **({"light": True} if audio_only_dir else {}))
                             _raise_if_cancelled(cancel_event)
                             has_audio = _media_has_audio(audio_path, cancel_event)
                         except PlaylistJobCancelled:
@@ -3706,7 +3765,7 @@ def _resolve_video_transcript(
         # Retry cleanup after the context exits; a Windows media lock must not
         # discard a completed transcript or change the fallback status.
         try:
-            for tmp_dir in media_path.parent.glob(".asr-*"):
+            for tmp_dir in (audio_only_dir or media_path.parent).glob(".asr-*"):
                 if tmp_dir.is_dir() and not tmp_dir.is_symlink():
                     try:
                         shutil.rmtree(tmp_dir)
@@ -3848,13 +3907,14 @@ def _replace_reliability_section(corpus_path: Path, reliability: dict) -> None:
 
 
 def _download_reliability_audio(url: str, tmp_dir: Path,
-                                cancel_event: threading.Event | None = None) -> Path:
+                                cancel_event: threading.Event | None = None, *, light=False) -> Path:
     url = source_subscriptions.check_public_http_url(url)
     _platform.require_media()
     _run_subprocess(
         [
             *YTDLP_CMD,
-            "-f", "bestaudio/best",
+            *(["--no-check-formats", "--no-write-thumbnail"] if light else []),
+            "-f", "bestaudio" if light else "bestaudio/best",
             "-o", str(tmp_dir / "audio.%(ext)s"),
             "--", url,
         ],
@@ -4077,7 +4137,9 @@ def _refusal_diagnostic(e: subprocess.CalledProcessError) -> str:
 
 
 def _is_youtube_bot_check(e: BaseException) -> bool:
-    """True when yt-dlp stderr is YouTube's "confirm you're not a bot" wall."""
+    """True for a YouTube bot refusal or its active shared cooldown."""
+    if getattr(e, "reason", None) == "bot_check":
+        return True
     if not isinstance(e, subprocess.CalledProcessError):
         return False
     diagnostic = _error_lines_or_text(_refusal_diagnostic(e))
@@ -4784,7 +4846,7 @@ def _publish_capture_media(idx, folder: Path, sidecar: dict, corpus_path: Path,
         if disk_plan is None or not library_media.capture_plan_matches(plan, disk_plan):
             raise library_media.MediaError(
                 "revision_unavailable", details={"reason": "publication_input_changed"})
-    published = dict(sidecar, media_depth=block)
+    published = dict(disk_side if disk_side is not None else sidecar, media_depth=block)
     idx.publish_media_snapshot(
         video_id, cues=plan["cues"], media_block=block,
         artifacts={
@@ -4830,6 +4892,7 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
     # Phase 2 taxonomy on the video / sidecar-driven path. YouTube's channel
     # is already the real uploader, so author = channel; platform derives from
     # the sidecar's source_type (None/'video' -> youtube).
+    from youtube_metadata import replay_fields
     _src_type = sidecar.get("source_type")
     _platform = page_extractor.platform_for(
         _src_type, sidecar.get("url") or "")
@@ -4839,6 +4902,7 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
         _src_type = "video"
     _author = (page_extractor.author_for(_src_type, sidecar, sidecar.get("url") or "")
                or sidecar.get("channel"))
+    from library_lookup import video_capture_facts
     record = {
         "video_id": video_id,
         "slug": folder.name,
@@ -4848,6 +4912,9 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
         "title": sidecar.get("title"),
         "topic": sidecar.get("topic"),
         "shelf_by_hand": sidecar.get("shelf_by_hand") is True,
+        "_index_rebuild": root is not None,
+        "shelves": sidecar.get("shelves"),
+        "_storage_root": root or DESKTOP_ROOT,
         "hook_type": sidecar.get("hook_type"),
         "yoinked_at": sidecar.get("yoinked_at") or _now_iso(),
         "corpus_path": str(corpus_path) if corpus_path else "",
@@ -4858,6 +4925,10 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
             if isinstance(sidecar.get("health"), dict) else None
         ),
         "metadata_json": json.dumps({
+            **(sidecar["metadata"] if isinstance(sidecar.get("metadata"), dict)
+               and _src_type in ("page", "reddit_thread", "x_article", "x_thread", "hn_thread") else {}),
+            **({"has_body": sidecar["has_body"]} if isinstance(sidecar.get("has_body"), bool) else {}),
+            **video_capture_facts(sidecar),
             "url": sidecar.get("url"),
             "platform": sidecar.get("platform") or _detect_platform_from_url(
                 sidecar.get("url") or ""),
@@ -4870,6 +4941,7 @@ def _index_yoink(folder: Path, sidecar: dict, corpus_path: Path | None,
             "like_count": sidecar.get("like_count"),
             "comment_count": sidecar.get("comment_count"),
             "channel_follower_count": sidecar.get("channel_follower_count"),
+            **replay_fields(sidecar, stored=True),
             "upload_date": sidecar.get("upload_date"),
             # Original publish date (ISO 8601, or upload_date's YYYYMMDD on an
             # older sidecar), separate from yoinked_at. Search reads either.
@@ -4948,6 +5020,12 @@ def _iter_corpus_folders(root: Path | None = None):
         if folder == trash or trash in folder.parents:
             continue
         corpus = _resolve_corpus_path(folder)
+        if corpus is None:
+            for stem in ("page", "reddit", "x", "x-article"):
+                candidate = folder / (stem + ".md")
+                if candidate.is_file() and candidate.with_suffix(".json").is_file():
+                    corpus = candidate
+                    break
         if corpus is not None:
             yield folder, corpus
 
@@ -5013,7 +5091,8 @@ def _run_backfill(root: Path | None = None) -> None:
         done += 1
         with _backfill_lock:
             _backfill_state["current"] = done
-        sidecar_path = folder / f"{folder.name}.json"
+        sidecar_path = (corpus.with_suffix(".json") if corpus.stem in ("page", "reddit", "x", "x-article")
+                        else folder / f"{folder.name}.json")
         try:
             with open_regular(root or DESKTOP_ROOT, sidecar_path) as source:
                 sidecar = json.load(source)
@@ -5090,7 +5169,7 @@ def _start_backfill_thread() -> None:
 CAPTURE_INCOMPLETE_NAME = "capture-not-finished.txt"
 _TRANSCRIPT_BACKFILL_MEDIA_SUFFIXES = (".mp4", ".webm", ".mkv", ".mov", ".m4a",
                                        ".mp3", ".aac", ".opus", ".ogg", ".wav")
-_TRANSCRIPT_WORDS_LINE = re.compile(r"(?m)^(?:\[\d{1,2}:\d{2}(?::\d{2})?\]|### \[)")
+_TRANSCRIPT_WORDS_LINE = re.compile(r"\[\d{1,2}:\d{2}(?::\d{2})?\]|### \[")
 _TRANSCRIPT_SECTION_HEADING = re.compile(r"(?m)^## (?:Chapters|Transcript)\n")
 _TRANSCRIPT_BACKFILL_SKIP_TYPES = {"episode", "note", "image", "page", "x_article"}
 _TRANSCRIPT_BACKFILL_GONE_TEXT = (
@@ -5209,8 +5288,29 @@ def _corpus_transcript_bounds(md: str) -> tuple[int, int] | None:
 
 
 def _corpus_has_words(md: str) -> bool:
+    """Spoken text in the corpus transcript. A timestamp alone is not speech:
+    a "[0:00] " line (or a "- [0:00] " list line under ## Transcript) needs
+    text after it, and a "### [...]" cue heading needs a text line below it
+    (not its speaker provenance)."""
     bounds = _corpus_transcript_bounds(md)
-    return bool(bounds and _TRANSCRIPT_WORDS_LINE.search(md, bounds[0], bounds[1]))
+    if not bounds:
+        return False
+    in_cue = in_transcript = False
+    for line in md[bounds[0]:bounds[1]].splitlines():
+        if line.startswith("## "):
+            in_transcript = line == "## Transcript"
+        # The generic /extract/any corpus lists its cues: "- [00:00:09] text".
+        cue = line[2:] if in_transcript and line.startswith("- [") else line
+        stamp = _TRANSCRIPT_WORDS_LINE.match(cue)
+        if stamp and not cue.startswith("#"):
+            if cue[stamp.end():].strip():
+                return True
+            in_cue = False
+        elif line.startswith("#"):
+            in_cue = bool(stamp)
+        elif in_cue and line.strip() and not line.startswith("**Speaker provenance:**"):
+            return True
+    return False
 
 
 def _transcript_backfill_scan() -> dict:
@@ -5222,11 +5322,15 @@ def _transcript_backfill_scan() -> dict:
     for old saves that kept words only in Markdown. Folders a capture never
     finished are found on disk; they have no sidecar and no index row.
     """
+    from library_lookup import _INDEXED_WORDS
     idx = _get_index()
     with idx.read_snapshot() as db:
+        # indexed_words: the same spoken-citation check a link lookup uses, so
+        # a healthy older save is skipped without opening its sidecar.
         rows = [dict(r) for r in db.execute(
             "SELECT video_id, slug, title, source_type, platform, yoinked_at, corpus_path, "
-            "sidecar_path, health_score_json, metadata_json FROM yoinks WHERE deleted_at IS NULL")]
+            f"sidecar_path, health_score_json, metadata_json, {_INDEXED_WORDS} AS indexed_words "
+            "FROM yoinks y WHERE deleted_at IS NULL")]
     items: list[dict] = []
     no_words = 0
     indexed_folders = set()
@@ -5241,7 +5345,17 @@ def _transcript_backfill_scan() -> dict:
         except (TypeError, ValueError):
             health = None
         state = health.get("transcript") if isinstance(health, dict) else None
-        if state in ("ok", "skipped"):
+        try:
+            meta = json.loads(row.get("metadata_json") or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        # Older "ok" snapshots counted empty caption segments as words. Only
+        # an older row with no spoken citation in the index has its sidecar
+        # opened here; ordinary link lookup never opens one.
+        meta = meta if isinstance(meta, dict) else {}
+        words = (meta["has_transcript_words"] is True if "has_transcript_words" in meta
+                 else bool(row.get("indexed_words")))
+        if state == "skipped" or (state == "ok" and words):
             continue
         if state == "no speech":
             no_words += 1
@@ -5282,10 +5396,6 @@ def _transcript_backfill_scan() -> dict:
         url = sidecar.get("source_url") or sidecar.get("url")
         url = url if isinstance(url, str) and url.startswith(("http://", "https://")) else None
         media_path = _transcript_backfill_media_file(folder, sidecar)
-        try:
-            meta = json.loads(row.get("metadata_json") or "{}")
-        except (TypeError, ValueError):
-            meta = {}
         duration = sidecar.get("duration_seconds") or (
             meta.get("duration_seconds") if isinstance(meta, dict) else None)
         items.append({
@@ -5605,7 +5715,7 @@ def _splice_transcript_markdown(md: str, block: str, header: str | None) -> str:
 
 
 def _transcript_backfill_apply(item: dict, entries=None, source=None, asr=None,
-                               captions_reason=None, caption_kind=None) -> str:
+                               captions_reason=None, caption_kind=None, *, identity_held=False) -> str:
     """Save new words into the sidecar, transcript.txt, corpus and index.
 
     The sidecar is written first with a "saving" mark and cleared last, so a
@@ -5621,7 +5731,7 @@ def _transcript_backfill_apply(item: dict, entries=None, source=None, asr=None,
             and (corpus_path is None or not corpus_path.exists()
                  or _transcript_backfill_inside_library(corpus_path))):
         return "skipped"  # only files inside the library are ever written
-    held = _transcript_backfill_hold_identity(item.get("url"))
+    held = [] if identity_held else _transcript_backfill_hold_identity(item.get("url"))
     if held is None:
         return "busy"
     try:
@@ -5678,7 +5788,7 @@ def _transcript_backfill_apply(item: dict, entries=None, source=None, asr=None,
                 sidecar["transcript_source"] = source
                 sidecar["caption_kind"] = caption_kind if source == "captions" else None
                 sidecar["asr_fallback"] = asr or {"status": "not_needed"}
-                if captions_reason:
+                if captions_reason or (identity_held and sidecar.get("long_video_mode") == "agent_light"):
                     sidecar["captions_skipped_reason"] = captions_reason
                 sidecar["transcript_note"] = _transcript_backfill_note(
                     sidecar, source, asr or {}, sidecar.get("source_url") or sidecar.get("url"),
@@ -6465,8 +6575,9 @@ def _known_shelves() -> list:
     try:
         idx = _get_index()
         with idx.detached_snapshot() as db:
-            names += [r[0] for r in db.execute(
-                "SELECT DISTINCT topic FROM yoinks WHERE deleted_at IS NULL AND topic IS NOT NULL")]
+            from shelf_router import CAPTURE_MEMBERSHIP_METADATA, capture_shelves
+            for row in db.execute(f"SELECT DISTINCT topic,{CAPTURE_MEMBERSHIP_METADATA} FROM yoinks WHERE deleted_at IS NULL"):
+                names.extend(capture_shelves(row[0], row[1]))
     except Exception:
         log.debug("shelf names unavailable", exc_info=True)
     return [n for n in names if isinstance(n, str) and n.strip()]
@@ -6626,16 +6737,7 @@ def _reroute_with_transcript(topic: str, metadata: dict, entries, *, url: str,
 def _shelf_sync_one(row: dict | None, shelf: str | None, by_hand: bool | None) -> bool:
     """The save's sidecar and note follow its index row. False when a file
     could not be written."""
-    import shelf_router
-    if not row:
-        return True
-    try:
-        shelf_router.sync_files(row.get("sidecar_path"), row.get("corpus_path"),
-                                shelf or _shelf_fallback(), by_hand=by_hand, root=DESKTOP_ROOT)
-        return True
-    except OSError as exc:
-        log.warning("shelf files for %s not updated (%s)", row.get("video_id"), exc)
-        return False
+    return not row or _get_index().sync_capture_shelves(row["video_id"], root=DESKTOP_ROOT)
 
 
 def _shelf_recover() -> list:
@@ -6720,12 +6822,14 @@ def _reshelve(moves, *, record: bool = True, label: str = "", append_to: str | N
             if skip_by_hand and seq:
                 skipped.append({"video_id": video_id, "reason": "You put it there yourself, so it stays."})
                 continue
-            if previous == name:
+            existing_shelves = shelf_router.capture_shelves(previous, row.get("metadata_json"))
+            if previous == name and (not by_hand or len(existing_shelves) <= 1):
                 skipped.append({"video_id": video_id, "reason": "Already on that shelf."})
                 continue
             rows[video_id] = row
             planned.append({"video_id": video_id, "from": previous, "to": name,
-                            "from_seq": seq, "seq": seq + 1 if by_hand else seq})
+                            "from_seq": seq, "seq": seq + 1 if by_hand else seq,
+                            "from_shelves": existing_shelves})
         batch = None
         if record and planned:
             batch = shelf_router.begin_batch(DATA_ROOT, planned, label=label, append_to=append_to)
@@ -6733,7 +6837,10 @@ def _reshelve(moves, *, record: bool = True, label: str = "", append_to: str | N
                 return {"ok": False, "code": "stale_batch",
                         "error": "That move changed since it started. Check the shelves and try again."}
         for move in planned:
-            idx.set_shelf(move["video_id"], move["to"], hand_seq=move["seq"] if by_hand else None)
+            if not idx.set_shelf(move["video_id"], move["to"], hand_seq=move["seq"] if by_hand else None,
+                                 preserve_others=not by_hand, expected=(move["from"], move["from_seq"])):
+                skipped.append({"video_id": move["video_id"], "reason": "Moved again since, so it stays."})
+                continue
             done.append(move)
             if not _shelf_sync_one(rows[move["video_id"]], move["to"], True if by_hand else None):
                 files_behind.append(move["video_id"])
@@ -6763,11 +6870,11 @@ def _row_url(row: dict) -> str | None:
     return meta.get("url") if isinstance(meta, dict) else None
 
 
-def _shelf_undo_moves(batch: dict) -> tuple[int, list]:
+def _shelf_undo_moves(batch: dict) -> tuple[int, list, list]:
     """Put a batch's moves back, newest first. A save moved again since
     (by hand, in another batch or by an agent) stays where it is now."""
     idx = _get_index()
-    restored, skipped = 0, []
+    restored, skipped, files_behind = 0, [], []
     for move in reversed(batch.get("moves") or []):
         video_id = move.get("video_id") or ""
         row = idx.get_yoink(video_id)
@@ -6780,10 +6887,14 @@ def _shelf_undo_moves(batch: dict) -> tuple[int, list]:
             continue
         previous = move.get("from")
         before = int(move.get("from_seq") or 0)
-        idx.set_shelf(video_id, previous, hand_seq=before if "seq" in move else None)
-        _shelf_sync_one(row, previous, bool(before))
+        if not idx.set_shelf(video_id, previous, hand_seq=before if "seq" in move else None,
+                             restore_shelves=move.get("from_shelves"), expected=(move["to"], seq)):
+            skipped.append({"video_id": video_id, "reason": "Moved again since, so it stays."})
+            continue
+        if not _shelf_sync_one(row, previous, bool(before)):
+            files_behind.append(video_id)
         restored += 1
-    return restored, skipped
+    return restored, skipped, files_behind
 
 
 def _shelf_undo(batch_id: str | None = None) -> dict:
@@ -6797,10 +6908,11 @@ def _shelf_undo(batch_id: str | None = None) -> dict:
         if batch.get("undone"):
             return {"ok": False, "error": "That move was already undone.", "code": "already_undone"}
         shelf_router.mark_undoing(DATA_ROOT, batch["id"])
-        restored, skipped = _shelf_undo_moves(batch)
+        restored, skipped, files_behind = _shelf_undo_moves(batch)
         shelf_router.mark_undone(DATA_ROOT, batch["id"])
         _shelf_generation[0] += 1
-    return {"ok": True, "batch_id": batch["id"], "restored": restored, "skipped": skipped}
+    return {"ok": True, "batch_id": batch["id"], "restored": restored, "skipped": skipped,
+            **({"files_not_updated": files_behind} if files_behind else {})}
 
 
 def _shelf_last_undo() -> dict | None:
@@ -6909,7 +7021,7 @@ def _normalize_long_video_mode(value) -> str:
     mode = value.strip().lower()
     # The transcript-only modes are internal: a whole-show save puts them on
     # queue rows, and an Activity retry of one of its episodes sends one back.
-    if mode not in LONG_VIDEO_MODES and mode not in TRANSCRIPT_ONLY_MODES:
+    if mode not in LONG_VIDEO_MODES and mode not in TRANSCRIPT_ONLY_MODES and mode != "agent_light":
         raise ValueError(f"long_video_mode must be {_valid}")
     return mode
 
@@ -7061,7 +7173,14 @@ class _YouTubeCallLimiter:
                 self._condition.notify_all()
 
 
-_youtube_call_limiter = _YouTubeCallLimiter()
+_youtube_call_limiter = None
+
+
+def _get_youtube_pacer():
+    import capture_queue
+    gap = _read_settings().get("youtube_pace_seconds", 60)
+    gap = gap if type(gap) is int and 0 <= gap <= 900 else 60
+    return capture_queue.profile_pacer(DATA_ROOT, gap, os.environ.get("UOINK_TEST_PACER_CLOCK"))
 
 
 def _is_youtube_ytdlp_call(cmd: list[str]) -> bool:
@@ -7126,7 +7245,16 @@ def _youtube_network_slot(cancel_event):
                 backend._leases[key] = (lease[0], True, lease[2])
                 return True
 
-    with _youtube_call_limiter.slot(cancel_event, ready=resume):
+    if _youtube_call_limiter is not None:
+        slot = _youtube_call_limiter.slot(cancel_event, ready=resume)
+    else:
+        import capture_queue
+        group = getattr(capture_queue.local, "capture", None)
+        interactive = (group.get("interactive", False) if group else
+                       getattr(_live_extract_local, "key", None) is not None)
+        slot = _get_youtube_pacer().request(interactive=interactive, ready=resume,
+                                            check=lambda: _raise_if_cancelled(cancel_event))
+    with slot:
         _raise_if_cancelled(cancel_event)
         yield
 
@@ -7142,6 +7270,12 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
     playlist jobs pass a per-job Event so `/jobs/<id>/cancel` can terminate
     the active yt-dlp/ffmpeg process instead of waiting for a long timeout.
     """
+    import capture_queue
+    group = getattr(capture_queue.local, "capture", None)
+    if cancel_event is None:
+        cancel_event = group.get("cancel_event") if group else None
+        if cancel_event is None:
+            cancel_event = getattr(globals().get("_live_extract_local"), "cancel_event", None)
     def run():
         _raise_if_cancelled(cancel_event)
         # AS-02: persist an unresolved child-launch intent BEFORE spawning so a
@@ -7247,7 +7381,11 @@ def _run_subprocess(cmd: list[str], *, cancel_event: threading.Event | None = No
                 # Every YouTube bot check (details, captions, audio) counts
                 # toward the cooldown, whichever step met it.
                 if _is_youtube_bot_check(e):
+                    if group and "--skip-download" in cmd:
+                        group["caption_refused"] = True
                     _note_youtube_bot_check()
+                elif endpoints := _youtube_429_endpoints(e):
+                    _get_youtube_pacer().refused("rate_limited", captions="media" not in endpoints)
                 raise
     return run()
 
@@ -7329,7 +7467,7 @@ def _extract_generic_transcript(metadata: dict) -> list[dict]:
 
 def _fetch_metadata(url: str, *,
                     cancel_event: threading.Event | None = None,
-                    resolve_url=None) -> dict:
+                    resolve_url=None, light=False) -> dict:
     """Single yt-dlp call that returns the full metadata blob without
     downloading the video. Used to derive the folder slug, fill the corpus
     header, and seed the thumbnail URL. resolve_url is a test injection.
@@ -7348,8 +7486,13 @@ def _fetch_metadata(url: str, *,
             url, user_agent=page_extractor._USER_AGENT)
     else:
         url = source_subscriptions.check_public_http_url(url)
+    options = []
+    if light:
+        options.extend(["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error"])
+        if _is_youtube_ytdlp_call([*YTDLP_CMD, url]):
+            options.extend(["--extractor-args", "youtube:skip=hls,dash"])
     cp = _run_subprocess(
-        [*YTDLP_CMD, "--dump-single-json", "--no-download", "--", url],
+        [*YTDLP_CMD, *options, "--dump-single-json", "--no-download", "--", url],
         cancel_event=cancel_event,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -7602,10 +7745,8 @@ def _replace_comments_section(yoink_path: Path, body: str) -> None:
 
 
 def _shape_comment_for_sidecar(c: dict) -> dict:
-    """Pick the fields a downstream consumer actually wants. yt-dlp's raw
-    comment objects carry a lot of internal cruft (parent ids, author
-    channel ids, thumbnails) that bloats the sidecar without value."""
-    return {
+    """Keep reply links and explicit uploader flags without storing author IDs."""
+    shaped = {
         "id": c.get("id"),
         "timestamp": c.get("timestamp"),
         "author": c.get("author"),
@@ -7616,6 +7757,12 @@ def _shape_comment_for_sidecar(c: dict) -> dict:
         "is_favorited": bool(c.get("is_favorited")),
         "reply_count": c.get("reply_count") or 0,
     }
+    parent = c.get("parent")
+    if isinstance(parent, str) and parent != "root" and re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", parent):
+        shaped["parent"] = parent
+    if type(c.get("author_is_uploader")) is bool:
+        shaped["author_is_uploader"] = c["author_is_uploader"]
+    return shaped
 
 
 def _update_sidecar_comments(output_folder: Path, comments: list | None,
@@ -8629,9 +8776,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
         info_files = list(output_folder.glob("*_yoink_comments.info.json"))
         if not info_files:
             log.warning("comments info.json not found for %s", url)
-            _replace_comments_section(yoink_path,
-                "*Comments could not be retrieved.*")
-            _update_sidecar_comments(output_folder, [], "unavailable")
+            _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
             _start_hook_after_comments()
             return
         info = json.loads(info_files[0].read_text(encoding="utf-8"))
@@ -8650,6 +8795,10 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
         shaped_comments = [_shape_comment_for_sidecar(c) for c in ranked]
         _replace_comments_section(yoink_path, _render_comments(ranked))
         _update_sidecar_comments(output_folder, shaped_comments, "fetched")
+        top_file = output_folder / "top-comments.json"
+        if top_file.is_file() and not top_file.is_symlink():
+            # A light save left its top 20 here; refresh it from this fetch.
+            _atomic_write_text(top_file, json.dumps(shaped_comments[:20], indent=2, ensure_ascii=False))
         _start_hook_after_comments()
         _start_comment_intelligence_thread(output_folder, yoink_path, shaped_comments)
         log.info("comments appended to %s (%d of %d)",
@@ -8657,17 +8806,30 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
     except subprocess.CalledProcessError as e:
         machine_error_detail(e)
         log.warning("comments yt-dlp failed: %s", _error_summary(e))
-        _replace_comments_section(yoink_path,
-            "*Comments are disabled on this video.*")
-        _update_sidecar_comments(output_folder, [], "disabled")
+        _comments_fetch_failed(output_folder, yoink_path, "*Comments are disabled on this video.*", "disabled")
         _start_hook_after_comments()
     except Exception as e:
         machine_error_detail(e)
         log.warning("comments worker crashed: %s", type(e).__name__)
-        _replace_comments_section(yoink_path,
-            "*Comments could not be retrieved.*")
-        _update_sidecar_comments(output_folder, [], "unavailable")
+        _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
         _start_hook_after_comments()
+
+
+def _comments_fetch_failed(output_folder: Path, yoink_path: Path, note: str, status: str) -> None:
+    """Record a failed comments fetch. Comments a light save already holds
+    stay in the sidecar and corpus; only a successful refetch replaces them."""
+    held = None
+    with _sidecar_update_lock:
+        try:
+            held = json.loads((output_folder / f"{output_folder.name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    held = held.get("comments") if isinstance(held, dict) else None
+    if isinstance(held, list) and held:
+        _update_sidecar_comments(output_folder, held, "fetched")
+        return
+    _replace_comments_section(yoink_path, note)
+    _update_sidecar_comments(output_folder, [], status)
 
 
 def _start_comments_thread(url: str, output_folder: Path,
@@ -8693,7 +8855,8 @@ def _build_yoink_md(metadata: dict, url: str, entries: list, shots: list,
                     cap_warning: str | None = None,
                     shot_times: list[int] | None = None,
                     media_sections: str | None = None,
-                    transcript_note: str | None = None, skip_comments: bool = False) -> str:
+                    transcript_note: str | None = None, skip_comments: bool = False,
+                    light_comments: list | None = None) -> str:
     """Produce the v1 corpus markdown. Comments section is a placeholder
     that the background worker rewrites once the fetch completes.
     ``media_sections`` (Phase 6 BC-2) is the shared media renderer's
@@ -8736,10 +8899,8 @@ def _build_yoink_md(metadata: dict, url: str, entries: list, shots: list,
     parts.append("")
 
     # Thumbnail
-    parts.append("## Thumbnail")
-    parts.append("")
-    parts.append("![Thumbnail](thumbnail.jpg)")
-    parts.append("")
+    if light_comments is None:
+        parts.extend(["## Thumbnail", "", "![Thumbnail](thumbnail.jpg)", ""])
 
     # Description
     parts.append("## Description")
@@ -8809,8 +8970,11 @@ def _build_yoink_md(metadata: dict, url: str, entries: list, shots: list,
     parts.append("## Top Comments")
     parts.append("")
     parts.append(COMMENTS_START_MARK)
-    parts.append("*Lite captures skip comments.*" if skip_comments else
-                 "*Fetching comments... they'll appear here when ready.*")
+    if light_comments is None:
+        parts.append("*Lite captures skip comments.*" if skip_comments else
+                     "*Fetching comments... they'll appear here when ready.*")
+    else:
+        parts.append(_render_comments(light_comments).rstrip() if light_comments else "*No comments available.*")
     parts.append(COMMENTS_END_MARK)
     parts.append("")
     parts.append("---")
@@ -8855,8 +9019,8 @@ CAPTIONS_BOT_CHECK_COOLDOWN = "captions_bot_check_cooldown"
 
 # YouTube bot-check cooldown. This many bot checks inside the window start a
 # cooldown; while it lasts, Uoink skips the caption request and transcribes
-# locally instead of hammering YouTube. State is per process, so isolated
-# installs and test runs never share it.
+# locally instead of hammering YouTube. The shared pacer stores the
+# production cooldown for each profile.
 YOUTUBE_BOT_CHECK_HIT_LIMIT = 3
 YOUTUBE_BOT_CHECK_WINDOW_SEC = 15 * 60
 YOUTUBE_BOT_CHECK_COOLDOWN_SEC = 30 * 60
@@ -8868,6 +9032,9 @@ _youtube_bot_check_clock = time.monotonic  # replaced by a fake clock in tests
 
 def _note_youtube_bot_check() -> None:
     """Count one YouTube bot-check hit; start the cooldown on the third."""
+    if _youtube_bot_check_clock is time.monotonic:
+        _get_youtube_pacer().refused("bot_check")
+        return
     global _youtube_bot_check_until
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
@@ -8887,6 +9054,14 @@ def _note_youtube_bot_check() -> None:
 
 def _youtube_bot_check_status() -> dict:
     """{active, until, hits, seconds_left} for /health and the dashboard."""
+    if _youtube_bot_check_clock is time.monotonic:
+        pacer = _get_youtube_pacer()
+        status = pacer.status()
+        active = status["reason"] == "bot_check"
+        until = status["until"] if active else None
+        return {"active": active, "until": datetime.fromtimestamp(until, timezone.utc).isoformat(timespec="seconds")
+                if active else None, "hits": YOUTUBE_BOT_CHECK_HIT_LIMIT if active else status["hits"],
+                "seconds_left": max(0, int(until - pacer.clock())) if active else 0}
     global _youtube_bot_check_until
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
@@ -8923,7 +9098,10 @@ def _fetch_video_subtitles(url: str, output_folder: Path, *,
         return CAPTIONS_BOT_CHECK_COOLDOWN
     try:
         url = source_subscriptions.check_public_http_url(url)
-        cmd = [*YTDLP_CMD, "--skip-download", *yt_extract.caption_args(track, text_only),
+        options = (["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error",
+                    "--extractor-args", "youtube:skip=hls,dash"]
+                   if long_video_mode == "agent_light" else [])
+        cmd = [*YTDLP_CMD, *options, "--skip-download", *yt_extract.caption_args(track, text_only),
                "-o", str(output_folder / f"{prefix}.%(ext)s"), "--", url]
         done = _run_subprocess(
             cmd,
@@ -9076,12 +9254,12 @@ def _source_published_at(metadata: dict) -> str | None:
 
 
 def _source_facts(metadata: dict) -> dict:
-    """{published_at, description} for a capture's sidecar, from the
-    source's own metadata. Either is None when the source does not give it."""
+    """Publish date, description and any replay peaks present in the capture metadata."""
+    from youtube_metadata import replay_fields
     text = metadata.get("description")
     description = (text.strip()[:_SOURCE_DESCRIPTION_MAX_CHARS]
                    if isinstance(text, str) and text.strip() else None)
-    return {"published_at": _source_published_at(metadata), "description": description}
+    return {"published_at": _source_published_at(metadata), "description": description, **replay_fields(metadata)}
 
 
 def _video_capture_source(url: str) -> str:
@@ -9256,7 +9434,8 @@ def _schedule_publication_retry(folder: Path, sidecar: dict, corpus_path: Path, 
         "sidecar": sidecar,
         "metadata_id": metadata.get("id"),
         "metadata": {key: value for key, value in metadata.items()
-                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles")},
+                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles")
+                     and not (sidecar.get("long_video_mode") == "agent_light" and key == "comments")},
         "sidecar_sha256": (None if missing_sidecar else
                            hashlib.sha256(sidecar_path.read_bytes()).hexdigest()),
         "entries": entries,
@@ -9306,9 +9485,9 @@ def _finish_publication_retry(folder: Path, sidecar: dict, corpus_path: Path, re
             })
         except Exception as exc:
             log.warning("incremental index call site failed: %s", exc)
-    if sidecar.get("long_video_mode") not in TRANSCRIPT_ONLY_MODES:
+    if sidecar.get("long_video_mode") not in (*TRANSCRIPT_ONLY_MODES, "agent_light"):
         _start_entity_extraction_thread(folder, sidecar.get("video_id"), sidecar)
-    if sidecar.get("long_video_mode") not in (LONG_VIDEO_MODE_LITE, *TRANSCRIPT_ONLY_MODES):
+    if sidecar.get("long_video_mode") not in (LONG_VIDEO_MODE_LITE, *TRANSCRIPT_ONLY_MODES, "agent_light"):
         _start_comments_thread(sidecar["url"], folder, corpus_path, metadata, record.get("entries"))
     # A failed save preserves downloads. Only a successful publication may
     # remove the exact unretained inputs; never glob or touch changed files.
@@ -9388,13 +9567,21 @@ def _retry_publication_one() -> bool:
     folder = Path(record["folder"])
     started_at = _now_iso()
     job_id = _make_job_id() if record.get("pending_id") is not None else None
-    with _manual_extraction_ownership(url) as ownership:
+    from contextlib import nullcontext
+    worker = nullcontext()
+    if record.get("pending_id") is not None:
+        from source_subscriptions import CaptureLock
+        worker = CaptureLock.try_acquire(DATA_ROOT, "pending-worker-video")
+        if worker is None:
+            return False
+    with worker, _manual_extraction_ownership(url) as ownership:
         if not ownership.ok:
             return False  # Waiting for ownership does not spend the retry.
         # Another process may have settled this receipt while we waited.
         if queue.is_settled(receipt_id):
             return False
         error = None
+        requeued = False
         obsolete = False
         failure_code = "publication_failed"
 
@@ -9471,10 +9658,17 @@ def _retry_publication_one() -> bool:
                 # The download handed off to this receipt. Complete its queue
                 # row before reporting success, so retry-now cannot download
                 # an already published capture again.
-                if not _get_index().mark_pending_succeeded(
-                        record["pending_id"], None if superseded else job_id,
-                        expected_status="publishing"):
+                settled = _get_index().mark_pending_succeeded(
+                    record["pending_id"], None if superseded else job_id,
+                    expected_status="publishing",
+                    published={"item_id": sidecar.get("video_id"),
+                               "light": sidecar.get("long_video_mode") == "agent_light"},
+                    transcript_reader=_research_library_transcript)
+                if not settled:
                     raise RuntimeError("download queue row changed during publication")
+                # A full request that only produced a light capture waits for
+                # its full pass (or has ended light_only); this publication is not that save.
+                requeued = isinstance(settled, str)
         except Exception as exc:
             error = f"Capture publication retry failed: {exc}. Files kept in {folder}."
             log.warning("%s", error)
@@ -9499,7 +9693,7 @@ def _retry_publication_one() -> bool:
             # interrupted. Activity still gets this attempt's real outcome;
             # that later pass then finds this newer job and leaves it alone.
             log.warning("publication retry %s outcome could not be saved: %s", receipt_id, exc)
-        if superseded:
+        if superseded or requeued:
             return True
         # Another attempt records its job after releasing capture ownership,
         # so one can land at any point up to here (during settlement too).
@@ -9524,6 +9718,96 @@ def _retry_publication_one() -> bool:
                 log.warning("publication retry could not unlink pending #%s: %s",
                             record["pending_id"], exc)
     return True
+
+
+def _light_transcript(url, folder, metadata, entries, reason, cancel_event):
+    """Get local ASR audio only after checking the existing ASR settings and model."""
+    if reason in (CAPTIONS_BOT_CHECK, CAPTIONS_BOT_CHECK_COOLDOWN, CAPTIONS_RATE_LIMITED):
+        return [], None, {"status": "skipped", "reason": reason}
+    spoken = [entry for entry in entries if entry[2].strip()]
+    return _resolve_video_transcript(
+        spoken, None, metadata.get("duration"), url=url, audio_only_dir=folder,
+        cancel_event=cancel_event,
+        asr_titles=(metadata.get("channel") or metadata.get("uploader"), metadata.get("title")))
+
+
+def _light_comments(metadata, url=None, cancel_event=None, captions_reason=None):
+    comments = metadata.get("comments")
+    # An extractor without a request limit may include comment previews in
+    # metadata. Keep those without ever asking it to crawl the comment pages.
+    refused = captions_reason in (CAPTIONS_BOT_CHECK, CAPTIONS_BOT_CHECK_COOLDOWN, CAPTIONS_RATE_LIMITED)
+    if (not comments and url and not refused and metadata.get("comment_count") != 0
+            and _is_youtube_ytdlp_call([*YTDLP_CMD, url]) and not _youtube_bot_check_cooldown_active()):
+        # Keep comments best-effort. yt-dlp's comment pass replaces the source
+        # comment_count with the retrieved count, so it must not supply metadata.
+        try:
+            admitted = source_subscriptions.check_public_http_url(url)
+            done = _run_subprocess(
+                [*YTDLP_CMD, "--skip-download", "--no-check-formats", "--no-write-thumbnail",
+                 "--ignore-no-formats-error", "--write-comments", "--no-write-info-json",
+                 "--extractor-args", "youtube:skip=hls,dash;comment_sort=top;max_comments=20,20,0,0",
+                 "--print", "%(comments)j", "--", admitted],
+                cancel_event=cancel_event, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", timeout=COMMENTS_TIMEOUT_SEC)
+            comments = json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError, source_subscriptions.ServiceError) as exc:
+            log.warning("light comments unavailable: %s", type(exc).__name__)
+    rows = (c for c in comments if isinstance(c, dict) and c.get("text")) if isinstance(comments, list) else ()
+    ranked = sorted(rows, key=lambda c: c.get("like_count") or 0, reverse=True)
+    return [_shape_comment_for_sidecar(c) for c in ranked[:20]]
+
+
+def _light_existing_capture(url, folder, row, metadata, cancel_event):
+    """Add missing words/comments without replacing a published capture or its media."""
+    sidecar_path = Path(row["sidecar_path"])
+    corpus = Path(row["corpus_path"])
+    sidecar = read_checked_json(DESKTOP_ROOT, sidecar_path)
+    reason = None
+    if not _sidecar_has_words(sidecar) and not sidecar.get("pending_transcript_review"):
+        with tempfile.TemporaryDirectory(prefix=".asr-", dir=folder) as temp:
+            stage = Path(temp)
+            entries, kind, reason = _capture_caption_entries(
+                url, stage, metadata, metadata.get("duration"), long_video_mode="agent_light",
+                cancel_event=cancel_event)
+            entries, source, fallback = _light_transcript(url, stage, metadata, entries, reason, cancel_event)
+            if (fallback or {}).get("stopped"):
+                raise _transcription_stalled_error(folder, fallback)
+            # Refresh both the stored reason and the corpus note when a retry
+            # confirms that a track is absent or gets a different refusal.
+            from capture_queue import CAPTION_RETRIES
+            prior = sidecar.get("captions_skipped_reason")
+            changed_retry = (sidecar.get("long_video_mode") == "agent_light" and prior != reason
+                             and not sidecar.get("held_transcript_lines")
+                             and ((isinstance(prior, str) and prior in CAPTION_RETRIES)
+                                  or reason in CAPTION_RETRIES))
+            if entries or changed_retry:
+                _transcript_backfill_apply(dict(row, folder=str(folder), url=url), entries, source,
+                                           fallback, reason, kind, identity_held=True)
+                sidecar = read_checked_json(DESKTOP_ROOT, sidecar_path)
+    comments = (sidecar.get("comments") or [])[:20] or _light_comments(metadata, url, cancel_event, reason)
+    if comments:
+        _atomic_write_text(checked_path(DESKTOP_ROOT, folder / "top-comments.json"),
+                           json.dumps(comments, indent=2, ensure_ascii=False))
+        if sidecar.get("long_video_mode") == "agent_light" and not sidecar.get("comments"):
+            _update_sidecar_comments(folder, comments, "fetched")
+            _replace_comments_section(corpus, _render_comments(comments))
+    # Also index an older capture's newly verified facts on a re-save.
+    from library_lookup import video_capture_facts
+    facts = video_capture_facts(sidecar)
+    if comments:
+        facts["has_supporting_content"] = True
+    with _get_index().write_transaction() as conn:
+        # An older row can hold empty or broken JSON; every reader treats that as {}.
+        conn.execute("UPDATE yoinks SET metadata_json=json_patch("
+                     "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
+                     "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
+                     (json.dumps(facts), row["video_id"], str(sidecar_path)))
+    with open_regular(DESKTOP_ROOT, corpus) as stream:
+        md = stream.read()
+    from library_lookup import saved_video_fields
+    return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
+            "video_slug": folder.name, "yoink_md": md, "corpus_md_paste": None,
+            "topic": sidecar.get("topic"), "requested_long_video_mode": "agent_light", **saved_video_fields(sidecar)}
 
 
 @uoink_usage.capture(lambda url, *args, **kwargs: {"youtube": "youtube", "twitter": "x"}.get(_detect_platform_from_url(url), "other"))
@@ -9560,7 +9844,11 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
     Returns a dict with folder, yoink_md (current text), screenshot_count,
     title, video_slug, caption_count.
     """
+    if cancel_event is None:
+        import capture_queue
+        cancel_event = capture_queue.current_cancel_event() or getattr(globals().get("_live_extract_local"), "cancel_event", None)
     requested_long_video_mode = _normalize_long_video_mode(long_video_mode)
+    light = requested_long_video_mode == "agent_light"
     if (_platform.sys.platform == "darwin" and _platform.mac_bundle_contents() is not None
             and not _normalize_video_url(url)[0]):
         raise ValueError("video URL invalid")
@@ -9568,7 +9856,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
     if metadata is None:
         if phase_callback:
             phase_callback("metadata")
-        metadata = _fetch_metadata(url, cancel_event=cancel_event)
+        metadata = _fetch_metadata(url, cancel_event=cancel_event, **({"light": True} if light else {}))
     else:
         url = source_subscriptions.check_public_http_url(url)
     # 3.18.0: an X video's Description is the post's whole text (X only).
@@ -9597,6 +9885,13 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "metadata", "Already in your library, so this transcript-only save left it as it was.")
     output_folder, existing = _prepare_video_capture_folder(
         output_folder, url, metadata, refresh_existing=refresh_existing)
+    if light and existing:
+        return _light_existing_capture(url, output_folder, existing, metadata, cancel_event)
+    previous_light = {}
+    if existing:
+        from library_lookup import is_light_capture
+        if is_light_capture(existing):
+            previous_light = read_checked_json(DESKTOP_ROOT, Path(existing["sidecar_path"]))
     # A new capture has only its ownership claim. Refreshes keep previous
     # artifacts until generation and the file swap have succeeded.
     refreshing = any(p.name != ".capture-source.json" for p in output_folder.iterdir())
@@ -9659,7 +9954,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
     is_lite = requested_long_video_mode == LONG_VIDEO_MODE_LITE
     # Whole-show capture: captions (or local ASR on the audio alone) and no
     # media download, screenshots, comments or channel context.
-    transcript_only = requested_long_video_mode in TRANSCRIPT_ONLY_MODES
+    transcript_only = light or requested_long_video_mode in TRANSCRIPT_ONLY_MODES
     if is_lite:
         interval = max(interval, LITE_SHOT_INTERVAL_SEC)
     long_video_chunks = (
@@ -9706,7 +10001,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             f"about every {spacing}, and skipped the comments "
             "fetch. Re-yoink in full mode for dense screenshots and comments."
         )
-    if transcript_only:
+    if light:
+        notes.append("Light save: full transcript and up to 20 top comments.")
+    elif transcript_only:
         notes.append("Transcript-only save: no video download, screenshots, "
                      "comments or channel details.")
 
@@ -9755,6 +10052,11 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         if pending_id is not None and not _get_index().mark_pending_publishing(pending_id):
             _raise_if_cancelled(cancel_event)
             raise RuntimeError("download queue row changed before publication")
+        import capture_queue
+        if capture_queue.current_cancel_event() is not None and pending_id is None:
+            begin_files = getattr(_get_index(), "begin_capture_files", None)
+            if begin_files and not begin_files(video_id):
+                raise ExtractionPhaseError("save", "Already saved in the library.")
         publication_started = True
 
     def publication_failed(error: Exception, *, missing_sidecar: bool = False) -> None:
@@ -9828,6 +10130,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             cached_metadata = {
                 key: value for key, value in metadata.items()
                 if key not in ("formats", "requested_formats", "automatic_captions", "subtitles")
+                and not (light and key in ("comments", "thumbnails", "requested_downloads"))
             }
             _atomic_write_text(asset_folder / "metadata.json",
                                json.dumps(cached_metadata, indent=2, ensure_ascii=False))
@@ -9837,7 +10140,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 raise
 
         # Thumbnail (best-effort; absence shouldn't fail the extraction).
-        if not (finish_on_disk and any(asset_folder.glob("thumbnail.*"))):
+        if not light and not (finish_on_disk and any(asset_folder.glob("thumbnail.*"))):
             _download_thumbnail(metadata, asset_folder, cancel_event=cancel_event)
 
         # Full mode downloads one low-res media file; chunked mode downloads
@@ -9929,9 +10232,17 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
 
         if phase_callback:
             phase_callback("transcript")
-        entries, caption_kind, captions_skipped_reason = _capture_caption_entries(
-            url, asset_folder, metadata, duration, long_video_mode=effective_long_video_mode,
-            cancel_event=cancel_event, reuse=reused_media)
+        held_transcript = previous_light.get("transcript") if previous_light else None
+        if held_transcript and _sidecar_has_words(previous_light):
+            entries = [(cue["start"], cue["end"], cue["text"]) for cue in held_transcript]
+            caption_kind = previous_light.get("caption_kind")
+            captions_skipped_reason = previous_light.get("captions_skipped_reason")
+        else:
+            held_transcript = None
+            entries, caption_kind, captions_skipped_reason = _capture_caption_entries(
+                url, asset_folder, metadata, duration, long_video_mode=effective_long_video_mode,
+                cancel_event=cancel_event, reuse=reused_media)
+            entries = [entry for entry in entries if entry[2].strip()]
         # Only a captions 429 counts as "refused" for the ASR fallback and the
         # retry pacing; a bot check or cooldown is recorded by its own reason.
         captions_refused = captions_skipped_reason == CAPTIONS_RATE_LIMITED
@@ -10027,7 +10338,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                     "interval (current: %ds)." % interval
                 )
         shots = sorted(shots_dir.glob("shot_*.jpg"))
-        if refreshing and not shots:
+        if refreshing and not shots and not light:
             raise ExtractionPhaseError("screenshots", "Screenshot generation produced no images.")
         if not shot_times:
             shot_times = [i * interval for i in range(len(shots))]
@@ -10035,7 +10346,17 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         platform_caption_count = len(entries)
         if not entries and phase_callback:
             phase_callback("transcript")
-        if transcript_only:
+        if held_transcript:
+            transcript_source = previous_light.get("transcript_source")
+            asr_fallback = previous_light.get("asr_fallback")
+            if transcript_source != "captions":
+                platform_caption_count = 0
+        elif light:
+            entries, transcript_source, asr_fallback = _light_transcript(
+                url, asset_folder, metadata, entries, captions_skipped_reason, cancel_event)
+            if asr_fallback.get("stopped"):
+                raise _transcription_stalled_error(output_folder, asr_fallback)
+        elif transcript_only:
             try:
                 entries, transcript_source, asr_fallback = _transcript_only_entries(
                     url, asset_folder, effective_long_video_mode, entries, duration,
@@ -10070,7 +10391,10 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 # 3.19.1: stop as an unfinished save. The downloaded media and
                 # capture-not-finished.txt stay so Finish can try again.
                 raise _transcription_stalled_error(output_folder, asr_fallback)
-        entries, held_lines = _review_entries(entries, transcript_source == "asr", duration)
+        if held_transcript:
+            held_lines = previous_light.get("held_transcript_lines") or []
+        else:
+            entries, held_lines = _review_entries(entries, transcript_source == "asr", duration)
         if not shelf_hint:
             # One more routing pass now that the words spoken are known.
             topic = _reroute_with_transcript(topic, metadata, entries, url=url)
@@ -10146,7 +10470,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             "transcript_note": transcript_note,
             "duration_seconds": duration, "yoinked_at": yoinked_at,
         }
-        capture_seed["transcript"] = _transcript_entries_with_links(capture_seed, entries)
+        capture_seed["transcript"] = held_transcript or _transcript_entries_with_links(capture_seed, entries)
         media_sections = None
         try:
             import yt_extract as _yt_extract  # noqa: WPS433
@@ -10160,6 +10484,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             log.warning("media snapshot build skipped for %s: %s", asset_folder, e)
 
         # Build the corpus markdown.
+        light_comments = _light_comments(metadata, url, cancel_event, captions_skipped_reason) if light else []
         yoink_md = _build_yoink_md(
             metadata=metadata, url=url, entries=entries, shots=shots,
             interval=interval, channel_ctx=channel_ctx,
@@ -10169,20 +10494,35 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             media_sections=media_sections,
             transcript_note=transcript_note,
             skip_comments=effective_long_video_mode == LONG_VIDEO_MODE_LITE,
+            **({"light_comments": light_comments} if light else {}),
         )
-        if transcript_only:
+        if light_comments:
+            _atomic_write_text(asset_folder / "top-comments.json",
+                               json.dumps(light_comments, indent=2, ensure_ascii=False))
+        elif transcript_only and not light:
             # No comments worker runs for this save, so say so instead of
             # promising comments that never arrive.
             yoink_md = yoink_md.replace(
                 "*Fetching comments... they'll appear here when ready.*",
                 "*Skipped for a transcript-only save.*", 1)
+        # A full save after a light one shows the light save's comments until
+        # the comments worker replaces them (a failed refetch keeps them).
+        held_comments = [] if light else (previous_light.get("comments") or [])
+        if held_comments:
+            yoink_md = yoink_md.replace(
+                "*Fetching comments... they'll appear here when ready.*",
+                _render_comments(held_comments).rstrip(), 1)
         # Filename matches the folder's slug -- "kapathy-talk/kapathy-talk.md"
         # rather than "kapathy-talk/yoink.md" -- so the file is identifiable
         # outside its folder.
         yoink_path = asset_folder / ("c.md" if refreshing else corpus_name)
         _raise_if_cancelled(cancel_event)
+        if not refreshing and cancel_event is not None:
+            import capture_queue
+            if capture_queue.current_cancel_event() is not None:
+                begin_publication()
         _atomic_write_text(yoink_path, yoink_md)
-        hook_type_pending = _should_start_hook_type(metadata)
+        hook_type_pending = not light and _should_start_hook_type(metadata)
 
         # Structured JSON sidecar (STRAT). Same data the markdown carries but
         # in a machine-shaped form: future MCP server / programmatic tooling
@@ -10275,13 +10615,12 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                     for i, p in enumerate(shots)
                 ],
                 "channel_context": channel_ctx,
-                "comments": None,
+                "comments": light_comments if light else (held_comments or None),
                 # Lite recovery skips the comments fetch, so mark it skipped rather
                 # than leaving it "pending" forever (no worker will resolve it).
                 "comments_status": (
-                    "skipped"
-                    if effective_long_video_mode == LONG_VIDEO_MODE_LITE
-                    or transcript_only
+                    ("fetched" if light_comments else "unavailable") if light
+                    else "skipped" if effective_long_video_mode == LONG_VIDEO_MODE_LITE or transcript_only
                     else "pending"
                 ),
                 # Hook Type runs inside the comments worker, so lite mode (which
@@ -10307,8 +10646,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 # otherwise; the worker flips it to completed / failed.
                 "entity_extraction_status": (
                     "pending"
-                    if _anthropic_key_for_feature("entity_extraction_enabled")
-                    and not transcript_only
+                    if not transcript_only and _anthropic_key_for_feature("entity_extraction_enabled")
                     else "skipped"
                 ),
                 "entity_extraction_error": None,
@@ -10346,9 +10684,10 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                                         for part in p.relative_to(asset_folder).parts)]
             replacements = [published_names.get(relative, relative) for relative in staged_files]
             previous = set(replacements)
-            for pattern in ("video.*", "video-chunk-*.*", "screenshots/shot_*.jpg",
-                            "screenshots/chunk_*_shot_*.jpg", "transcript.txt"):
-                previous.update(p.relative_to(output_folder) for p in output_folder.glob(pattern))
+            if not light and not previous_light:
+                for pattern in ("video.*", "video-chunk-*.*", "screenshots/shot_*.jpg",
+                                "screenshots/chunk_*_shot_*.jpg", "transcript.txt"):
+                    previous.update(p.relative_to(output_folder) for p in output_folder.glob(pattern))
             shots_target = output_folder / "screenshots"
             if (shots_target.is_symlink()
                     or getattr(shots_target, "is_junction", lambda: False)()):
@@ -10698,7 +11037,7 @@ def _is_youtube_rate_limit(e: BaseException) -> bool:
     pre-Sprint-19 friendly_error string, and the retry worker uses the
     same predicate to decide between scheduled retries and immediate
     terminal failure."""
-    return "media" in _youtube_429_endpoints(e)
+    return getattr(e, "reason", None) == "rate_limited" or "media" in _youtube_429_endpoints(e)
 
 
 # Waits before media-429 retries 1, 2 and 3, measured from the last failure.
@@ -10786,6 +11125,13 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
         return {"code": permanent} if permanent else {}
     facts = {"code": code}
+    if _youtube_bot_check_clock is time.monotonic:
+        pacer = _get_youtube_pacer()
+        until = pacer.status()["until"]
+        seconds = max(0, int(until - pacer.clock())) if until else 0
+        if seconds:
+            facts["retry_after_seconds"] = seconds
+        return facts
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
         if _youtube_bot_check_until is not None and _youtube_bot_check_until > now:
@@ -10796,6 +11142,8 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
 def _youtube_block_detail(e: BaseException) -> str:
     if not _is_youtube_bot_check(e) or _is_youtube_rate_limit(e):
         return _youtube_rate_limit_detail(e)
+    if not isinstance(e, subprocess.CalledProcessError):
+        return "youtube_bot_check"
     for line in reversed(_subprocess_output(e).splitlines()):
         if line.startswith("ERROR:"):
             return "youtube_bot_check: " + _sanitize_error(line)
@@ -11454,8 +11802,7 @@ _CAPTURE_SOURCES = {
         "label": "Article / web page",
         "endpoint": "/extract/page",
         "payload_key": "url",
-        "note": "Works on allowed sites. Pages you haven't allowed yet "
-                "get an honest heads-up.",
+        "note": "Save the article text and its source link.",
     },
 }
 
@@ -11641,12 +11988,21 @@ def _suite_capture_tool_error(result) -> str:
 
 def _suite_capture_run_tool(name: str, key: str, canonical: str) -> dict:
     try:
-        result = _mcp_tools_module().call_tool(name, {key: canonical})
+        # Sibling apps keep to the listed sites on every hop and for the lead image.
+        with page_extractor.minimum_listed():
+            result = _mcp_tools_module().call_tool(name, _helper_capture_args(name, key, canonical))
     except Exception as exc:
         log.warning("suite capture: %s raised %s", name, type(exc).__name__)
         return {"ok": False, "error": "Uoink could not save this link."}
     return result if isinstance(result, dict) else {
         "ok": False, "error": "Uoink could not save this link."}
+
+
+def _helper_capture_args(name, key, url):
+    args = {key: url}
+    if name in ("uoink_video", "uoink_url") and _read_settings().get("agent_default_detail") == "light":
+        args["detail"] = "full"
+    return args
 
 
 def _suite_capture_settle(job_id: str, source: str, canonical: str, name: str, key: str):
@@ -12755,6 +13111,48 @@ def _session_folder(slug: str) -> Path:
     return Path(full)
 
 
+def _queue_session_wait(session_id, url, interval, video_id, pin, wait):
+    import capture_queue
+    now = datetime.now()
+    due = wait.retry_at(now)
+    with _session_lock():
+        session = _read_session(session_id)
+        if not session or session.get("status") == "cancelled":
+            return 409, {"ok": False, "session_id": session_id, "error": "Session is no longer available."}
+        try:
+            idx = _get_index()
+            pid, due, already = capture_queue.enqueue_session(
+                idx, session_id, url, interval, now.isoformat(timespec="seconds"), due, wait.reason)
+        except (OSError, sqlite3.Error):
+            log.exception("Could not queue the session save")
+            return 503, {"ok": False, "session_id": session_id, "retryable": True,
+                         "error": "Could not queue the session save."}
+        return 200, {
+            "ok": True, "queued": True, "already_queued": already, "pending_id": pid,
+            "session_id": session_id, "video_count": len(session.get("videos", [])),
+            "reason": "youtube_rate_limit" if wait.reason == "rate_limited" else "youtube_bot_check",
+            "retry_after": due, "retry_after_seconds": max(0, math.ceil((datetime.fromisoformat(due) - now).total_seconds())),
+            **(moments.add(idx, video_id, pin, pending_id=pid) if video_id else {}),
+        }
+
+
+def _copy_queued_session_video(source, target, url, video_id):
+    # Copy into a temporary sibling so a crash cannot expose half a member.
+    # Recovery can reuse a complete copy if the session file was still unwritten.
+    if target.exists():
+        _verify_video_capture_folder(target, url, {"id": video_id})
+        corpus = _resolve_corpus_path(target)
+        if not corpus or not corpus.is_file():
+            raise FileExistsError("The session copy is incomplete.")
+        return
+    if not _resolve_corpus_path(source):
+        raise FileNotFoundError("The saved video has no transcript.")
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        staged = Path(staging) / target.name
+        shutil.copytree(source, staged)
+        staged.rename(target)
+
+
 def _read_session(slug: str) -> dict | None:
     path = _session_folder(slug) / "session.json"
     try:
@@ -13339,10 +13737,16 @@ _CAPTURE_REF_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 def _live_extract_begin(url: str, capture_ref=None) -> None:
     """Start reporting this request thread's capture, waiting for its turn."""
+    import capture_queue
+    if capture_queue.current_cancel_event() is not None:
+        return
     ref = capture_ref if isinstance(capture_ref, str) and _CAPTURE_REF_RE.match(capture_ref) else None
-    key = uuid.uuid4().hex
+    key = "job_live_" + uuid.uuid4().hex
+    _live_extract_local.cancel_event = threading.Event()
     with _live_extracts_lock:
         _live_extracts[key] = {
+            "id": key,
+            "_cancel_event": _live_extract_local.cancel_event,
             "capture_ref": ref,
             "source_url": url,
             "phase": "waiting",
@@ -13365,6 +13769,7 @@ def _live_extract_phase(phase: str | None) -> None:
 def _live_extract_end() -> None:
     key = getattr(_live_extract_local, "key", None)
     _live_extract_local.key = None
+    _live_extract_local.cancel_event = None
     if key:
         with _live_extracts_lock:
             _live_extracts.pop(key, None)
@@ -13372,7 +13777,8 @@ def _live_extract_end() -> None:
 
 def _live_extracts_public() -> list[dict]:
     with _live_extracts_lock:
-        return sorted((dict(entry) for entry in _live_extracts.values()),
+        return sorted(({k: v for k, v in entry.items() if k != "_cancel_event"}
+                       for entry in _live_extracts.values()),
                       key=lambda entry: entry.get("started_at") or "")
 
 
@@ -13977,7 +14383,7 @@ class _ManualOwnership:
     checks before returning success; a partial publication or damaged
     sidecar is never ``reused=True``."""
     __slots__ = ("lock", "error", "already_captured", "completed_while_waiting",
-                 "conflict", "reused", "process_lock_held", "busy", "url", "same_link", "key")
+                 "conflict", "reused", "reused_light", "process_lock_held", "busy", "url", "same_link", "key")
     from threading import local as _thread_local
     from threading import Lock as _Lock
     from datetime import datetime as _datetime
@@ -13999,6 +14405,7 @@ class _ManualOwnership:
         self.completed_while_waiting = False
         self.conflict = None
         self.reused = None
+        self.reused_light = False
         self.process_lock_held = False
         self.busy = None
         self.url = None
@@ -14094,7 +14501,12 @@ class _ManualOwnership:
             self.conflict = (f"the library row for {video_id} records another video "
                              f"({persisted}); refusing to overwrite it")
             return
-        if existed_before:
+        import capture_queue
+        group = getattr(capture_queue.local, "capture", None) or {}
+        queued = group.get("pending_id") or getattr(capture_queue.local, "worker", False)
+        if queued and group.get("repair", {}).get(video_id) == (row.get("metadata_json"), row.get("yoinked_at")):
+            return
+        if existed_before and not queued:
             log.info("manual extraction of %s: corpus already held this video before the "
                      "request; the request re-extracts it deliberately", video_id)
             return
@@ -14106,12 +14518,17 @@ class _ManualOwnership:
             evidence = _source_service().publication_evidence_for_reuse(video_id)
         except Exception:
             evidence = None
-        if evidence is None or not evidence.complete:
-            if evidence is not None and evidence.conflict:
-                self.conflict = (f"the library row for {video_id} records another identity "
-                                 f"({evidence.reason}); refusing to overwrite it")
+        if evidence is not None and not evidence.complete and evidence.conflict:
+            self.conflict = (f"the library row for {video_id} records another identity "
+                             f"({evidence.reason}); refusing to overwrite it")
+            return
+        if queued and not group.get("session_id"):
+            group["existing"] = {"ok": True, "already_saved": True, "item_id": video_id,
+                                 "title": row.get("title")}
+        elif evidence is None or not evidence.complete:
             return
         self.completed_while_waiting = True
+        self.reused_light = meta.get("long_video_mode") == "agent_light"
         screenshots = 0
         try:
             with _get_index()._lock:
@@ -14203,14 +14620,28 @@ def _manual_extraction_ownership(url: str):
             # that finished while this request waited (or a conflict) answers now,
             # even when another capture takes the slot the moment it is free.
             ownership.recheck(video_id, ownership.corpus_row(video_id), existed_before=existed_before)
-        settled = ownership.conflict or (ownership.completed_while_waiting and ownership.reused)
+        # A full request may still need to upgrade the light capture it waited for.
+        settled = ownership.conflict or (ownership.completed_while_waiting and ownership.reused
+                                         and not getattr(ownership, "reused_light", False))
         with (ownership.process_slot(wait) if ownership.busy is None and not settled
               else contextlib.nullcontext()):
             if (ownership.lock is not None and video_id and ownership.busy is None
                     and not settled):
                 ownership.recheck(video_id, ownership.corpus_row(video_id),
                                   existed_before=existed_before)
-            yield ownership
+            import capture_queue
+            group = getattr(capture_queue.local, "capture", None)
+            if group is not None:
+                yield ownership
+                if (group["interactive"] and group["admitted"] and not group["refused"]
+                        and not group.get("clean_counted")):
+                    _get_youtube_pacer().clean_save()
+                    group["clean_counted"] = True
+            else:
+                with capture_queue.capture_scope(interactive=bool(getattr(live, "key", None))) as timing:
+                    yield ownership
+                    if timing["admitted"] and not timing["refused"]:
+                        _get_youtube_pacer().clean_save()
     finally:
         if ownership.lock is not None:
             _ServerCaptureBackend.release_identity(key, ownership.lock)
@@ -14262,10 +14693,16 @@ def _busy_reply(url: str, interval: int, long_video_mode: str, ownership) -> tup
     in the retry queue (that row), or another save holds the slot (queued)."""
     pending = getattr(ownership, "same_link", None)
     if pending:
-        return 200, {"ok": True, "queued": True, "already_queued": True,
-                     "pending_id": pending["pending_id"], "retry_after": pending.get("retry_after"),
-                     "reason": "capture_busy", "busy": ownership.busy,
-                     "message": "This link already waits in the retry queue. Run uoink queue to see it."}
+        idx = _get_index()
+        with idx.write_transaction() as db:
+            active = db.execute("SELECT 1 FROM capture_queue_rows WHERE pending_id=? AND status IN "
+                                "('pending','running','publishing')", (pending["pending_id"],)).fetchone()
+            if active:
+                idx.add_pending_shelf(db, pending["pending_id"], url, long_video_mode)
+                return 200, {"ok": True, "queued": True, "already_queued": True,
+                             "pending_id": pending["pending_id"], "retry_after": pending.get("retry_after"),
+                             "reason": "capture_busy", "busy": ownership.busy,
+                             "message": "This link already waits in the retry queue. Run uoink queue to see it."}
     if pending is False:
         # Another capture of this link (a playlist, a followed source) waits
         # for the slot: it saves this link, so no second queue row.
@@ -15136,8 +15573,19 @@ class _ServerCaptureBackend(source_subscriptions.CaptureBackend):
             with cls._identity_condition:
                 while key in cls._local_identities:
                     cls._identity_condition.wait()
-            lock = source_subscriptions.CaptureLock.acquire(
-                DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
+            import capture_queue
+            capture = getattr(capture_queue.local, "capture", None)
+            if capture and capture.get("cli"):
+                lock = source_subscriptions.CaptureLock.try_acquire(DATA_ROOT, key)
+                if lock is None:
+                    print("Waiting for another capture of this link.", file=sys.stderr, flush=True)
+                    started = time.monotonic()
+                    lock = source_subscriptions.CaptureLock.acquire(
+                        DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
+                    capture["waited"] += time.monotonic() - started
+            else:
+                lock = source_subscriptions.CaptureLock.acquire(
+                    DATA_ROOT, key, timeout=source_subscriptions.MANUAL_CAPTURE_LOCK_TIMEOUT_S)
             if lock is not None:
                 cls.register_identity(key, lock)
                 return lock
@@ -15225,6 +15673,11 @@ class _ServerCaptureBackend(source_subscriptions.CaptureBackend):
                 return source_subscriptions.CaptureOutcome(
                     "busy", code="manual_transcription_in_progress")
         else:
+            if _youtube_call_limiter is None:
+                pacer = _get_youtube_pacer()
+                if (pacer.status()["next_allowed_at"] > pacer.clock()
+                        or source_subscriptions.CaptureLock.in_use(DATA_ROOT, "youtube-network")):
+                    return source_subscriptions.CaptureOutcome("busy", code="youtube_pacing")
             if not _extract_lock.acquire(blocking=False):
                 return source_subscriptions.CaptureOutcome(
                     "busy", code="manual_capture_in_progress")
@@ -15493,7 +15946,8 @@ class _ServerCaptureBackend(source_subscriptions.CaptureBackend):
                 _platform.require_media()
                 incarnation = source_subscriptions.process_incarnation(DATA_ROOT)
                 self._pacing.owner = (self, start)
-                with source_subscriptions.capture_context(start_id, incarnation):
+                import capture_queue
+                with source_subscriptions.capture_context(start_id, incarnation), capture_queue.capture_scope():
                     metadata = _fetch_metadata(url)
                     title = metadata.get("title") or "Untitled"
                     topic = _route_topic(metadata, url=url)
@@ -15781,6 +16235,20 @@ def _find_job_for_start(start_id: str) -> dict | None:
     return None
 
 
+def _fetch_youtube_atom(url, headers):
+    import capture_queue
+    pacer = _get_youtube_pacer()
+    try:
+        with pacer.request(wait=False):
+            response = source_subscriptions.default_http_fetch(url, headers)
+            if response.status == 429:
+                retry = source_subscriptions._retry_after_ms(response.headers)
+                pacer.refused("rate_limited", retry / 1000 if retry is not None else None)
+            return response
+    except capture_queue.PacerWait as exc:
+        raise source_subscriptions.ServiceError(exc.reason, str(exc), retry_after_ms=exc.seconds * 1000) from exc
+
+
 def _source_service() -> "source_subscriptions.SourceSubscriptionService":
     """The one service instance behind HTTP, MCP, the dashboard and the tick."""
     global _source_service_instance
@@ -15788,6 +16256,7 @@ def _source_service() -> "source_subscriptions.SourceSubscriptionService":
         if _source_service_instance is None:
             _source_service_instance = source_subscriptions.SourceSubscriptionService(
                 index=_get_index(), backend=_ServerCaptureBackend(),
+                adapters=source_subscriptions.default_adapters(youtube_fetch=_fetch_youtube_atom),
                 instance_id=_source_instance_id(),
                 jitter=lambda: random.randint(0, 30_000))
         return _source_service_instance
@@ -16232,6 +16701,21 @@ _source_availability_lock = threading.Lock()
 _SOURCE_AVAILABILITY_STARTUP_GRACE_SEC = 10 * 60
 
 
+def _availability_fetch(method, url, headers, timeout, max_bytes):
+    if _detect_platform_from_url(url) != PLATFORM_YOUTUBE:
+        return source_availability.default_fetch(method, url, headers, timeout, max_bytes)
+    import capture_queue
+    pacer = _get_youtube_pacer()
+    try:
+        with pacer.request(wait=False):
+            response = source_availability.default_fetch(method, url, headers, timeout, max_bytes)
+            if response[0] == 429:
+                pacer.refused("rate_limited")
+            return response
+    except capture_queue.PacerWait as exc:
+        raise source_availability.HostBackoff from exc
+
+
 def _source_availability_tick() -> None:
     """Start at most one bounded check from the existing scheduler loop."""
     acquired = False
@@ -16249,7 +16733,7 @@ def _source_availability_tick() -> None:
 
         def _runner():
             try:
-                source_availability.run_once(idx)
+                source_availability.run_once(idx, fetch=_availability_fetch)
             except Exception:
                 log.exception("source availability check crashed")
             finally:
@@ -16593,7 +17077,7 @@ def _relay_handle_link(link: dict, base: str, token: str, tools) -> str:
                                         "Uoink doesn't support this kind of link yet.")
     name, key = capture_tools[route["source"]]
     try:
-        result = tools.call_tool(name, {key: route["canonical"]})
+        result = tools.call_tool(name, _helper_capture_args(name, key, route["canonical"]))
     except Exception as exc:
         attempts = retry.attempts + 1 if retry else 1
         if attempts >= RELAY_MAX_RAISES:
@@ -16814,6 +17298,13 @@ def _create_playlist_job(playlist: dict, interval: int) -> tuple[str, dict]:
 
 def _cancel_playlist_job(job_id: str) -> tuple[dict | None, str | None, int]:
     """Cancel a running async job. Returns (job, error, status)."""
+    if job_id.startswith("job_live_"):
+        with _live_extracts_lock:
+            live = _live_extracts.get(job_id)
+            if not live:
+                return None, "job not found", 404
+            live["_cancel_event"].set()
+            return {k: v for k, v in live.items() if k != "_cancel_event"}, None, 200
     with _jobs_lock:
         known = job_id in _jobs
     if not known:
@@ -17824,18 +18315,11 @@ def _playlist_worker(job_id: str):
     rate_limit_hits = 0
     last_failure_phase = None
 
+    import capture_queue
     try:
-        for v in videos:
+        for v in capture_queue.grouped_saves(videos):
             _raise_if_cancelled(cancel_event)
-            if per_video and PLAYLIST_SLEEP_SEC > 0:
-                _update_job(
-                    job_id,
-                    message=(
-                        f"Waiting {PLAYLIST_SLEEP_SEC:g}s before the next video "
-                        "to avoid YouTube rate limits."
-                    ),
-                )
-                _sleep_with_cancel(PLAYLIST_SLEEP_SEC, cancel_event)
+            # The metadata call below takes the same YouTube slot as interactive saves.
             idx = int(v.get("index") or (len(per_video) + 1))
             current = {
                 "index": idx,
@@ -17983,7 +18467,7 @@ def _playlist_worker(job_id: str):
                             f"for {backoff:g}s before continuing."
                         ),
                     )
-                    _sleep_with_cancel(backoff, cancel_event)
+                    _get_youtube_pacer().refused("rate_limited", backoff)
 
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -18276,7 +18760,11 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
 
 
 def _pending_with_long_video_mode(row: dict) -> dict:
+    import capture_queue
     shaped = dict(row)
+    shaped["queue_state"] = capture_queue.STATE.get(row.get("status"), row.get("status"))
+    if shaped.get("source") and shaped.get("status") == "pending":
+        shaped.update(reason=shaped.get("last_error_code"), last_error=None)
     if shaped.get("last_error") == PENDING_CAPTURE_BUSY:
         # 3.19.1: waiting for another save, not a refusal. The UI reads reason.
         shaped.update(reason=PENDING_CAPTURE_BUSY, last_error=None,
@@ -18292,16 +18780,17 @@ def _pending_with_long_video_mode(row: dict) -> dict:
     return shaped
 
 
-def _retry_pending_one() -> bool:
+def _retry_pending_one(source_class=None) -> bool:
     """One pass of the retry worker: pick the oldest pending row whose
     retry_after has arrived, attempt the extract, and update the queue
     accordingly. Returns True when a row was processed (regardless of
     outcome) so the caller can loop / log."""
     global _retry_pending_last_outcome
-    _retry_pending_last_outcome = (None, "idle")
+    if source_class in (None, "video"):
+        _retry_pending_last_outcome = (None, "idle")
     idx = _get_index()
     try:
-        row = idx.next_pending(_now_iso())
+        row = idx.next_pending(_now_iso(), source_class) if source_class else idx.next_pending(_now_iso())
     except Exception as e:
         log.warning("retry worker: next_pending failed: %s", e)
         return False
@@ -18310,14 +18799,17 @@ def _retry_pending_one() -> bool:
     pending_id = row["pending_id"]
     # Fail closed for every early return, cancellation or exception. Only a
     # successfully settled capture below may authorize a research burst.
-    _retry_pending_last_outcome = (pending_id, "failed")
+    if source_class in (None, "video"):
+        _retry_pending_last_outcome = (pending_id, "failed")
     url = row["url"]
     interval = row["interval_seconds"] or 30
     attempts_before = row["attempt_count"] or 0
     long_video_mode = _normalize_long_video_mode(
         row.get("long_video_mode") or _pending_long_video_mode(pending_id))
 
-    cancel_event = threading.Event()
+    import capture_queue
+    cancel_event = (capture_queue.RowCancellation(idx, pending_id=pending_id)
+                    if getattr(capture_queue.local, "worker", False) or row.get("source") else threading.Event())
     try:
         if not idx.mark_pending_running(pending_id, cancel_event=cancel_event):
             return False
@@ -18325,7 +18817,33 @@ def _retry_pending_one() -> bool:
         log.exception("retry worker: mark_pending_running failed")
         return False
 
+    repair_row = None
     try:
+        if not row.get("source") and getattr(capture_queue.local, "worker", False):
+            try:
+                match = capture_queue.saved_match(DATA_ROOT, url, video=True)
+            except OSError as exc:
+                log.warning("Retry worker could not check the library: %s", exc)
+                idx.defer_pending(pending_id, row["retry_after"])
+                return False
+            if match:
+                saved = idx.get_yoink(match["item_id"])
+                with idx.read_snapshot() as db:
+                    requested = idx.pending_capture_shelves(db, pending_id)
+                needs_words = capture_queue.requires_transcript(row, DATA_ROOT, pending_id) and not _research_library_transcript(match["item_id"])
+                if not needs_words and not capture_queue.needs_refresh(
+                        match, saved, requested, "light" if long_video_mode == "agent_light" else "full"):
+                    return capture_queue.finish_row(idx, pending_id, match, transcript_reader=_research_library_transcript)
+                repair_row = saved
+        if row.get("source"):
+            with capture_queue.capture_scope() as timing:
+                timing["pending_id"] = pending_id
+                timing["session_id"] = row.get("session_id")
+                timing["cancel_event"] = cancel_event
+                ok = capture_queue.settle(sys.modules[__name__], idx, row)
+                if timing["admitted"] and not timing["refused"] and idx.pending_status(pending_id) == "succeeded":
+                    _get_youtube_pacer().clean_save()
+                return ok
         log.info("retry worker: attempting pending #%d (attempt %d): %s",
                  pending_id, attempts_before + 1, url)
         started_at = _now_iso()
@@ -18375,12 +18893,17 @@ def _retry_pending_one() -> bool:
                 return True
             # AS-03 (run AT-4): the capture this row waited behind completed;
             # reuse it, no fetch, no second acquisition.
-            result = ownership.reused if (ownership.completed_while_waiting
-                                          and ownership.reused) else None
+            repair_needed = repair_row and idx.get_yoink(repair_row["video_id"]) == repair_row
+            if ownership.completed_while_waiting and ownership.reused and capture_queue.requires_transcript(row, DATA_ROOT, pending_id):
+                repair_needed = repair_needed or not _research_library_transcript(ownership.reused.get("video_id"))
+            result = ownership.reused if (not repair_needed and ownership.completed_while_waiting
+                                          and ownership.reused and (long_video_mode == "agent_light"
+                                          or not getattr(ownership, "reused_light", False))) else None
             try:
                 if result is None:
                     _platform.require_media()
-                    metadata = _fetch_metadata(url, cancel_event=cancel_event)
+                    metadata = _fetch_metadata(url, cancel_event=cancel_event,
+                                               **({"light": True} if long_video_mode == "agent_light" else {}))
                     _raise_if_cancelled(cancel_event)
                     live_state = _detect_live_state(metadata)
                     if live_state in (LIVE_STATE_LIVE, LIVE_STATE_UPCOMING, LIVE_STATE_POST_LIVE):
@@ -18411,8 +18934,12 @@ def _retry_pending_one() -> bool:
                                              phase_callback=phase_cb, pending_id=pending_id,
                                              cancel_event=cancel_event)
             except BaseException as e:
+                import capture_queue
                 if cancel_event.is_set():
                     return True
+                if isinstance(e, capture_queue.PacerWait):
+                    idx.defer_pending(pending_id, e.retry_at(datetime.now()))
+                    return False
                 if getattr(e, "capture_result", None):
                     # End the download queue's responsibility explicitly. The
                     # receipt carries pending_id and owns one local save retry;
@@ -18534,10 +19061,31 @@ def _retry_pending_one() -> bool:
         settled = None
         try:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
-            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected)
+            published = None
+            if isinstance(result, dict) and result.get("long_video_mode"):
+                item_id = result.get("video_id")
+                if not item_id and result.get("video_slug"):
+                    row = idx.get_by_slug(result["video_slug"])
+                    item_id = row["video_id"] if row else None
+                if item_id:
+                    published = {"item_id": item_id,
+                                 "light": result["long_video_mode"] == "agent_light"}
+            elif isinstance(result, dict) and result.get("video_id"):
+                # A reused capture carries its id but not its mode: read the row.
+                from library_lookup import is_light_capture
+                reused = idx.get_yoink(result["video_id"])
+                if reused:
+                    published = {"item_id": result["video_id"], "light": is_light_capture(reused)}
+            settled = idx.mark_pending_succeeded(pending_id, job_id, expected_status=expected,
+                                                 published=published, transcript_reader=_research_library_transcript)
         except Exception:
             log.exception("retry worker: mark_pending_succeeded failed")
         if settled is False or cancel_event.is_set():
+            return True
+        if isinstance(settled, str):
+            # The save stayed light: the row waits for its full pass with its
+            # shelves, or ended light_only after its tries.
+            log.info("retry worker: pending #%d %s", pending_id, settled)
             return True
         _record_single_extract_job(url, started_at, result=result, job_id=job_id)
         _pending_long_video_mode(pending_id, remove=True)
@@ -18551,6 +19099,9 @@ def _retry_pending_one() -> bool:
             _retry_pending_last_outcome = (pending_id, outcome)
         return True
     finally:
+        stop = getattr(capture_queue.local, "stop", None)
+        if stop is not None and stop.is_set():
+            idx.defer_pending(pending_id, row["retry_after"])
         idx.release_pending_cancel_event(pending_id, cancel_event)
         import shelf_router
         shelf_router.forget_hints(DATA_ROOT, [url], finished_only=True)
@@ -18575,7 +19126,7 @@ def _retry_pending_wait(delay: int, consecutive: int, expected_pending_id: int |
     started = clock()
     sleep(delay)
     if delay == _RESEARCH_RETRY_PAUSE_SEC:
-        next_row = _get_index().next_pending(_now_iso())
+        next_row = _get_index().next_pending(_now_iso(), "video")
         active = research.active_research_pending_ids(DATA_ROOT)
         next_id = next_row["pending_id"] if next_row else None
         eligible = next_id in active and active[next_id] is not True
@@ -18605,10 +19156,11 @@ def _start_retry_pending_thread() -> None:
             except Exception:
                 log.exception("publication retry worker pass crashed")
             try:
-                _retry_pending_one()
+                import capture_queue
+                capture_queue.worker_pass(sys.modules[__name__])
                 active = (research.active_research_pending_ids(DATA_ROOT)
                           if _retry_pending_last_outcome[1] == "succeeded" else {})
-                next_row = _get_index().next_pending(_now_iso()) if active else None
+                next_row = _get_index().next_pending(_now_iso(), "video") if active else None
                 delay, consecutive = _retry_pending_delay(
                     _retry_pending_last_outcome, consecutive, active, next_row)
                 if delay == _RESEARCH_RETRY_PAUSE_SEC:
@@ -18623,6 +19175,8 @@ def _start_retry_pending_thread() -> None:
                 log.exception("retry worker pacing check failed")
                 time.sleep(_RETRY_POLL_INTERVAL_SEC)
 
+    import capture_queue
+    capture_queue.start_text_workers(sys.modules[__name__])
     threading.Thread(
         target=_runner, name="retry-pending", daemon=True).start()
 
@@ -18972,7 +19526,7 @@ def _library_search(idx, *, q: str | None, filters: dict, kind: str | None,
     for column in ("channel", "platform", "source_type", "author", "topic", "hook_type"):
         value = filters.get(column)
         if value:
-            clauses.append(f"{index.facet_column(column)} = ?")
+            clauses.append(index.facet_filter(column))
             params.append(value)
     types = _LIBRARY_KINDS.get(kind or "", ())
     if types:
@@ -19041,7 +19595,10 @@ def _library_search(idx, *, q: str | None, filters: dict, kind: str | None,
             # A MATCH expression FTS5 still rejects reads as no matches.
             idx._search_error(error, q, "library search")
             return {"total": 0, "results": [], **mode_info}
+    from shelf_router import capture_shelves
     rows = [dict(r) for r in rows]
+    for row in rows:
+        row["shelves"] = capture_shelves(row.get("topic") or "Uncategorized", row.get("metadata_json"))
     return {"total": int(cnt["n"]) if cnt else 0,
             "results": idx._search_passages(rows, q, match) if q and passages else rows,
             **mode_info}
@@ -19089,6 +19646,59 @@ def _midframe_path(folder: Path, sidecar: dict, duration_seconds) -> Path | None
     if len(timed) >= 3:
         return timed[len(timed) // 2][1]
     return None
+
+
+def _add_library_match_times(idx, rows, query):
+    """Give the dashboard a cue link without changing a passage's citation bounds.
+
+    Resolve only verbatim matches in current, timed clip projections. Older
+    indexes, word-only matches and unverified spans keep the clip start.
+    """
+    phrase = " ".join((query or "").split())
+    if not phrase or len(phrase) > 512:
+        return
+    pattern = re.compile(r"(?<![\w'])" + re.escape(phrase) + r"(?![\w'])", re.I)
+    targets = {}
+    for row in rows:
+        clip = row.get("passage") or {}
+        if (row.get("passage_verified") is not True or clip.get("timing") != "source_cues"
+                or type(clip.get("clip_id")) is not int):
+            continue
+        hit = pattern.search(clip.get("text") or "")
+        if hit:
+            targets[clip["clip_id"]] = (row, hit.start())
+    if not targets:
+        return
+    try:
+        # One page lookup, never a transcript or sidecar read per search hit.
+        with idx.search_read() as db:
+            clips = db.execute(
+                "SELECT c.clip_id,c.video_id,c.start,c.end,c.text,c.speaker_spans_json "
+                "FROM clips c JOIN media_depth m ON m.video_id=c.video_id AND m.media_revision=c.media_revision "
+                "WHERE c.clip_id IN (" + ",".join("?" for _ in targets) + ") "
+                "AND length(c.speaker_spans_json)<=131072", list(targets)).fetchall()
+    except sqlite3.Error:
+        return
+    for clip_id, video_id, start, end, text, raw in clips:
+        row, at = targets[clip_id]
+        clip = row["passage"]
+        if (video_id != row["video_id"] or text != clip["text"]
+                or start != clip.get("start") or end != clip.get("end")):
+            continue  # Replaced between reads.
+        try:
+            spans = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(spans, list):
+            continue
+        for span in spans:
+            if not isinstance(span, dict):
+                continue
+            lo, hi, seconds = span.get("text_start"), span.get("text_end"), span.get("start")
+            if (type(lo) is int and type(hi) is int and 0 <= lo <= at < hi <= len(text)
+                    and type(seconds) in (int, float) and start <= seconds < end):
+                row["match_seconds"] = seconds
+                break
 
 
 def _enrich_yoink_rows(idx, rows: list[dict]) -> list[dict]:
@@ -19295,11 +19905,105 @@ _SAVES_BACKOFF = (60, 300, 900)
 _saves_capture_lock = threading.Lock()
 
 
+_X_REPAIR_LOCK_WAIT_SEC = 5
+
+
+def _x_save_lock_key(tweet_id) -> str:
+    return f"x-thread:{int(tweet_id)}"
+
+
+def _x_repair_identity_lock(row):
+    url = x_text_repair._url_of(row)
+    tweet_id = x_extractor.tweet_id_from_url(url)
+    if not tweet_id and row.get("sidecar_path"):
+        sidecar = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"]))
+        tweet_id = x_extractor.tweet_id_from_url(x_text_repair._url_of({}, sidecar))
+    if not x_extractor.is_post_id(tweet_id):
+        raise ValueError("The saved X post has no status ID.")
+    lock = source_subscriptions.CaptureLock.acquire(
+        DATA_ROOT, _x_save_lock_key(tweet_id), timeout=_X_REPAIR_LOCK_WAIT_SEC)
+    if lock is None:
+        raise source_subscriptions.CaptureOwnershipUnavailable("Another save of this X post is still running.")
+    return lock
+
+
+def _extract_and_save_x_thread(url, options, *, topic=None):
+    """Hold the post's lock from before the first request through the thread write."""
+    tweet_id = x_extractor.tweet_id_from_url(url)
+    if not x_extractor.is_post_id(tweet_id):
+        return x_extractor.extract_x_thread(url, **options), None
+    lock = source_subscriptions.CaptureLock.try_acquire(DATA_ROOT, _x_save_lock_key(tweet_id))
+    if lock is None:
+        raise source_subscriptions.CaptureOwnershipUnavailable(
+            "Another save of this X post is still running. Try again in a moment.")
+    with lock:
+        result = x_extractor.extract_x_thread(url, **options)
+        if not result.get("ok") or result.get("source_type") == x_article_extractor.SOURCE_TYPE:
+            return result, None
+        return result, _persist_x_thread(result, topic=topic)
+
+
 def _persist_x_thread(result: dict, *, topic: str | None = None):
-    return page_extractor.persist_page_yoink(
-        _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
-        source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
-        topic_classifier=_route_topic)
+    """Merge and write the thread while the caller holds its cross-process lock."""
+    tweet_id = x_extractor.tweet_id_from_url(result.get("url") or "")
+    with _corpus_update_lock:
+        existing_url, saved = _saved_x_thread(tweet_id)
+        if existing_url and existing_url != result.get("url"):
+            result["url"] = existing_url  # same item, even if the handle's spelling changed
+        try:
+            fuller = x_extractor.keep_fuller(result, saved)
+        except Exception:  # an odd earlier save never blocks a new one
+            log.warning("x thread re-save: earlier save not merged", exc_info=True)
+            fuller = result
+        if fuller is not result:
+            result.clear()
+            result.update(fuller)
+        return page_extractor.persist_page_yoink(
+            _get_index(), result, topic=topic, data_root=DESKTOP_ROOT,
+            source_type=x_extractor.SOURCE_TYPE, subfolder="X", slug_prefix="x",
+            topic_classifier=_route_topic)
+
+
+def _x_save_completeness(result: dict) -> dict:
+    """The keys an X post save answers with to say how complete it is:
+    text_cut_off (null, or the reader's {reason, open_url}), cut_off_reason,
+    posts_saved, later_posts_checked and a plain notice (null when whole)."""
+    return {"text_cut_off": result.get("text_cut_off") or None,
+            "cut_off_reason": result.get("cut_off_reason"),
+            "posts_saved": result.get("posts_saved", result.get("tweets_captured", 0)),
+            "later_posts_checked": bool(result.get("later_posts_checked")),
+            "notice": result.get("notice")}
+
+
+def _saved_x_thread(tweet_id) -> tuple[str | None, dict | None]:
+    """(link, sidecar) of the x_thread item already saved for this post id,
+    or (None, None). Found by the post id, so a handle spelled another way
+    still reaches the same item."""
+    if not x_extractor.is_post_id(tweet_id):
+        return None, None
+    try:
+        with _get_index().read_snapshot() as conn:
+            rows = conn.execute(
+                "SELECT video_id, metadata_json, sidecar_path FROM yoinks WHERE source_type=? "
+                "AND deleted_at IS NULL AND metadata_json LIKE ? ORDER BY yoinked_at",
+                (x_extractor.SOURCE_TYPE, f"%/status/{tweet_id}%")).fetchall()
+        for row in rows:
+            try:
+                url = json.loads(row["metadata_json"] or "{}").get("url")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not isinstance(url, str) or x_extractor.tweet_id_from_url(url) != str(tweet_id):
+                continue
+            if row["video_id"] != "x_" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:11]:
+                continue
+            try:
+                saved = read_checked_json(DESKTOP_ROOT, Path(row["sidecar_path"])) if row["sidecar_path"] else None
+            except Exception:  # an unreadable earlier save keeps its item, not its text
+                saved = None
+            return url, saved if isinstance(saved, dict) else None
+    except Exception:
+        log.warning("x thread re-save: earlier save not found", exc_info=True)
+    return None, None
 
 
 def _persist_x_article(result: dict, *, topic: str | None = None):
@@ -19316,17 +20020,19 @@ def _x_fxtwitter_kwargs(settings: dict) -> dict:
     return {"fxtwitter": True} if settings.get("fxtwitter_enrichment_enabled") is True else {}
 
 
-def _fxtwitter_switch_on() -> bool:
+def _fxtwitter_switch_on(*, thread=False) -> bool:
     """The user's FxTwitter switch, read fresh from settings."""
     try:
-        return (_read_settings() or {}).get("fxtwitter_enrichment_enabled") is True
+        settings = _read_settings() or {}
+        return settings.get("fxtwitter_enrichment_enabled") is True and (
+            not thread or settings.get("fxtwitter_thread_lookup") is True)
     except Exception:
         return False
 
 
 # x_extractor reads this before every FxTwitter request, whatever its
 # caller asked for, so turning the switch off stops requests at once.
-x_extractor.set_fxtwitter_gate(_fxtwitter_switch_on)
+x_extractor.set_fxtwitter_gate(_fxtwitter_switch_on, lambda: _fxtwitter_switch_on(thread=True))
 
 
 def _clean_dom_post(value) -> dict | None:
@@ -19420,10 +20126,8 @@ def _x_cut_off_detail(sidecar: dict) -> dict | None:
         if isinstance(title, str) and title.strip():
             out["title"] = title.strip()[:200]
         return out
-    marker = sidecar.get("x_text")
-    if isinstance(marker, dict) and (
-            (marker.get("long_post") and marker.get("text_completeness") != "complete")
-            or marker.get("quote_complete") is False):
+    from uoink_core.x_evidence import marker_cut_off
+    if marker_cut_off(sidecar.get("x_text")):
         tweet_id = x_extractor.tweet_id_from_url(str(sidecar.get("url") or ""))
         if tweet_id:
             return {"reason": "long_post", "open_url": f"https://x.com/i/status/{tweet_id}"}
@@ -19440,7 +20144,8 @@ def _get_x_text_repair_job():
         if _x_text_repair_job is None:
             _x_text_repair_job = x_text_repair.RepairJob(
                 data_root=DATA_ROOT, index_getter=_get_index, fxtwitter_getter=_fxtwitter_switch_on,
-                corpus_lock=_corpus_update_lock, persist_article=_persist_x_article)
+                corpus_lock=_corpus_update_lock, identity_lock=_x_repair_identity_lock,
+                persist_article=_persist_x_article)
         return _x_text_repair_job
 
 
@@ -19482,6 +20187,46 @@ def _x_note_fields(video_id) -> dict:
         return {}
 
 
+def _serve_capture(handler, method, body):
+    """Keep each HTTP caller's shelf through routing, queueing and publication."""
+    if not isinstance(body, dict):
+        return method(body)
+    from contextlib import nullcontext
+    import shelf_router
+    requested = body.get("shelf")
+    with shelf_router.capture_hints(DATA_ROOT, body.get("url")) if requested else nullcontext():
+        status, reply = _handler_reply(handler, method, body)
+        if reply.get("ok") and not reply.get("queued"):
+            idx = _get_index()
+            item_id = reply.get("video_id")
+            row = idx.get_yoink(item_id) if item_id else idx.get_by_slug(reply.get("video_slug") or "")
+            if row and not row.get("deleted_at"):
+                item_id = row["video_id"]
+                if requested:
+                    with shelf_router.locked(DATA_ROOT):
+                        hint = shelf_router.hint_entry(DATA_ROOT, body.get("url"))
+                        if hint and hint["by_hand"] and shelf_router.shelf_key(hint["shelf"]) == shelf_router.shelf_key(
+                                shelf_router.clean_shelf_name(requested)):
+                            with idx.write_transaction() as db:
+                                idx.add_capture_shelves(db, item_id, [hint["shelf"]])
+                current = idx.get_yoink(item_id)
+                if current:
+                    names = shelf_router.capture_shelves(current["topic"], current["metadata_json"])
+                    if requested or len(names) > 1:
+                        if not idx.sync_capture_shelves(item_id, root=DESKTOP_ROOT):
+                            reply["files_not_updated"] = [item_id]
+                    reply.update(shelf=current["topic"], shelves=names)
+        return handler._send_json(status, reply)
+
+
+def _reuse_capture_shelf(body, kinds, *, light=False):
+    if not body.get("shelf"):
+        return None
+    from library_lookup import reuse_for_shelf
+    return reuse_for_shelf(_get_index(), DATA_ROOT, DESKTOP_ROOT, body.get("url"),
+                           _canonical_shelf(body["shelf"]), kinds, light=light)
+
+
 def _capture_x_video(handler, body: dict, url: str) -> tuple[int, dict]:
     try:
         status, video = _handler_reply(handler, handler._handle_extract, dict(body, url=url))
@@ -19511,22 +20256,44 @@ def _capture_x_post_any(handler, body: dict) -> tuple[int, dict]:
             return _handler_reply(handler, handler._handle_extract, body)
         return status, text
     saved = {k: text.get(k) for k in ("video_id", "title", "tweets_captured")}
+    # 3.20: the text save says how complete it is, also beside a saved video.
+    saved.update({k: text[k] for k in ("text_cut_off", "cut_off_reason", "posts_saved",
+                                       "later_posts_checked", "notice") if k in text})
     video_url = x_extractor.video_post_url(text.get("metadata"), body["url"])
     if video_url:
         video_status, video = _capture_x_video(handler, body, video_url)
         if video.get("ok") is True and not video.get("queued"):
             return video_status, dict(video, x_text=saved)
+        if video.get("ok") is False and not video.get("queued"):
+            # The text row is already committed. Preserve the failed second
+            # half without reindexing its text or rewriting its sidecar.
+            with _get_index().write_transaction() as conn:
+                conn.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json, '$.video_failed', json('true')) "
+                             "WHERE video_id=? AND deleted_at IS NULL", (text["video_id"],))
         # The clipboard copy repeats the note with screenshots inlined.
         text = dict(text, video={k: v for k, v in video.items() if k != "corpus_md_paste"})
     return status, {**_x_note_fields(text.get("video_id")), **text}
 
 
-def _capture_hn_thread(body):
+def _capture_hn_thread(body, *, actor=page_extractor.ACTOR_AGENT):
     url = body["url"]
+    refusal = page_extractor.dispatch_refusal(url)
+    if refusal:
+        return 403, refusal
     shelf, error = _shelf_from_body(body)
     if error:
         return 400, {"ok": False, "error": error}
-    result = hn_extractor.extract_hn_thread(url)
+    refusal = page_extractor.page_site_policy(_get_index(), actor=actor).admit(url)
+    if refusal:
+        return 403, refusal
+    # Policy first: a blocked or unlisted source is refused even when saved.
+    if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("hn_thread",))):
+        _remember_capture_shelf(saved["url"], shelf, by_hand=True)
+        return 200, saved
+    with page_extractor._agent_fetch_slot(actor) as available:
+        if not available:
+            return 429, page_extractor.busy_result(url)
+        result = hn_extractor.extract_hn_thread(url)
     if not result.get("ok"):
         return 400, result
     try:
@@ -19579,8 +20346,8 @@ def _saves_capture_one(now=None) -> bool:
                 # A bookmarked post that is cut off, or only links to an X
                 # Article, keeps what X gave (marked cut off) unless the
                 # FxTwitter opt-in can fetch the rest.
-                result = x_extractor.extract_x_thread(
-                    item["url"], **_x_fxtwitter_kwargs(_read_settings() or {}))
+                result, video_id = _extract_and_save_x_thread(
+                    item["url"], _x_fxtwitter_kwargs(_read_settings() or {}), topic=folder)
                 if result.get("ok") and result.get("source_type") == x_article_extractor.SOURCE_TYPE:
                     video_id = page_extractor.persist_page_yoink(
                         _get_index(), result, data_root=DESKTOP_ROOT,
@@ -19588,7 +20355,6 @@ def _saves_capture_one(now=None) -> bool:
                         subfolder="X", slug_prefix="x-article",
                         topic=folder, topic_classifier=_route_topic)
                 elif result.get("ok"):
-                    video_id = _persist_x_thread(result, topic=folder)
                     if video_id:
                         _save_x_video_poster(video_id, result)
                 else:
@@ -19663,7 +20429,20 @@ def _research_ytsearch(query: str, n: int) -> dict:
 def _research_library_search(query: str, limit: int) -> list[dict]:
     # Obtain the shared index in this worker; search_mode and get_yoink use
     # the Index's locked methods/snapshots rather than a raw shared connection.
-    rows = _get_index().search_mode(query, limit, mode="auto", passages=False)["results"]
+    idx = _get_index()
+    # This report quotes timed transcripts. Keep text-only results in normal
+    # Library search, but do not spend the research shortlist on them.
+    untimed = {"note"} | {kind for kind, skipped in _HEALTH_NOT_APPLICABLE.items()
+                           if "transcript" in skipped}
+    page = idx.search_mode(query, limit, mode="auto", passages=False)
+    rows = [row for row in page["results"] if row.get("source_type") not in untimed]
+    # Refill once, in the index's order. Bound the work even on a huge library.
+    offset = len(page["results"])
+    remaining = min(200, page.get("total") or 0) - offset
+    if 0 < offset and len(rows) < limit and remaining > 0:
+        more = idx.search_mode(query, remaining, mode="auto", offset=offset, passages=False)
+        rows.extend(row for row in more["results"] if row.get("source_type") not in untimed)
+    rows = rows[:limit]
     out = []
     for row in rows:
         try:
@@ -19676,6 +20455,8 @@ def _research_library_search(query: str, limit: int) -> list[dict]:
             "video_id": row.get("video_id"), "title": row.get("title"),
             "channel": row.get("channel"),
             "duration": row.get("duration_seconds") or metadata.get("duration_seconds") or metadata.get("duration"),
+            "view_count": metadata.get("view_count"),
+            "channel_follower_count": metadata.get("channel_follower_count"),
             "source_url": row.get("source_url") or metadata.get("source_url"),
             "url": row.get("url") or metadata.get("url"),
             "enclosure_url": (metadata.get("enclosure_url") or metadata.get("audio_url")
@@ -19697,10 +20478,17 @@ def _research_start(args: dict) -> dict:
 def _research_discover(args: dict) -> dict:
     args = research.normalize_discovery(args)
     run = research.load_run(DATA_ROOT, args["run_id"])
-    collected = research.collect(
-        run, args["queries"], args["per_query"],
-        fetchers={"library": _research_library_search, "youtube": _research_ytsearch},
-        consented_kinds=_read_settings().get("research_network_sources", []))
+    from youtube_metadata import configured_client
+    import capture_queue
+    with capture_queue.tracked_job(sys.modules[__name__], run["scope"]["question"], "research") as job:
+        collected = research.collect(
+            run, args["queries"], args["per_query"],
+            fetchers={"library": _research_library_search, "youtube": _research_ytsearch,
+                      "youtube_metadata_client": configured_client},
+            consented_kinds=_read_settings().get("research_network_sources", []),
+            cancelled=job["cancel_event"].is_set)
+        if job["cancel_event"].is_set():
+            return {"ok": False, "code": "cancelled", "error": "Research stopped."}
     # Fetches hold no run/store lock. Reload inside this run's merge lock so
     # concurrent discoveries keep each other's candidates and query history.
     with research.run_lock(args["run_id"]):
@@ -19719,6 +20507,9 @@ def _research_discover(args: dict) -> dict:
             now=datetime.fromisoformat(now.replace("Z", "+00:00")))
         run["candidates"] = result["candidates"]
         run["candidates_pool"] = result.pop("candidates_pool")
+        if "filter_counts" in result:
+            # Preserve the pre-cap tally. The saved shortlist cannot reconstruct it.
+            run["filter_counts"] = result["filter_counts"]
         run["discover_calls"].append({"queries": args["queries"], "timestamp": now,
                                       "per_query": args["per_query"]})
         research.save_run(DATA_ROOT, run)
@@ -21263,6 +22054,21 @@ class Handler(BaseHTTPRequestHandler):
                     and bool(self.headers.get("Host")) and self._host_allowed())
         return self._is_allowed_extension_origin(origin)
 
+    def _page_capture_actor(self) -> str:
+        """Classify browser requests. Native token holders can forge HTTP headers."""
+        headers = getattr(self, "headers", None) or {}
+        host = headers.get("Host", "")
+        origin = headers.get("Origin", "")
+        if not host or not origin or not self._host_allowed():
+            return page_extractor.ACTOR_AGENT
+        if self._is_allowed_extension_origin(origin):
+            return page_extractor.ACTOR_USER
+        site = headers.get("Sec-Fetch-Site", "").lower()
+        if (site in ("", "same-origin") and origin.lower() == "http://" + host.lower()
+                and self._is_dashboard_origin()):
+            return page_extractor.ACTOR_USER
+        return page_extractor.ACTOR_AGENT
+
     def _is_local_diagnose_request(self) -> bool:
         """Preserve the splash's existing key-readiness classification only.
 
@@ -21522,6 +22328,7 @@ class Handler(BaseHTTPRequestHandler):
                 "library": _library_health_payload(),
                 # YouTube bot-check cooldown: {active, until, hits, seconds_left}.
                 "youtube_bot_check": _youtube_bot_check_status(),
+                "youtube_pacer": _get_youtube_pacer().status(),
                 **({"capabilities": _platform.platform_capabilities()}
                    if _platform.sys.platform == "darwin" else {}),
             })
@@ -22138,9 +22945,15 @@ class Handler(BaseHTTPRequestHandler):
         Always 200: an unsupported URL is a valid answer, not an error."""
         raw = (parse_qs(urlparse(self.path).query).get("url") or [""])[0]
         result = _classify_capture_url(raw)
-        if result.get("source") in _SUITE_CAPTURE_PAGE_SOURCES:
-            result["needs_allow"] = not page_extractor.host_is_allowed(
-                _get_index(), result["canonical"])
+        if result.get("source") in _SUITE_CAPTURE_PAGE_SOURCES or result.get("source") == "hn_thread":
+            refusal = (page_extractor.dispatch_refusal(result["canonical"])
+                       or page_extractor.page_site_policy(
+                           _get_index(), actor=self._page_capture_actor()).admit(result["canonical"]))
+            # Adding the site fixes these two; a blocked or private address it does not.
+            result["needs_allow"] = bool(refusal and not refusal.get("settings_unreadable")
+                                         and refusal["code"] in ("host_not_allowed", "port_not_allowed"))
+            if refusal:
+                result["refusal"] = refusal["code"]
         self._send_json(200, result)
 
     def _handle_suite_capture(self, body):
@@ -22827,8 +23640,13 @@ class Handler(BaseHTTPRequestHandler):
         handle = (body.get("handle") or "").strip()
         if not handle:
             return self._send_json(400, {"ok": False, "error": "handle required"})
+        import capture_queue
         try:
-            result = channels.verify_channel(_get_index(), handle)
+            with _get_youtube_pacer().request(interactive=True):
+                result = channels.verify_channel(_get_index(), handle)
+        except capture_queue.PacerWait as exc:
+            return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
+                                         "error": str(exc)})
         except Exception as e:
             log.exception("/channels/verify failed")
             return self._send_json(500, {"ok": False, "error": str(e)})
@@ -24148,8 +24966,11 @@ class Handler(BaseHTTPRequestHandler):
     #   POST /writing/style-anchors/<id>/remove  -> delete
 
     def _writing_url_fetcher(self):
-        """A dashboard save authorizes this one style reference."""
-        return lambda url: _extract_page_to_prose(url, enforce_allowlist=False)
+        """A dashboard save authorizes this one style reference. Any other
+        token holder gets the agent rules."""
+        user = self._page_capture_actor() == page_extractor.ACTOR_USER
+        actor = page_extractor.ACTOR_USER if user else page_extractor.ACTOR_AGENT
+        return lambda url: _extract_page_to_prose(url, enforce_allowlist=not user, actor=actor)
 
     def _handle_writing_style_anchors_list(self):
         if not self._require_token():
@@ -24586,6 +25407,9 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._send_json(400, {"ok": False,
                                           "error": "json object required"})
+        if self._page_capture_actor() != page_extractor.ACTOR_USER:
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Change the list of sites in the dashboard."})
         action = body.get("action")
         action = action.strip().lower() if isinstance(action, str) else ""
         pattern = body.get("url_pattern")
@@ -24619,8 +25443,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False,
                                           "error": "json object required"})
         url = (body.get("url") or "").strip()
+        refusal = page_extractor.dispatch_refusal(url)
+        if refusal:
+            return self._send_json(403, refusal)
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
+        actor = self._page_capture_actor()
         render_mode = (body.get("render_mode")
                          or page_extractor.RENDER_MODE_JS).strip().lower()
         include_screenshot = bool(body.get("include_screenshot", True))
@@ -24634,20 +25462,26 @@ class Handler(BaseHTTPRequestHandler):
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
+        if render_mode in (page_extractor.RENDER_MODE_STATIC, page_extractor.RENDER_MODE_JS) and body.get("shelf") and (
+                saved := _reuse_capture_shelf(body, ("page",))):
+            return self._send_json(200, saved)
         try:
+            idx = _get_index()
+            policy = page_extractor.page_site_policy(idx, actor=actor)
             result = page_extractor.extract_page(
-                _get_index(), url,
+                idx, url,
                 render_mode=render_mode,
                 include_screenshot=include_screenshot,
                 follow_links_depth=follow_depth,
-                enforce_allowlist=True)
+                enforce_allowlist=True,
+                actor=actor, policy=policy)
         except Exception as e:
             log.exception("/extract/page failed")
-            return self._send_json(500, {"ok": False, "error": str(e)})
+            return self._send_json(500, {"ok": False, "error": "Uoink could not fetch this page."})
 
         if not result.get("ok"):
-            # Allowlist denial returns 403; other validation errors 400.
-            if result.get("code") == "host_not_allowed":
+            # Allowlist or block-list denial returns 403; other validation errors 400.
+            if result.get("code") in ("host_not_allowed", "host_blocked"):
                 return self._send_json(403, result)
             return self._send_json(400, result)
 
@@ -24667,8 +25501,8 @@ class Handler(BaseHTTPRequestHandler):
         # of a split with %LOCALAPPDATA%.
         try:
             video_id = page_extractor.persist_page_yoink(
-                _get_index(), result, topic=shelf, data_root=DESKTOP_ROOT,
-                topic_classifier=_route_topic)
+                idx, result, topic=shelf, data_root=DESKTOP_ROOT,
+                topic_classifier=_route_topic, actor=actor, policy=policy)
             result["video_id"] = video_id
         except Exception as e:
             log.warning("/extract/page persist failed: %s", e)
@@ -24687,16 +25521,29 @@ class Handler(BaseHTTPRequestHandler):
         /extract/page. The tab supplies the text. The helper can fetch a
         same-site lead image for the Library thumbnail."""
         url = page_extractor.normalize_page_url(str((body or {}).get("url") or ""))
+        refusal = page_extractor.dispatch_refusal(url) if url else None
+        if refusal:
+            return self._send_json(403, refusal)
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
-        if url and not page_extractor.host_is_allowed(_get_index(), url):
-            return self._send_json(403, page_extractor.host_not_allowed_result(url))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
+        actor = self._page_capture_actor()
+        idx = _get_index()
+        policy = page_extractor.page_site_policy(idx, actor=actor)
+        if url:
+            # Same site rules as /extract/page. The tab supplied the text, so
+            # nothing is fetched here, but refused addresses are never saved.
+            # The helper does not look the name up: a public name that
+            # resolves to a private address is the browser's page, not a fetch.
+            refusal = policy.admit(url)
+            if refusal:
+                status = 403 if refusal["code"] in ("host_not_allowed", "host_blocked") else 400
+                return self._send_json(status, refusal)
         result = page_dom_capture.build_extract_result(body)
         if not result.get("ok"):
             return self._send_json(400, result)
         try:
             video_id = page_extractor.persist_page_yoink(
-                _get_index(), result, data_root=DESKTOP_ROOT, topic_classifier=_route_topic)
+                idx, result, data_root=DESKTOP_ROOT, topic_classifier=_route_topic, actor=actor, policy=policy)
         except Exception as e:
             log.warning("/extract/page/dom persist failed: %s", e)
             video_id = None
@@ -24849,6 +25696,18 @@ class Handler(BaseHTTPRequestHandler):
         """Validate, save any secrets, then apply the rest under _settings_lock.
         The lock is never held while saving a secret: a credential call can
         wait on an OS prompt, and every settings read (/health too) takes it."""
+        if (any(key in body for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"))
+                and self._page_capture_actor() != page_extractor.ACTOR_USER):
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Only the owner can change the page capture rules."})
+        if (any(key in body for key in ("fxtwitter_enrichment_enabled", "fxtwitter_thread_lookup"))
+                and self._page_capture_actor() != page_extractor.ACTOR_USER):
+            # These send post ids to a third party; only the owner's dashboard may turn them on.
+            return self._send_json(403, {"ok": False, "code": "consent_required",
+                                         "error": "Only the owner can change the FxTwitter settings."})
+        if "youtube_pace_seconds" in body and (type(body["youtube_pace_seconds"]) is not int
+                                               or not 0 <= body["youtube_pace_seconds"] <= 900):
+            return self._send_json(400, {"ok": False, "error": "YouTube pace must be 0 to 900 seconds."})
         defer_stop = sys.platform == "darwin" and body.get("autostart") is False
         if defer_stop:
             from helper import mac_lifecycle
@@ -24888,6 +25747,7 @@ class Handler(BaseHTTPRequestHandler):
             "usage_sharing_prompt_seen",
             "auto_update_check",            # daily GitHub release check (default OFF)
             "suggest_podcasts",             # 3.17 podcast suggestions (default OFF)
+            "fxtwitter_thread_lookup",
             "fxtwitter_enrichment_enabled",  # 3.18 FxTwitter for X text (default OFF)
             "keep_podcast_audio",
             "keep_media",                   # E-1 Zing enabler -- keep
@@ -24897,7 +25757,7 @@ class Handler(BaseHTTPRequestHandler):
                                             # (default OFF)
         )
         integer_fields = ("clipboard_screenshot_cap", "scrapecreators_daily_credit_cap",
-                          "relay_poll_minutes")
+                          "relay_poll_minutes", "youtube_pace_seconds")
         extra_fields = ("output_dir", "autostart", "topics",
                          "research_network_sources",
                          "obsidian_vault_path",   # Tier 2 + v2.5 S4
@@ -24909,7 +25769,10 @@ class Handler(BaseHTTPRequestHandler):
                          "card_image",            # Settings > Library > Card image
                          "relay_url",             # Settings > Capture > Phone inbox
                          "library_mirror_enabled",
-                         "library_mirror_consent")
+                         "library_mirror_consent",
+                         "page_capture_sites",    # 3.20 public|listed
+                         "agent_page_capture",    # 3.20 public|listed
+                         "page_blocked_sites")    # 3.20 block list
         if (
             not any(f in body for f in boolean_fields)
             and not any(f in body for f in integer_fields)
@@ -24954,6 +25817,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if "research_network_sources" in body and not isinstance(body["research_network_sources"], list):
             return self._send_json(400, {"ok": False, "error": "research_network_sources must be a list"})
+        for field, choices in (("page_capture_sites", (page_extractor.SITES_PUBLIC, page_extractor.SITES_LISTED)),
+                               ("agent_page_capture", (page_extractor.AGENT_PUBLIC, page_extractor.AGENT_LISTED))):
+            if field in body and body[field] not in choices:
+                return self._send_json(400, {
+                    "ok": False, "error": f"{field} must be one of: {', '.join(choices)}"})
+        if "page_blocked_sites" in body:
+            try:
+                body = {**body, "page_blocked_sites": page_extractor.validate_blocked_sites(body["page_blocked_sites"])}
+            except ValueError as e:
+                return self._send_json(400, {"ok": False, "error": f"page_blocked_sites: {e}"})
         if "scrapecreators_daily_credit_cap" in body:
             cap = body["scrapecreators_daily_credit_cap"]
             if type(cap) is not int or not 1 <= cap <= 500:
@@ -25032,6 +25905,9 @@ class Handler(BaseHTTPRequestHandler):
         data = _read_settings()
         if "research_network_sources" in body:
             data["research_network_sources"] = research.normalize_consent(body["research_network_sources"])
+        for field in ("page_capture_sites", "agent_page_capture", "page_blocked_sites"):
+            if field in body:
+                data[field] = body[field]
         if "scrapecreators_daily_credit_cap" in body:
             data["scrapecreators_daily_credit_cap"] = body["scrapecreators_daily_credit_cap"]
         if "scrapecreators_key" in body:
@@ -25049,6 +25925,8 @@ class Handler(BaseHTTPRequestHandler):
             data["usage_sharing_prompt_seen"] = True
         if _read_settings().get("usage_sharing_prompt_seen") is True:
             data["usage_sharing_prompt_seen"] = True
+        if "youtube_pace_seconds" in body:
+            data["youtube_pace_seconds"] = body["youtube_pace_seconds"]
         if "clipboard_screenshot_cap" in body:
             data["clipboard_screenshot_cap"] = int(body["clipboard_screenshot_cap"])
         if "anthropic_key" in body:
@@ -25233,10 +26111,14 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": False, "error": "topics write failed"})
         data["updated_at"] = _now_iso()
         try:
+            choices = {}
             if "usage_sharing" in body:
-                _write_settings(data, usage_choice=body["usage_sharing"])
-            else:
-                _write_settings(data)
+                choices["usage_choice"] = body["usage_sharing"]
+            page_choices = {key: body[key] for key in ("page_capture_sites", "agent_page_capture", "page_blocked_sites")
+                            if key in body}
+            if page_choices:
+                choices["page_choices"] = page_choices
+            _write_settings(data, **choices)
         except OSError as e:
             log.warning("settings write failed: %s", e)
             return self._send_json(200, {"ok": False, "error": "settings write failed"})
@@ -25507,6 +26389,7 @@ class Handler(BaseHTTPRequestHandler):
                 "state": "unavailable",
             })
         results = _enrich_yoink_rows(idx, res["results"])
+        _add_library_match_times(idx, results, q)
         # Three distinct populated-but-zero states so the frontend stops
         # collapsing them into one "0 uoinks" message (G-11 / QA #11, #12):
         #   matches      -> rows to show
@@ -25680,6 +26563,8 @@ class Handler(BaseHTTPRequestHandler):
         shelf, shelf_error = _shelf_from_body(body, remember_url=url)
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
+        if body.get("shelf") and not body.get("dom_post") and (saved := _reuse_capture_shelf(body, ("x_thread", "x_article"))):
+            return self._send_json(200, saved)
         # 3.18.0: the extension may send the post text it read from the open
         # X tab (dom_post). It is only used when it extends X's own copy.
         options = dict(_x_fxtwitter_kwargs(settings))
@@ -25687,25 +26572,24 @@ class Handler(BaseHTTPRequestHandler):
         if dom_post:
             options["dom_post"] = dom_post
             _remember_dom_post(dom_post)
-        result = x_extractor.extract_x_thread(url, **options)
+        try:
+            result, video_id = _extract_and_save_x_thread(url, options, topic=shelf)
+        except source_subscriptions.CaptureOwnershipUnavailable as exc:
+            return self._send_json(503, {"ok": False, "code": "busy", "error": str(exc)})
+        except Exception:
+            log.exception("/extract/x save failed")
+            return self._send_json(500, {
+                "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
         if not result.get("ok"):
             log.info("POST /extract/x -> %s", result.get("code"))
-            return self._send_json(200, {
-                "ok": False, "error": result.get("error"),
-                "code": result.get("code")})
+            return self._send_json(200, {k: result[k] for k in ("ok", "error", "code", "retry_after_seconds")
+                                         if k in result})
         if result.get("source_type") == x_article_extractor.SOURCE_TYPE:
             # A post that only links to an X Article, read with the user's
             # FxTwitter opt-in: it lands like an extension Article capture.
             if shelf:
                 _remember_capture_shelf(result["url"], shelf, by_hand=body.get("shelf") is not None)
             return self._handle_extract_x_article_result(result, shelf)
-        try:
-            video_id = _persist_x_thread(result, topic=shelf)
-        except Exception:
-            log.exception("/extract/x persist failed")
-            return self._send_json(500, {
-                "ok": False,
-                "code": "save_failed", "error": "Captured the posts but couldn't save them locally."})
         if not video_id:
             return self._send_json(500, {
                 "ok": False, "code": "save_failed", "error": "Couldn't save the X posts."})
@@ -25718,10 +26602,9 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "tweets_captured": result.get("tweets_captured", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: how complete the save is, for people and agents alike.
+            **_x_save_completeness(result),
         }
-        if result.get("text_cut_off"):
-            # Saved what X gave. The caller shows the two ways to get the rest.
-            reply["text_cut_off"] = result["text_cut_off"]
         return self._send_json(200, reply)
 
     @uoink_usage.capture("x", response=True)
@@ -25770,6 +26653,10 @@ class Handler(BaseHTTPRequestHandler):
             "title": result["title"],
             "image_count": result.get("image_count", 0),
             "metadata": result.get("metadata", {}),
+            # 3.20: the same completeness keys as an X post save. The whole
+            # Article body is in this save.
+            "text_cut_off": None, "cut_off_reason": None, "posts_saved": 1,
+            "later_posts_checked": False, "notice": None,
         })
 
     @uoink_usage.capture("note", response=True)
@@ -25920,6 +26807,8 @@ class Handler(BaseHTTPRequestHandler):
         shelf, shelf_error = _shelf_from_body(body, remember_url=url)
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
+        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("reddit_thread",))):
+            return self._send_json(200, saved)
         result = reddit_extractor.extract_reddit_thread(
             url, depth_limit=depth, score_threshold=score)
         if not result.get("ok"):
@@ -26737,7 +27626,7 @@ class Handler(BaseHTTPRequestHandler):
                           "Grab it again from the original page.")})
         body = {"url": url}
         if hn_extractor.item_id(url):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
         if isinstance(interval, int) and interval > 0:
             body["interval"] = interval
         log.info("POST /yoinks/%s/reyoink -> re-extract %s", video_id, url)
@@ -26933,6 +27822,10 @@ class Handler(BaseHTTPRequestHandler):
                 val = data[key]
                 if isinstance(val, (str, int, float, bool)) or val is None:
                     filtered[key] = val
+
+        if row.get("platform") == "youtube" and data.get("replay_peaks"):
+            from youtube_metadata import replay_fields
+            filtered.update(replay_fields(data, stored=True))
 
         # CM-11: why local ASR ran or did not (disabled, model not downloaded,
         # failed, no audio, chunked media). Short strings only, so a long error never
@@ -27293,9 +28186,13 @@ class Handler(BaseHTTPRequestHandler):
             moments.remove(_get_index(), video_id, second)
             return self._send_json(200, {"ok": True})
         if bare == "/extract":
-            return self._handle_extract(body)
+            import capture_queue
+            with capture_queue.capture_scope(interactive=True):
+                return _serve_capture(self, self._handle_extract, body)
         if bare == "/extract/any":
-            return self._handle_extract_any(body)
+            import capture_queue
+            with capture_queue.capture_scope(interactive=True):
+                return _serve_capture(self, self._handle_extract_any, body)
         if bare.startswith("/yoinks/") and bare.endswith("/reyoink"):
             return self._handle_reyoink(bare)
         if bare.startswith("/library/transcript-backfill/"):
@@ -27311,7 +28208,7 @@ class Handler(BaseHTTPRequestHandler):
                 _local_search_singleton.update_source(video_id)
             return self._send_json(200, {"ok": True})
         if bare == "/extract/reddit":
-            return self._handle_extract_reddit(body)
+            return _serve_capture(self, self._handle_extract_reddit, body)
         if bare == "/notes":
             return self._handle_create_note(body)
         if bare in ("/import-list/preview", "/import-list", "/import-list/stage"):
@@ -27334,9 +28231,9 @@ class Handler(BaseHTTPRequestHandler):
             result = import_corpus_data(path.strip())
             return self._send_json(200 if result.get("ok") else 400, result)
         if bare == "/extract/x":
-            return self._handle_extract_x(body)
+            return _serve_capture(self, self._handle_extract_x, body)
         if bare == "/extract/x-article":
-            return self._handle_extract_x_article(body)
+            return _serve_capture(self, self._handle_extract_x_article, body)
         if bare == "/library/x-text-repair":
             # 3.18.0 fix cut-off X posts: {action: start|pause|stop|fix}. Only a
             # person starts it; progress survives a helper restart.
@@ -27401,7 +28298,9 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/session/start":
             return self._handle_session_start(body)
         if bare == "/session/add":
-            return self._handle_session_add(body)
+            import capture_queue
+            with capture_queue.capture_scope(interactive=True):
+                return self._handle_session_add(body)
         if bare == "/session/close":
             return self._handle_session_close(body)
         if bare == "/session/cancel":
@@ -27512,7 +28411,9 @@ class Handler(BaseHTTPRequestHandler):
         if bare.startswith("/writing/style-anchors/"):
             return self._handle_writing_style_anchor_modify(bare, body)
         if bare == "/extract/page":
-            return self._handle_extract_page(body)
+            return _serve_capture(self, self._handle_extract_page, body)
+        if bare == "/detect":
+            return self._handle_detect()
         if bare == "/extract/page/dom":
             return self._handle_extract_page_dom(body)
         if bare == "/extract/page/allowlist":
@@ -27626,7 +28527,13 @@ class Handler(BaseHTTPRequestHandler):
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
-        playlist, err, status = _fetch_playlist_preview(url)
+        import capture_queue
+        try:
+            with capture_queue.capture_scope(interactive=True):
+                playlist, err, status = _fetch_playlist_preview(url)
+        except capture_queue.PacerWait as exc:
+            return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
+                                         "error": str(exc)})
         if err:
             return self._send_json(status, {"ok": False, "error": err})
         self._send_json(200, {"ok": True, "playlist": playlist})
@@ -27639,7 +28546,13 @@ class Handler(BaseHTTPRequestHandler):
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
-        playlist, err, status = _fetch_playlist_preview(url)
+        import capture_queue
+        try:
+            with capture_queue.capture_scope(interactive=True):
+                playlist, err, status = _fetch_playlist_preview(url)
+        except capture_queue.PacerWait as exc:
+            return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
+                                         "error": str(exc)})
         if err:
             return self._send_json(status, {"ok": False, "error": err})
 
@@ -28055,6 +28968,7 @@ class Handler(BaseHTTPRequestHandler):
         idx = _get_index()
         try:
             overview = idx.pending_counts()
+            failed = idx.recent_failed_captures() if overview["counts"].get("failed") else []
             pending = [
                 _pending_with_long_video_mode(row)
                 for row in idx.list_pending(limit=50, include_terminal=False)
@@ -28073,6 +28987,8 @@ class Handler(BaseHTTPRequestHandler):
             "cancelled_count": int(counts.get("cancelled", 0)),
             "next_retry_at": overview.get("next_retry_at"),
             "pending": pending,
+            "paused": bool(overview.get("paused")),
+            "recent_failed": failed,
         })
 
     def _validate_pending_id(self, body: dict):
@@ -28166,7 +29082,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = (body.get("url") or "").strip()
         canonical, platform = _normalize_any_url(raw)
         if platform == "hn" and hn_extractor.item_id(raw):
-            return self._send_json(*_capture_hn_thread(body))
+            return self._send_json(*_capture_hn_thread(body, actor=self._page_capture_actor()))
         if not canonical:
             return self._send_json(400, {
                 "ok": False,
@@ -28189,6 +29105,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(*_capture_x_post_any(self, body))
             return self._handle_extract(body)
 
+        if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("video", "short_video", "generic"),
+                                                              light=getattr(self, "agent_light", False))):
+            return self._send_json(200, saved)
         if _platform.sys.platform == "darwin" and _platform.mac_bundle_contents() is not None:
             try:
                 canonical = source_subscriptions.check_public_http_url(canonical)
@@ -28206,6 +29125,9 @@ class Handler(BaseHTTPRequestHandler):
         log.info("POST /extract/any (generic) url=%s -> running", canonical)
         DESKTOP_ROOT.mkdir(parents=True, exist_ok=True)
         busy = None
+        light = getattr(self, "agent_light", False)
+        light_facts = {}
+        reused = None
         try:
             owner = _ManualOwnership()
             if hasattr(owner, "url"):
@@ -28213,7 +29135,47 @@ class Handler(BaseHTTPRequestHandler):
             # 3.19.1: wait a few seconds for the slot, then say what is running.
             with owner.process_slot(globals().get("_EXTRACT_SLOT_WAIT_SEC", 10)):
                 busy = getattr(owner, "busy", None)
-                metadata = None if busy else _fetch_metadata(canonical)
+                metadata = None
+                if not busy:
+                    metadata = _fetch_metadata(canonical, light=True) if light else _fetch_metadata(canonical)
+                    stored = _indexed_video_capture(canonical, metadata)
+                    if light and stored:
+                        # The same rule as a YouTube light re-save: keep the
+                        # save as it is and only add missing words or comments.
+                        folder, stored = _prepare_video_capture_folder(
+                            Path(stored["corpus_path"]).parent, canonical, metadata)
+                        reused = _light_existing_capture(canonical, folder, stored, metadata, None)
+                    elif stored and _extract_generic_transcript(metadata):
+                        # A full re-save of a link whose metadata lists a
+                        # caption track reads it with the light path's reader.
+                        # yt-dlp's metadata alone has track links, not words.
+                        try:
+                            with tempfile.TemporaryDirectory(prefix=".asr-", dir=DESKTOP_ROOT) as temp:
+                                entries, kind, _reason = _capture_caption_entries(
+                                    canonical, Path(temp), metadata, metadata.get("duration"),
+                                    long_video_mode=LONG_VIDEO_MODE_FULL)
+                        except Exception as e:  # captions stay best effort on this path
+                            log.warning("/extract/any captions skipped: %s", type(e).__name__)
+                            entries, kind = [], None
+                        spoken = [entry for entry in entries if str(entry[2]).strip()]
+                        if spoken:
+                            light_facts = {"transcript": _transcript_entries_with_links({"url": canonical}, spoken),
+                                           "transcript_source": "captions", "caption_kind": kind}
+                    elif light:
+                        with tempfile.TemporaryDirectory(prefix=".asr-", dir=DESKTOP_ROOT) as temp:
+                            stage = Path(temp)
+                            entries, kind, reason = _capture_caption_entries(
+                                canonical, stage, metadata, metadata.get("duration"), long_video_mode="agent_light")
+                            entries, source, fallback = _light_transcript(
+                                canonical, stage, metadata, entries, reason, None)
+                        if (fallback or {}).get("stopped"):
+                            stopped = _sanitize_error(str(fallback.get("error")
+                                                          or "Transcription stopped making progress."))
+                            raise ExtractionPhaseError("transcript", f"{stopped} Nothing was saved. Try again later.")
+                        light_facts = {"transcript": _transcript_entries_with_links({"url": canonical}, entries),
+                                       "transcript_source": source, "asr_fallback": fallback,
+                                       "caption_kind": kind, "comments": _light_comments(metadata),
+                                       "long_video_mode": "agent_light"}
         except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
             return self._send_json(400, {
                 "ok": False, "error": f"URL refused or unreachable: {e}",
@@ -28224,6 +29186,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {
                 "ok": False, "error": f"yt-dlp could not extract: {detail}",
                 "url": canonical, "platform": platform})
+        except ExtractionPhaseError as e:
+            # A stalled local transcription (light saves only): nothing new
+            # was written. Listed after the refusals so they never name it.
+            return self._send_json(503, {"ok": False, "retryable": True, "error": str(e),
+                                         "failure_phase": e.phase, "url": canonical, "platform": platform})
         except Exception as e:
             log.exception("/extract/any (generic) metadata failed")
             return self._send_json(500, {
@@ -28235,6 +29202,13 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "retryable": True, "busy": busy,
                 "error": f"{busy} Try this one again when it finishes.",
                 "url": canonical, "platform": platform})
+        if reused is not None:
+            host = (urlparse(canonical).hostname or "").lower()
+            return self._send_json(200, {
+                "ok": True, "mode": "generic", "platform": platform, "host": host, "url": canonical,
+                "title": reused["title"], "folder": reused["folder"], "video_slug": reused["video_slug"],
+                "transcript_segments": reused["transcript_segment_count"],
+                "has_thumbnail": bool(metadata.get("thumbnail")), "reused": True})
 
         title = metadata.get("title") or "Untitled"
         shelf = _shelf_from_body(body)[0]
@@ -28250,8 +29224,28 @@ class Handler(BaseHTTPRequestHandler):
 
         # Best-effort transcript reconstruction from yt-dlp's
         # subtitles/automatic_captions map (when present).
-        transcript_entries = _extract_generic_transcript(metadata)
-        transcript_entries, held_lines = transcript_review.partition(transcript_entries, whisper=False)
+        sidecar_path = folder / f"{folder.name}.json"
+        transcript_entries = (light_facts["transcript"] if "transcript" in light_facts
+                              else _extract_generic_transcript(metadata))
+        transcript_entries, held_lines = transcript_review.partition(
+            transcript_entries, whisper=light_facts.get("transcript_source") == "asr")
+        if existing and not light:
+            # Any full re-save: never marked light, and the new captions are
+            # read above. When they have no spoken words, the stored words
+            # (already reviewed, with their held lines) stay, and stored
+            # comments always stay: this path never fetches comments.
+            try:
+                previous = read_checked_json(DESKTOP_ROOT, sidecar_path)
+            except (OSError, ValueError):
+                previous = {}
+            previous = previous if isinstance(previous, dict) else {}
+            if not _sidecar_has_words({"transcript": transcript_entries}) and _sidecar_has_words(previous):
+                light_facts.update({key: previous[key] for key in
+                                    ("transcript_source", "asr_fallback", "caption_kind") if key in previous})
+                transcript_entries = previous["transcript"]
+                held_lines = previous.get("held_transcript_lines") or []
+            if previous.get("comments"):
+                light_facts["comments"] = previous["comments"]
         if not shelf:
             topic = _reroute_with_transcript(topic, metadata, transcript_entries, url=canonical)
 
@@ -28274,16 +29268,19 @@ class Handler(BaseHTTPRequestHandler):
             "view_count": metadata.get("view_count"),
             "like_count": metadata.get("like_count"),
             "video_id": existing["video_id"] if existing else _video_capture_id(canonical, metadata),
+            **light_facts,
             "transcript": transcript_entries,
             **({"held_transcript_lines": held_lines} if held_lines else {}),
             # Comments/screenshots/hook are explicit nulls so the
             # dashboard knows they're unavailable rather than missing.
-            "comments_status": "skipped_generic",
+            "comments_status": "fetched" if light_facts.get("comments") else "skipped_generic",
             "screenshots": [],
             "thumbnail_url": (metadata.get("thumbnail") or None),
             "host": (urlparse(canonical).hostname or "").lower(),
         }
-        sidecar_path = folder / f"{folder.name}.json"
+        if light and sidecar.get("comments"):
+            _atomic_write_text(checked_path(DESKTOP_ROOT, folder / "top-comments.json"),
+                               json.dumps(sidecar["comments"], indent=2, ensure_ascii=False))
         _atomic_write_text(sidecar_path,
                             json.dumps(sidecar, indent=2, ensure_ascii=False))
 
@@ -28329,6 +29326,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # Phase 2: store the clean platform tag + author on the row so the
             # generic (yt-dlp) captures filter alongside everything else.
+            from library_lookup import video_capture_facts
             _plat = page_extractor.platform_for(None, canonical)
             _auth = sidecar["channel"] or sidecar["host"]
             _get_index().upsert_yoink({
@@ -28343,6 +29341,7 @@ class Handler(BaseHTTPRequestHandler):
                 "corpus_path": str(corpus_path),
                 "sidecar_path": str(sidecar_path),
                 "metadata_json": json.dumps({
+                    **video_capture_facts({**sidecar, "description": desc}),
                     "url": canonical,
                     "platform": platform,
                     "author": _auth,
@@ -28499,6 +29498,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             long_video_mode = _normalize_long_video_mode(
                 body.get("long_video_mode"))
+            if long_video_mode == "agent_light":
+                raise ValueError("long_video_mode must be 'full', 'chunked', or 'lite'")
+            if getattr(self, "agent_light", False):
+                long_video_mode = "agent_light"
         except ValueError as e:
             return self._send_json(400, {"ok": False, "error": str(e)})
         shelf, shelf_error = _shelf_from_body(body, remember_url=url)
@@ -28506,6 +29509,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
         pin = body.get("__moment")
+        if shelf and body.get("shelf") and pin is None and (saved := _reuse_capture_shelf(
+                body, ("video", "short_video"), light=long_video_mode == "agent_light")):
+            return self._send_json(200, saved)
         video_id = source_subscriptions.SourceSubscriptionService._youtube_id_from_url(url) if pin is not None else None
 
         # Waiting for the capture lock until the `with` below takes it.
@@ -28557,7 +29563,8 @@ class Handler(BaseHTTPRequestHandler):
                     reply.update(moments.add(_get_index(), video_id, pin,
                                              pending_id=reply["pending_id"]))
                 return self._send_json(status, reply)
-            if ownership.completed_while_waiting and ownership.reused:
+            if (ownership.completed_while_waiting and ownership.reused
+                    and (long_video_mode == "agent_light" or not getattr(ownership, "reused_light", False))):
                 _record_single_extract_job(url, started_at, result=ownership.reused)
                 log.info("POST /extract -> ok (reused capture of %s)", ownership.already_captured)
                 return self._send_json(200, ownership.reused)
@@ -28565,7 +29572,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # One metadata fetch up front — used both to derive the folder
                 # slug here and re-used by _run_extraction (avoids a 2nd call).
-                metadata = _fetch_metadata(url)
+                metadata = _fetch_metadata(url, light=True) if long_video_mode == "agent_light" else _fetch_metadata(url)
                 # v3.1 live stream handoff: route currently-broadcasting
                 # / scheduled URLs through the live branch BEFORE
                 # _run_extraction tries to download a half-stream.
@@ -28595,6 +29602,14 @@ class Handler(BaseHTTPRequestHandler):
                 if video_id and result.get("ok"):
                     result.update(moments.add(_get_index(), video_id, pin))
             except BaseException as e:
+                import capture_queue
+                if isinstance(e, PlaylistJobCancelled):
+                    return self._send_json(200, {"ok": False, "code": "cancelled", "error": "Capture cancelled."})
+                if isinstance(e, capture_queue.PacerWait) and (capture_queue.current_cancel_event() or e.reason == "pace"):
+                    return self._send_json(503, {"ok": False, "code": "busy" if e.reason == "pace" else e.reason,
+                                                "retryable": True, "error": str(e), "retry_after_seconds": e.seconds})
+                if isinstance(e, capture_queue.PacerWait) and e.reason == "busy":
+                    return self._send_json(*_queue_busy_capture(url, interval, long_video_mode, str(e)))
                 # Sprint 19 / C4: YouTube 429 or bot check -> queue for retry
                 # instead of surfacing an error. The retry worker takes over.
                 if _is_youtube_block(e):
@@ -28690,7 +29705,7 @@ class Handler(BaseHTTPRequestHandler):
     # ---- /session/start ----
     def _handle_session_start(self, body: dict):
         name = (body.get("name") or "").strip()
-        with _session_lock:
+        with _session_lock():
             existing = _active_session()
             if existing:
                 msg = (f"A session is already open: '{existing.get('name')}'. "
@@ -28726,7 +29741,8 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     # ---- /session/add ----
-    def _handle_session_add(self, body: dict):
+    def _handle_session_add(self, body: dict, *, pending_id=None):
+        import capture_queue
         session_id, sid_err = self._validate_session_id(body)
         if sid_err:
             return self._send_json(400, {"ok": False, "error": sid_err})
@@ -28737,15 +29753,35 @@ class Handler(BaseHTTPRequestHandler):
         session = _read_session(session_id)
         if not session:
             return self._send_json(404, {"ok": False, "error": f"session '{session_id}' not found"})
-        if session.get("status") != "open":
+        if session.get("status") != "open" and not (pending_id and session.get("status") == "closed"):
+            if pending_id and session.get("status") == "cancelled":
+                _get_index().cancel_pending(pending_id)
             return self._send_json(409, {
                 "ok": False,
                 "error": f"session '{session_id}' is {session.get('status')}, not open",
             })
+        if pending_id and any(v.get("pending_id") == pending_id for v in session.get("videos", [])):
+            return self._send_json(200, {"ok": True, "session_id": session_id, "already_saved": True,
+                                         "video_count": len(session["videos"])})
 
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
+        pin = body.get("__moment")
+        video_id = source_subscriptions.SourceSubscriptionService._youtube_id_from_url(url) if pin is not None else None
+        if not pending_id and body.get("__platform") == "youtube":
+            pacer = _get_youtube_pacer()
+            pace = pacer.status()
+            if pace["until"]:
+                if video_id and any(v.get("url") == url for v in session.get("videos", [])):
+                    saved = _get_index().get_yoink(video_id)
+                    if saved and not saved.get("deleted_at"):
+                        return self._send_json(200, {
+                            "ok": True, "session_id": session_id, "video_count": len(session["videos"]),
+                            **moments.add(_get_index(), video_id, pin),
+                        })
+                wait = capture_queue.PacerWait(pace["reason"], pace["until"] - pacer.clock())
+                return self._send_json(*_queue_session_wait(session_id, url, interval, video_id, pin, wait))
         log.info("POST /session/add session=%s url=%s -> running", session_id, url)
         sess_folder = _session_folder(session_id)
         # Fetch metadata once; source identity disambiguates same-title videos.
@@ -28754,15 +29790,13 @@ class Handler(BaseHTTPRequestHandler):
                 # AS-03: unavailable ownership is a retryable failure.
                 log.info("POST /session/add -> 503 (%s)", ownership.error)
                 return self._send_json(503, {"ok": False, "error": ownership.error,
-                                             "retryable": True})
+                                             "code": "busy", "retryable": True})
             if ownership.conflict:
                 # AS-03 (run AT-4): an identity conflict blocks before overwrite.
                 log.info("POST /session/add -> 409 (%s)", ownership.conflict)
                 return self._send_json(409, {"ok": False, "error": ownership.conflict,
                                              "identity_conflict": True,
                                              "session_id": session_id})
-            pin = body.get("__moment")
-            video_id = source_subscriptions.SourceSubscriptionService._youtube_id_from_url(url) if pin is not None else None
             if video_id and ownership.already_captured:
                 current = _read_session(session_id) or session
                 if any(member.get("url") == url for member in current.get("videos", [])):
@@ -28782,7 +29816,12 @@ class Handler(BaseHTTPRequestHandler):
                     if source_folder is None or not source_folder.is_dir():
                         raise FileNotFoundError("completed capture folder is missing")
                     target = sess_folder / source_folder.name
-                    shutil.copytree(source_folder, target)
+                    if pending_id:
+                        if not _get_index().mark_pending_publishing(pending_id):
+                            raise PlaylistJobCancelled("Capture cancelled.")
+                        _copy_queued_session_video(source_folder, target, url, reused.get("video_id"))
+                    else:
+                        shutil.copytree(source_folder, target)
                     result = dict(reused, title=title, video_slug=target.name,
                                   folder=str(target), caption_count=0)
                 else:
@@ -28799,20 +29838,23 @@ class Handler(BaseHTTPRequestHandler):
                     result = _run_extraction(url, interval, target,
                                               notify=False,
                                               metadata=metadata, topic=topic,
-                                              generate_paste=False,
-                                              refresh_existing=False)
+                                              generate_paste=False, refresh_existing=False,
+                                              pending_id=pending_id)
             except BaseException as e:
+                if isinstance(e, capture_queue.PacerWait) and e.reason in ("rate_limited", "bot_check"):
+                    if pending_id:
+                        return self._send_json(503, {"ok": False, "code": e.reason, "retryable": True,
+                                                    "error": str(e), "retry_after_seconds": e.seconds})
+                    return self._send_json(*_queue_session_wait(session_id, url, interval, video_id, pin, e))
                 msg = friendly_error(e)
                 detail = machine_error_detail(e)
                 log.error("POST /session/add -> error: %s", msg)
                 result = getattr(e, "capture_result", None)
                 if result is None:
-                    return self._send_json(200, {
-                        "ok": False,
-                        "error": msg,
-                        "error_detail": detail,
-                        "session_id": session_id,
-                    })
+                    failure = {"ok": False, "error": msg, "error_detail": detail, "session_id": session_id}
+                    if pending_id:
+                        failure.update(_mcp_tools_module()._save_exception(msg, e, phase=getattr(e, "phase", None)))
+                    return self._send_json(200, failure)
                 # Retain membership now, even if the session closes before
                 # publication retries. Its corpus already exists on disk.
                 _record_single_extract_job(url, _now_iso(), result=result)
@@ -28820,9 +29862,13 @@ class Handler(BaseHTTPRequestHandler):
             if video_id:
                 result.update(moments.add(_get_index(), video_id, pin))
 
-            with _session_lock:
+            with _session_lock():
                 session = _read_session(session_id) or session
+                if pending_id and (session.get("status") == "cancelled"
+                                   or not _get_index().mark_pending_publishing(pending_id)):
+                    return self._send_json(409, {"ok": False, "code": "cancelled", "error": "Session save cancelled."})
                 session.setdefault("videos", []).append({
+                    **({"pending_id": pending_id} if pending_id else {}),
                     "url": url,
                     "title": result["title"],
                     "video_slug": result["video_slug"],
@@ -28830,6 +29876,8 @@ class Handler(BaseHTTPRequestHandler):
                     "caption_count": result.get("caption_count", 0),
                     "added_at": _now_iso(),
                 })
+                if session.get("status") == "closed":
+                    _atomic_write_text(sess_folder / "corpus.md", _build_corpus(session))
                 _write_session(session_id, session)
 
         if result.get("status") == "saved_with_errors":
@@ -28847,7 +29895,7 @@ class Handler(BaseHTTPRequestHandler):
         if sid_err:
             return self._send_json(400, {"ok": False, "error": sid_err})
 
-        with _session_lock:
+        with _session_lock():
             session = _read_session(session_id)
             if not session:
                 return self._send_json(404, {"ok": False, "error": f"session '{session_id}' not found"})
@@ -28895,7 +29943,7 @@ class Handler(BaseHTTPRequestHandler):
         if sid_err:
             return self._send_json(400, {"ok": False, "error": sid_err})
 
-        with _session_lock:
+        with _session_lock():
             session = _read_session(session_id)
             if not session:
                 return self._send_json(404, {"ok": False, "error": f"session '{session_id}' not found"})
@@ -28907,6 +29955,12 @@ class Handler(BaseHTTPRequestHandler):
             session["status"] = "cancelled"
             session["cancelled_at"] = _now_iso()
             _write_session(session_id, session)
+            # A worker also checks the durable session state on recovery.
+            import capture_queue
+            try:
+                capture_queue.cancel_session(_get_index(), session_id)
+            except (OSError, sqlite3.Error):
+                log.exception("Could not update queue rows for the cancelled session")
 
         log.info("POST /session/cancel -> ok (%s)", session_id)
         self._send_json(200, {"ok": True, "session_id": session_id})
@@ -29343,13 +30397,7 @@ def _serve_owned_library(server, *, show_dashboard, quiet):
     # Sprint 19 (C4): rate-limit retry queue. Reset any rows stuck 'running'
     # from a previous crash before starting the worker, so a mid-retry
     # crash doesn't strand them.
-    try:
-        reset = _get_index().reset_running_pending()
-        if reset:
-            log.info("retry worker: reset %d stale 'running' row(s) at boot",
-                     reset)
-    except Exception as e:
-        log.warning("retry worker: reset_running_pending failed: %s", e)
+    # Each drain pass recovers abandoned work while holding the profile's worker lock.
     _start_retry_pending_thread()
     _start_saves_thread()
     _start_show_capture_thread()

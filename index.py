@@ -40,7 +40,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -58,6 +58,10 @@ _TRASH_RETENTION_DAYS = 30
 # strike cap: after this many failures a pending row is marked terminal.
 # The retry worker (server.py) decides backoff timing.
 _PENDING_MAX_ATTEMPTS = 3
+# Legacy producers enqueue videos. All producers use the same table and claims.
+_PENDING_CLASS_SQL = ("CASE WHEN source IN ('web_page','x_article') THEN 'page' "
+                      "WHEN source='reddit_thread' THEN 'reddit' WHEN source='hn_thread' THEN 'hn' "
+                      "WHEN source='x_video' THEN 'x' ELSE 'video' END")
 _PENDING_TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # Sprint 19.6 / Fix 7: enqueue_pending opportunistically deletes the
 # oldest terminal rows when the table grows past this cap, so a noisy
@@ -680,6 +684,27 @@ def _iter_sql_statements(sql: str):
         yield tail
 
 
+def _backup_queue_upgrade(conn: sqlite3.Connection, version: int) -> None:
+    # The migrating connection owns BEGIN IMMEDIATE. A separate reader sees the
+    # last committed snapshot, including WAL frames, while writers stay out.
+    filename = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not filename:  # In-memory index.
+        return
+    path = Path(filename)
+    destination = path.with_name(f"{path.name}.pre-queue-{version}.bak")
+    fd, temporary = tempfile.mkstemp(prefix=destination.name + ".", dir=path.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
+            with closing(sqlite3.connect(temporary)) as backup:
+                reader.backup(backup)
+                if backup.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise RuntimeError("Could not verify the queue upgrade backup.")
+        os.replace(temporary, destination)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def _run_migrations(conn: sqlite3.Connection) -> int:
     """Apply every pending migration in numeric order. Idempotent + atomic:
     each migration runs inside a single explicit transaction, with every
@@ -704,6 +729,13 @@ def _run_migrations(conn: sqlite3.Connection) -> int:
             sql = path.read_text(encoding="utf-8")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                # A second process can finish the upgrade while this one waits.
+                if _current_schema_version(conn) >= version:
+                    conn.execute("COMMIT")
+                    applied = version
+                    continue
+                if current and (version == 42 or (version == 43 and current == 42)):
+                    _backup_queue_upgrade(conn, version - 1)
                 for stmt in _iter_sql_statements(sql):
                     m = _ALTER_ADD_COLUMN_RE.match(stmt)
                     if m:
@@ -889,13 +921,22 @@ _MATCH_START = "\x01" + uuid.uuid4().hex + "\x01"
 _MATCH_END = "\x02" + uuid.uuid4().hex + "\x02"
 
 
+def facet_filter(name):
+    if name == "topic":
+        return f"capture_shelf_matches({facet_column('topic')}, y.metadata_json, ?)"
+    return f"{facet_column(name)} = ?"
+
+
+def _register_shelf_filter(conn):
+    from shelf_router import has_capture_shelf
+    conn.create_function("capture_shelf_matches", 3, has_capture_shelf, deterministic=True)
+
+
 def facet_column(name: str) -> str:
     """SQL for an internal library facet, including the shelf shown on cards."""
     if name == "topic":
-        # Match String.trim() in the dashboard, including Unicode spaces.
-        whitespace = "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198," \
-                     "8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)"
-        return f"COALESCE(NULLIF(TRIM(y.topic, {whitespace}), ''), 'Uncategorized')"
+        from shelf_router import display_shelf_sql
+        return display_shelf_sql("y.topic", "'Uncategorized'")
     return f"y.{name}"
 
 
@@ -993,7 +1034,7 @@ def _best_passage(text, ranges, pattern, term_count):
 
 def _ranked_passage_ranges(content, ranges, marked):
     """Search FTS's preferred excerpts first, within readable source spans."""
-    for chunk in marked.split("…"):
+    for chunk in marked.split("â€¦"):
         if _MATCH_START not in chunk or _MATCH_END not in chunk:
             continue
         excerpt = _plain_snippet(chunk).strip()
@@ -1106,7 +1147,7 @@ def _fts_page(prefix: str, tail: str, order: str, *, offset=False, total=False, 
         return (page_sql + "SELECT p.*, f.content AS _content, '' AS _snippet, 1 AS _snippet_pending "
                 "FROM page_hits p JOIN yoinks_fts f ON f.rowid=p._fts_rowid ORDER BY " + outer_order)
     return (page_sql.rstrip() + ", page_snippets AS MATERIALIZED ("
-            f"SELECT yoinks_fts.rowid AS _fts_rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', '…', 12) AS _snippet "
+            f"SELECT yoinks_fts.rowid AS _fts_rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 12) AS _snippet "
             "FROM yoinks_fts WHERE yoinks_fts MATCH ? AND +rowid IN (SELECT _fts_rowid FROM page_hits)) "
             "SELECT p.*, f.content AS _content, COALESCE(s._snippet, '') AS _snippet "
             "FROM page_hits p JOIN yoinks_fts f ON f.rowid=p._fts_rowid "
@@ -1161,7 +1202,10 @@ class Index:
 
     def __init__(self, conn: sqlite3.Connection, path: Path):
         from functools import lru_cache
+        from shelf_router import lookup_key
         self._conn = conn
+        _register_shelf_filter(conn)
+        conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
         conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
         conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
         self._path = path
@@ -1184,6 +1228,7 @@ class Index:
         self._write_txn_owner = None
         self._existing_read_only = False
         self._pending_cancel_events: dict[int, threading.Event] = {}
+        self._capture_writer = threading.local()
         self._search_local = threading.local()
         self._search_pool = []
         self._search_pool_lock = threading.Lock()
@@ -1223,6 +1268,7 @@ class Index:
             previous = self._conn
             conn = sqlite3.connect(str(self._path), check_same_thread=False)
             try:
+                _register_shelf_filter(conn)
                 conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
                 conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
                 conn.row_factory = sqlite3.Row
@@ -1426,6 +1472,20 @@ class Index:
             raise
 
     @contextmanager
+    def _join_or_write(self):
+        """A write unit that joins a caller's open transaction, as the legacy
+        upsert did, instead of refusing it. With nothing open it is an
+        ordinary write_transaction."""
+        with self._lock:
+            if not self._conn.in_transaction:
+                with self.write_transaction() as db:
+                    yield db
+                return
+            with self._rollback_on_error():
+                yield self._conn
+                self._conn.commit()
+
+    @contextmanager
     def read_snapshot(self):
         """Hold Index lock and an explicit read transaction across reading."""
         with self._lock:
@@ -1449,6 +1509,7 @@ class Index:
     def detached_snapshot(self):
         """Read committed WAL data without holding the capture connection lock."""
         conn = sqlite3.connect(self._path.resolve().as_uri() + "?mode=ro", uri=True)
+        _register_shelf_filter(conn)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("BEGIN DEFERRED")
@@ -1489,6 +1550,7 @@ class Index:
         if db is None:
             db = sqlite3.connect(self._path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
             db.row_factory = sqlite3.Row
+            _register_shelf_filter(db)
             db.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
             db.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
         try:
@@ -1605,6 +1667,66 @@ class Index:
     def search_hybrid(self, query: str, limit: int = 10, **filters) -> dict:
         return self.search_mode(query, limit, mode="hybrid", filters=filters)
 
+    def _claim_capture_publication(self, db):
+        pending_id = getattr(self._capture_writer, "pending_id", None)
+        job_id = getattr(self._capture_writer, "job_id", None)
+        if pending_id is not None:
+            claimed = db.execute("UPDATE pending_yoinks SET status='publishing' WHERE pending_id=? "
+                                 "AND queue_status IN ('running','publishing')", (pending_id,))
+        elif job_id:
+            claimed = db.execute("UPDATE jobs SET status='publishing' WHERE job_id=? "
+                                 "AND status IN ('running','publishing')", (job_id,))
+        else:
+            return
+        if not claimed.rowcount:
+            raise RuntimeError("This capture was cancelled.")
+
+    @staticmethod
+    def pending_capture_shelves(db, pending_id):
+        from shelf_router import shelf_names
+        primary = db.execute("SELECT shelf FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
+        extra = db.execute("SELECT shelf FROM pending_capture_shelves WHERE pending_id=? ORDER BY rowid",
+                           (pending_id,))
+        # The most recent choice becomes primary when the worker applies
+        # the list from oldest to newest. Re-selecting the original counts.
+        choices = ([primary[0]] if primary else []) + [r[0] for r in extra]
+        return shelf_names(None, list(reversed(choices)))[::-1]
+
+    @staticmethod
+    def remember_pending_shelf(db, pending_id, shelf):
+        from shelf_router import shelf_key
+        db.execute("INSERT INTO pending_capture_shelves(pending_id,shelf_key,shelf) VALUES (?,?,?) "
+                   "ON CONFLICT(pending_id,shelf_key) DO UPDATE SET "
+                   "rowid=(SELECT MAX(rowid) + 1 FROM pending_capture_shelves)", (pending_id, shelf_key(shelf), shelf))
+
+    @staticmethod
+    def add_pending_shelf(db, pending_id, url, detail, *, preserve_light=False):
+        from shelf_router import current_capture_shelf
+        shelf = current_capture_shelf(url)
+        if shelf:
+            Index.remember_pending_shelf(db, pending_id, shelf)
+        if detail != "agent_light" and not preserve_light:
+            db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=? WHERE pending_id=? "
+                       "AND (detail='light' OR long_video_mode='agent_light')", (detail, pending_id))
+
+    def _reuse_pending_row(self, db, video_id):
+        row = db.execute("SELECT metadata_json, yoinked_at FROM yoinks WHERE video_id=? AND deleted_at IS NULL",
+                         (video_id,)).fetchone()
+        if not row:
+            return False
+        repair = getattr(self._capture_writer, "repair", None) or {}
+        return repair.get(video_id) != tuple(row)
+
+    def begin_capture_files(self, video_id):
+        """Reserve publication before writing files. Queued refreshes reuse existing items."""
+        queued = getattr(self._capture_writer, "pending_id", None) is not None
+        if queued or getattr(self._capture_writer, "job_id", None):
+            with self.write_transaction() as db:
+                self._claim_capture_publication(db)
+                if queued and self._reuse_pending_row(db, video_id):
+                    return False
+        return True
+
     def upsert_yoink(self, record: dict, *, content: str = "") -> None:
         """Insert or update one yoink row, and refresh its FTS5 entry.
 
@@ -1640,18 +1762,40 @@ class Index:
         # a shelf the user set by hand is kept here. Only the user's own
         # choice for this write (record["shelf_by_hand"], or the helper's
         # explicit shelf hook) may change it.
-        explicit = bool(record.get("shelf_by_hand")) or self._explicit_shelf(record)
-        kept_shelf = None
-        with self._lock, self._rollback_on_error():
+        explicit_hint = self._explicit_shelf(record)
+        from shelf_router import canonical_shelf, capture_shelves, shelf_names
+        with self._join_or_write():
+            pending_id = getattr(self._capture_writer, "pending_id", None)
+            job_id = getattr(self._capture_writer, "job_id", None)
+            self._claim_capture_publication(self._conn)
+            if pending_id is not None and self._reuse_pending_row(self._conn, video_id):
+                return
             try:
-                hand = self._conn.execute(
-                    "SELECT y.topic FROM shelf_by_hand h JOIN yoinks y ON y.video_id=h.video_id "
-                    "WHERE h.video_id=?", (video_id,)).fetchone()
-            except sqlite3.OperationalError:
-                hand = None  # an index opened before migration 0037
-            if hand is not None and hand[0] and not explicit and record.get("topic") != hand[0]:
-                kept_shelf = hand[0]
-                record = {**record, "topic": kept_shelf}
+                old = self._conn.execute(
+                    "SELECT y.topic, y.metadata_json, h.seq FROM yoinks y LEFT JOIN shelf_by_hand h "
+                    "ON h.video_id=y.video_id WHERE y.video_id=?", (video_id,)).fetchone()
+            except sqlite3.OperationalError as exc:
+                if str(exc) != "no such table: shelf_by_hand":
+                    raise
+                old = self._conn.execute("SELECT topic,metadata_json,NULL AS seq FROM yoinks WHERE video_id=?",
+                                         (video_id,)).fetchone()
+            hand = old if old and old["seq"] else None
+            rescanning = bool(old and record.get("_index_rebuild"))
+            explicit = not rescanning and (explicit_hint or record.get("shelf_by_hand"))
+            if rescanning or (hand and not explicit):
+                record = dict(record, topic=old["topic"])
+            previous = capture_shelves(old["topic"], old["metadata_json"]) if old else []
+            if explicit:
+                requested = shelf_names(record.get("topic"))
+                if requested:
+                    record = dict(record, topic=canonical_shelf(requested[0], previous))
+            # Only a fresh index imports the sidecar's memberships. A stale
+            # sidecar on a rescan must never resurrect a previous move.
+            extra = previous if explicit or hand or rescanning else []
+            if not old and explicit:
+                extra = record.get("shelves")
+            names = shelf_names(record.get("topic"), extra)
+            record = dict(record, metadata_json=self._capture_metadata(record.get("metadata_json"), names))
             values = [record.get(col) for col in _YOINK_COLUMNS]
             self._conn.execute(
                 f"INSERT INTO yoinks ({', '.join(_YOINK_COLUMNS)}) "
@@ -1697,9 +1841,30 @@ class Index:
                     self._mark_shelf_by_hand(video_id)
                 except sqlite3.OperationalError:
                     pass
-            self._conn.commit()
-        if kept_shelf is not None:
-            self._sync_kept_shelf(record, kept_shelf)
+            requested = self.pending_capture_shelves(self._conn, pending_id) if pending_id is not None else []
+            if requested:
+                self.add_capture_shelves(self._conn, video_id, requested)
+            if (pending_id is not None or job_id) and record.get("source_type") == "x_thread" and video_id.startswith("x_"):
+                from x_extractor import video_post_url
+                meta = json.loads(record.get("metadata_json") or "{}")
+                video_url = video_post_url(meta, meta.get("url", ""))
+                if video_url:
+                    # Commit the text and its remaining video together. Cancelling the
+                    # video keeps the published text, including after a process crash.
+                    if pending_id is not None:
+                        self._conn.execute("UPDATE pending_yoinks SET status='running',result_json=? WHERE pending_id=?",
+                                           (json.dumps({"remaining_video_url": video_url, "text_item_id": video_id}), pending_id))
+                    elif job_id:
+                        self._conn.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job_id,))
+            elif pending_id is not None:
+                # Drop the previous receipt, but keep a research requirement
+                # until the worker has verified the published transcript.
+                self._conn.execute(
+                    "UPDATE pending_yoinks SET result_json=CASE WHEN json_valid(result_json) "
+                    "AND json_extract(result_json,'$.require_transcript') THEN json_object('require_transcript',1) END "
+                    "WHERE pending_id=?", (pending_id,))
+        if (explicit or hand or requested) and record.get("sidecar_path"):
+            self.sync_capture_shelves(video_id, root=record.get("_storage_root"))
         self._invalidate_library_sources([video_id])
         self._notify_source_changed(video_id)
 
@@ -1736,16 +1901,64 @@ class Index:
             (video_id, int(seq), _now_iso()))
         return int(seq)
 
-    def _sync_kept_shelf(self, record: dict, shelf: str) -> None:
-        """A capture just rewrote the save's files with its own guess; put
-        the user's shelf back in them."""
+    @staticmethod
+    def _capture_metadata(raw, names):
+        # The primary is already in topic. Keep only the other explicit
+        # names in the capture record, away from the approved taxonomy.
+        if len(names) <= 1 and (not raw or "capture_other_shelves" not in raw):
+            return raw
+        metadata = json.loads(raw or "{}")
+        if not isinstance(metadata, dict):
+            raise ValueError("Capture metadata must be an object to store shelf memberships.")
+        if len(names) > 1:
+            metadata["capture_other_shelves"] = names[1:]
+        else:
+            metadata.pop("capture_other_shelves", None)
+        return json.dumps(metadata, ensure_ascii=False)
+
+    def add_capture_shelves(self, db, video_id, requested):
+        """Merge hand choices inside the caller's reserved write transaction."""
+        from shelf_router import canonical_shelf, capture_shelves, shelf_names
+        row = db.execute("SELECT topic,metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL",
+                         (video_id,)).fetchone()
+        if not row:
+            return []
+        names = capture_shelves(row["topic"], row["metadata_json"])
+        for name in shelf_names(None, requested):
+            names = shelf_names(canonical_shelf(name, names), names)
+        if not names:
+            return []
+        metadata = self._capture_metadata(row["metadata_json"], names)
+        if row["topic"] != names[0] or metadata != row["metadata_json"] or not self.shelf_hand_seq(video_id):
+            db.execute("UPDATE yoinks SET topic=?, metadata_json=? WHERE video_id=?", (names[0], metadata, video_id))
+            db.execute("UPDATE yoinks_fts SET topic=? WHERE video_id=?", (names[0], video_id))
+            self._mark_shelf_by_hand(video_id)
+        return names
+
+    def sync_capture_shelves(self, video_id, *, root=None):
+        """Read the latest committed choice under a writer reservation. A
+        slower writer must never copy an earlier shelf list over a newer one."""
+        with self.write_transaction() as db:
+            return self._sync_capture_shelves(db, video_id, root=root)
+
+    def _sync_capture_shelves(self, db, video_id, *, root=None):
+        from shelf_router import capture_shelves, sync_files
         try:
-            from shelf_router import sync_files
-            sync_files(record.get("sidecar_path"), record.get("corpus_path"), shelf,
-                       by_hand=True, root=getattr(self, "corpus_root", None))
-        except Exception as e:  # pragma: no cover -- the index already holds the shelf
+            row = db.execute("SELECT topic,metadata_json,sidecar_path,corpus_path FROM yoinks "
+                             "WHERE video_id=? AND deleted_at IS NULL", (video_id,)).fetchone()
+            if not row or not row["sidecar_path"]:
+                return False
+            metadata = json.loads(row["metadata_json"] or "{}")
+            sync_files(row["sidecar_path"], row["corpus_path"], row["topic"] or "Uncategorized",
+                       by_hand=bool(self.shelf_hand_seq(video_id)),
+                       root=root or getattr(self, "corpus_root", None) or self._path.parent / "output",
+                       shelves=capture_shelves(row["topic"], row["metadata_json"]), video_id=video_id,
+                       has_body=metadata.get("has_body") if isinstance(metadata, dict) else None)
+            return True
+        except (OSError, ValueError) as exc:
             import logging
-            logging.getLogger("uoink.index").warning("kept shelf not written to files: %s", e)
+            logging.getLogger("uoink.index").warning("Shelf files for %s not updated: %s", video_id, exc)
+            return False
 
     def shelf_hand_seq(self, video_id: str) -> int:
         """0 when routing placed the save, else its hand-move count."""
@@ -2091,7 +2304,7 @@ class Index:
             ids = [row["_fts_rowid"] for row in deferred]
             with self.search_read() as db:
                 snippets = db.execute(
-                    f"SELECT yoinks_fts.rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', '…', 12) "
+                    f"SELECT yoinks_fts.rowid, snippet(yoinks_fts, 6, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 12) "
                     "FROM yoinks_fts WHERE yoinks_fts MATCH ? AND rowid>=? AND rowid<=? "
                     "AND +rowid IN (" + ",".join("?" for _ in ids) + ")",
                     [_fts_query(query, match), min(ids), max(ids), *ids]).fetchall()
@@ -2392,7 +2605,7 @@ class Index:
                 if _snippets and rows:
                     ids = [row["clip_id"] for row in rows]
                     snippets = db.execute(
-                        f"SELECT clips_fts.rowid, snippet(clips_fts, 0, '{_MATCH_START}', '{_MATCH_END}', '…', 16) "
+                        f"SELECT clips_fts.rowid, snippet(clips_fts, 0, '{_MATCH_START}', '{_MATCH_END}', 'â€¦', 16) "
                         "FROM clips_fts WHERE clips_fts MATCH ? AND rowid>=? AND rowid<=? "
                         "AND +rowid IN (" + ",".join("?" for _ in ids) + ")",
                         [_clip_fts_expression(_fts_query(query, match),
@@ -2587,13 +2800,16 @@ class Index:
         metadata_json) after its corpus file was repaired in place. Every
         other column and every table that hangs off the row (shelves, tags,
         opens, clips) is left as it is. False when the row is gone."""
-        with self._lock, self._rollback_on_error():
+        from shelf_router import capture_shelves
+        with self.write_transaction():
             row = self._conn.execute(
-                "SELECT slug, channel, title, topic, hook_type FROM yoinks "
+                "SELECT slug, channel, title, topic, hook_type, metadata_json FROM yoinks "
                 "WHERE video_id=? AND deleted_at IS NULL", (video_id,)).fetchone()
             if row is None:
                 return False
             if metadata_json is not None:
+                names = capture_shelves(row["topic"], row["metadata_json"])
+                metadata_json = self._capture_metadata(metadata_json, names)
                 self._conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
                                    (metadata_json, video_id))
             self._conn.execute("DELETE FROM yoinks_fts WHERE video_id=?", (video_id,))
@@ -2604,7 +2820,6 @@ class Index:
                 (video_id, row["slug"], row["channel"], row["title"], row["topic"],
                  row["hook_type"], content or ""),
             )
-            self._conn.commit()
         self._invalidate_library_sources([video_id])
         self._notify_source_changed(video_id)
         return True
@@ -3028,15 +3243,24 @@ class Index:
             self._conn.commit()  # C-03: facets must survive a kill
         return len(pairs)
 
-    def set_shelf(self, video_id: str, topic: str | None, *, hand_seq: int | None = None) -> bool:
+    def set_shelf(self, video_id: str, topic: str | None, *, hand_seq: int | None = None,
+                  restore_shelves=None, preserve_others=False, expected=None) -> bool:
         """Move one save to a shelf (its topic), keeping the full-text row's
         topic column in step. None clears it. hand_seq records how it got
         there: a number above 0 is a hand move (see shelf_by_hand), 0 means
         routing placed it, None leaves that as it was. Returns True when a
         row changed."""
-        with self._lock, self._rollback_on_error():
-            changed = self._conn.execute(
-                "UPDATE yoinks SET topic=? WHERE video_id=?", (topic, video_id)).rowcount
+        from shelf_router import capture_shelves, shelf_names
+        with self.write_transaction():
+            old = self._conn.execute("SELECT topic,metadata_json FROM yoinks WHERE video_id=?", (video_id,)).fetchone()
+            if not old or (expected is not None and (old["topic"], self.shelf_hand_seq(video_id)) != expected):
+                return False
+            others = restore_shelves or []
+            if preserve_others:
+                others = capture_shelves(old["topic"], old["metadata_json"])[1:]
+            metadata = self._capture_metadata(old["metadata_json"], shelf_names(topic, others))
+            changed = self._conn.execute("UPDATE yoinks SET topic=?,metadata_json=? WHERE video_id=?",
+                                         (topic, metadata, video_id)).rowcount
             if changed:
                 self._conn.execute(
                     "UPDATE yoinks_fts SET topic=? WHERE video_id=?", (topic, video_id))
@@ -3044,7 +3268,6 @@ class Index:
                     self._mark_shelf_by_hand(video_id, hand_seq)
                 elif hand_seq is not None:
                     self._conn.execute("DELETE FROM shelf_by_hand WHERE video_id=?", (video_id,))
-            self._conn.commit()
         return bool(changed)
 
     def add_tags(self, video_id: str, tags, *, source: str = "agent") -> int:
@@ -3084,7 +3307,7 @@ class Index:
                         limit: int = 50) -> list[dict]:
         """Filter yoinks by facet values. All filters AND-combined; None =
         ignore. Newest first; limit clamped to a sane upper bound."""
-        wheres: list[str] = []
+        wheres = ["y.deleted_at IS NULL"]
         params: list = []
         for col, val in (("format", format),
                          ("performance_tier", performance_tier),
@@ -3092,7 +3315,7 @@ class Index:
                          ("topic", topic),
                          ("length_bucket", length_bucket)):
             if val:
-                wheres.append(f"{facet_column(col)}=?")
+                wheres.append(facet_filter(col))
                 params.append(val)
         if tag:
             wheres.append("EXISTS (SELECT 1 FROM yoink_tags t "
@@ -3129,6 +3352,14 @@ class Index:
         out: dict = {}
         with self._lock:
             for col in facet_cols:
+                if col == "topic":
+                    from library_lookup import row_shelves, shelf_counts
+                    from shelf_router import CAPTURE_MEMBERSHIP_METADATA
+                    rows = self._conn.execute(f"SELECT {facet_column(col)} AS shelf,{CAPTURE_MEMBERSHIP_METADATA} FROM yoinks y "
+                                              "WHERE deleted_at IS NULL ORDER BY video_id")
+                    out[col] = [{"value": r["shelf"], "count": r["count"]}
+                                for r in shelf_counts(row_shelves(row) for row in rows)]
+                    continue
                 rows = self._conn.execute(
                     f"SELECT {facet_column(col)} AS v, COUNT(*) AS n FROM yoinks y "
                     "WHERE deleted_at IS NULL GROUP BY v HAVING v != '' ORDER BY n DESC, v ASC",
@@ -3263,7 +3494,7 @@ class Index:
             clauses.append("y.author = ?")
             params.append(author)
         if topic:
-            clauses.append(f"{facet_column('topic')} = ?")
+            clauses.append(facet_filter("topic"))
             params.append(topic)
         if hook_type:
             clauses.append("y.hook_type = ?")
@@ -3427,7 +3658,8 @@ class Index:
 
     # ---- rate-limit retry queue (Sprint 19 / C4) ------------------------
     def enqueue_pending_once(self, url: str, interval: int,
-                             retry_after: str, long_video_mode: str = "full") -> tuple[int, bool]:
+                             retry_after: str, long_video_mode: str = "full", *,
+                             require_transcript: bool = False) -> tuple[int, bool]:
         """Return (pending_id, inserted), reusing an active row for this URL.
 
         The helper and stdio server have separate connections and locks.
@@ -3435,24 +3667,32 @@ class Index:
         enqueue_pending's insert/commit. Ordinary enqueue_pending callers keep
         their unconditional-insert behavior and terminal-row cleanup.
         """
+        from shelf_router import lookup_key
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT pending_id FROM pending_yoinks WHERE url=? "
-                    "AND status IN ('pending','running','publishing') ORDER BY pending_id DESC LIMIT 1",
-                    (url,),
+                    "SELECT pending_id FROM capture_queue_rows WHERE (url=? OR coalesce(lookup_key,capture_lookup_key(url))=?) "
+                    "AND status IN ('pending','running','publishing') AND session_id IS NULL ORDER BY pending_id DESC LIMIT 1",
+                    (url, lookup_key(url)),
                 ).fetchone()
                 if row is not None:
+                    # A transcript-only research pick can use a waiting light
+                    # save. Its default lite mode is for new captures only.
+                    self.add_pending_shelf(self._conn, row["pending_id"], url, long_video_mode,
+                                           preserve_light=require_transcript and long_video_mode == "lite")
+                    if require_transcript:
+                        self._conn.execute("UPDATE pending_yoinks SET result_json=json_set(coalesce(result_json,'{}'),"
+                                           "'$.require_transcript',1) WHERE pending_id=?", (row["pending_id"],))
                     self._conn.commit()
                     return row["pending_id"], False
-                return self.enqueue_pending(url, interval, retry_after, long_video_mode), True
+                return self.enqueue_pending(url, interval, retry_after, long_video_mode, require_transcript), True
             except BaseException:
                 self._conn.rollback()
                 raise
 
     def enqueue_pending(self, url: str, interval: int,
-                        retry_after: str, long_video_mode: str = "full") -> int:
+                        retry_after: str, long_video_mode: str = "full", require_transcript: bool = False) -> int:
         """Add a rate-limited URL to the queue with status='pending' and
         attempt_count=0. Returns the new pending_id.
 
@@ -3476,7 +3716,7 @@ class Index:
                 self._conn.execute(
                     f"DELETE FROM pending_yoinks WHERE pending_id IN ("
                     f"  SELECT pending_id FROM pending_yoinks "
-                    f"  WHERE status IN ({terminal_placeholders}) "
+                    f"  WHERE status IN ({terminal_placeholders}) AND source IS NULL "
                     f"  ORDER BY queued_at ASC LIMIT ?"
                     f")",
                     (*_PENDING_TERMINAL_STATES, over),
@@ -3484,24 +3724,28 @@ class Index:
             cur = self._conn.execute(
                 "INSERT INTO pending_yoinks "
                 "(url, interval_seconds, queued_at, retry_after, "
-                " attempt_count, status, long_video_mode) "
-                "VALUES (?, ?, ?, ?, 0, 'pending', ?)",
+                " attempt_count, status, long_video_mode,lookup_key,result_json) "
+                "VALUES (?, ?, ?, ?, 0, 'pending', ?,capture_lookup_key(?),?)",
                 (url, int(interval or 30), _now_iso(), retry_after,
-                 str(long_video_mode or "full")),
+                 str(long_video_mode or "full"), url, json.dumps({"require_transcript": True}) if require_transcript else None),
             )
+            self.add_pending_shelf(self._conn, cur.lastrowid, url, long_video_mode)
             self._conn.commit()
             return cur.lastrowid
 
-    def next_pending(self, now: str) -> dict | None:
+    def next_pending(self, now: str, source_class: str | None = None) -> dict | None:
         """The next pending row whose retry_after has arrived (oldest
         queued_at first), or None when the queue is empty / not yet
         eligible."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM pending_yoinks "
+                "SELECT * FROM capture_queue_rows "
                 "WHERE status='pending' AND retry_after <= ? "
-                "ORDER BY queued_at, pending_id LIMIT 1",
-                (now,),
+                "AND (SELECT paused FROM capture_queue_control WHERE id=1)=0 "
+                f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?) "
+                "ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'low' THEN 2 ELSE 1 END, "
+                "queued_at, pending_id LIMIT 1",
+                (now, source_class, source_class),
             ).fetchone()
         return dict(row) if row else None
 
@@ -3509,7 +3753,7 @@ class Index:
         """Read one queue row, including terminal states, without changing it."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM pending_yoinks WHERE pending_id=?", (pending_id,),
+                "SELECT * FROM capture_queue_rows WHERE pending_id=?", (pending_id,),
             ).fetchone()
         return dict(row) if row else None
 
@@ -3518,7 +3762,7 @@ class Index:
         with self._lock, self._rollback_on_error():
             self._conn.execute(
                 "UPDATE pending_yoinks SET last_error=? "
-                "WHERE pending_id=? AND status='pending' AND attempt_count=0",
+                "WHERE pending_id=? AND queue_status='pending' AND attempt_count=0",
                 (error, pending_id),
             )
             self._conn.commit()
@@ -3531,7 +3775,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='running' "
-                "WHERE pending_id=? AND status='pending'",
+                "WHERE pending_id=? AND queue_status='pending' AND (SELECT paused FROM capture_queue_control)=0",
                 (pending_id,),
             )
             try:
@@ -3555,7 +3799,7 @@ class Index:
     def pending_status(self, pending_id: int) -> str | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT status FROM pending_yoinks WHERE pending_id=?", (pending_id,),
+                "SELECT status FROM capture_queue_rows WHERE pending_id=?", (pending_id,),
             ).fetchone()
             return row["status"] if row else None
 
@@ -3570,8 +3814,8 @@ class Index:
             try:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='publishing' "
-                    "WHERE pending_id=? AND status IN ('pending','running','publishing','failed') "
-                    "AND (? IS NULL OR status IN (?, 'publishing'))",
+                    "WHERE pending_id=? AND queue_status IN ('pending','running','publishing','failed') "
+                    "AND (? IS NULL OR queue_status IN (?, 'publishing'))",
                     (pending_id, expected_status, expected_status),
                 )
                 self._conn.commit()
@@ -3586,7 +3830,7 @@ class Index:
             try:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='failed', last_error=? "
-                    "WHERE pending_id=? AND status='publishing'",
+                    "WHERE pending_id=? AND queue_status='publishing'",
                     (error, pending_id),
                 )
                 self._conn.commit()
@@ -3600,7 +3844,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='pending', retry_after=? "
-                "WHERE pending_id=? AND status='running'",
+                "WHERE pending_id=? AND queue_status='running'",
                 (retry_after, pending_id),
             )
             try:
@@ -3612,27 +3856,56 @@ class Index:
 
     def mark_pending_succeeded(self, pending_id: int,
                                 succeeded_job_id: str | None, *,
-                                expected_status: str | None = None) -> bool:
+                                expected_status: str | None = None,
+                                published: dict | None = None, transcript_reader=None) -> bool | str:
         """Mark a pending row terminally succeeded and record the resulting
         single-extract job_id (so the UI can deep-link to the result).
 
         Workers require their expected running or publishing state. Without
         that constraint, callers may unlink a settled job, but can never
         overwrite cancellation. Returns False when the expected state no
-        longer matches."""
-        with self._lock:
-            cur = self._conn.execute(
+        longer matches. Returns "requeued" when a full request produced only a
+        light capture: the row goes back to pending with detail='full' and
+        keeps its requested shelves for the real full pass. That is not a
+        finished save, so callers must not record it as one. Returns "light_only"
+        when the requeues are used up: the row ends failed with that code.
+
+        ``published`` is {"item_id": ..., "light": bool} for the capture this
+        attempt actually published. Callers that know it pass it, so another
+        saved row for the same link can never decide the outcome. A requeue
+        counts as an attempt, so a capture that keeps coming back light ends
+        failed with light_only after three requeues instead of looping."""
+        with self.write_transaction() as db:
+            cur = db.execute(
                 "UPDATE pending_yoinks "
                 "SET status='succeeded', succeeded_job_id=?, last_error=NULL "
-                "WHERE pending_id=? AND status != 'cancelled' "
-                "AND (? IS NULL OR status=?)",
+                "WHERE pending_id=? AND queue_status != 'cancelled' "
+                "AND (? IS NULL OR queue_status=?)",
                 (succeeded_job_id, pending_id, expected_status, expected_status),
             )
-            try:
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
+            if cur.rowcount and expected_status:
+                import capture_queue
+                from library_lookup import is_light_capture
+                entry = db.execute("SELECT url,detail,long_video_mode,attempt_count,result_json FROM pending_yoinks "
+                                   "WHERE pending_id=?", (pending_id,)).fetchone()
+                shelves = self.pending_capture_shelves(db, pending_id)
+                needs_full = capture_queue.requires_full(entry)
+                match = None
+                if published and published.get("item_id"):
+                    match = {"item_id": published["item_id"], "ok": True}
+                    light = bool(published.get("light"))
+                elif shelves or needs_full:
+                    match = capture_queue.saved_match(self._path.parent, entry["url"], video=True, db=db)
+                    light = bool(match) and is_light_capture(self.get_yoink(match["item_id"]))
+                if match and needs_full and light:
+                    return capture_queue.settle_light_only(self, db, pending_id, entry["attempt_count"], match)
+                if capture_queue.fail_missing_transcript(db, entry, self._path.parent, pending_id, (match or {}).get("item_id"),
+                                                         transcript_reader):
+                    return "missing_transcript"
+                if match and shelves:
+                    capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
+                    db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
+                               (json.dumps(match), pending_id))
             return cur.rowcount > 0
 
     def mark_pending_failed(self, pending_id: int, error: str,
@@ -3654,7 +3927,7 @@ class Index:
         strike-out happen)."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT attempt_count, status FROM pending_yoinks "
+                "SELECT attempt_count, status FROM capture_queue_rows "
                 "WHERE pending_id=? AND status != 'cancelled' AND status IN (?, ?)",
                 (pending_id, expected_status or "pending", expected_status or "running"),
             ).fetchone()
@@ -3665,7 +3938,7 @@ class Index:
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks "
                     "SET status='failed', attempt_count=?, last_error=? "
-                    "WHERE pending_id=? AND status=?",
+                    "WHERE pending_id=? AND queue_status=?",
                     (attempts, error, pending_id, row["status"]),
                 )
                 status = "failed"
@@ -3674,7 +3947,7 @@ class Index:
                     "UPDATE pending_yoinks "
                     "SET status='pending', attempt_count=?, last_error=?, "
                     "    retry_after=? "
-                    "WHERE pending_id=? AND status=?",
+                    "WHERE pending_id=? AND queue_status=?",
                     (attempts, error, retry_after, pending_id, row["status"]),
                 )
                 status = "pending"
@@ -3691,7 +3964,7 @@ class Index:
         with self._lock:
             cur = self._conn.execute(
                 "UPDATE pending_yoinks SET status='cancelled' "
-                "WHERE pending_id=? AND status IN ('pending','running')",
+                "WHERE pending_id=? AND queue_status IN ('pending','running')",
                 (pending_id,),
             )
             try:
@@ -3713,8 +3986,15 @@ class Index:
         with self._lock, self._rollback_on_error():
             cur = self._conn.execute(
                 "UPDATE pending_yoinks "
-                "SET status='pending', retry_after=? "
-                "WHERE pending_id=? AND status IN ('pending','failed')",
+                "SET status='pending', retry_after=?, "
+                "attempt_count=CASE WHEN queue_status='failed' AND source IS NOT NULL THEN 0 ELSE attempt_count END, "
+                "last_error=CASE WHEN queue_status='failed' AND source IS NOT NULL THEN NULL ELSE last_error END, "
+                "last_error_code=CASE WHEN queue_status='failed' THEN NULL ELSE last_error_code END "
+                "WHERE pending_id=? AND queue_status IN ('pending','failed') "
+                "AND NOT EXISTS (SELECT 1 FROM capture_queue_rows a WHERE a.pending_id != pending_yoinks.pending_id "
+                "AND a.status IN ('pending','running','publishing') AND a.session_id IS pending_yoinks.session_id "
+                "AND (coalesce(a.lookup_key,capture_lookup_key(a.url))="
+                "coalesce(pending_yoinks.lookup_key,capture_lookup_key(pending_yoinks.url)) OR a.url=pending_yoinks.url))",
                 (_now_iso(), pending_id),
             )
             self._conn.commit()
@@ -3725,12 +4005,12 @@ class Index:
         """Recent queue rows, newest queued first. By default hides
         succeeded / failed / cancelled rows."""
         if include_terminal:
-            sql = ("SELECT * FROM pending_yoinks "
+            sql = ("SELECT * FROM capture_queue_rows "
                    "ORDER BY queued_at DESC LIMIT ?")
             params: list = [max(1, int(limit))]
         else:
             placeholders = ", ".join("?" * len(_PENDING_TERMINAL_STATES))
-            sql = (f"SELECT * FROM pending_yoinks "
+            sql = (f"SELECT * FROM capture_queue_rows "
                    f"WHERE status NOT IN ({placeholders}) "
                    f"ORDER BY queued_at DESC LIMIT ?")
             params = [*_PENDING_TERMINAL_STATES, max(1, int(limit))]
@@ -3738,25 +4018,56 @@ class Index:
             rows = self._conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
+    def recent_failed_captures(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM capture_queue_rows WHERE status='failed' AND source IS NOT NULL "
+                                      "ORDER BY updated_at DESC,pending_id DESC LIMIT 50")
+            return [dict(row) for row in rows]
+
     def pending_counts(self) -> dict:
         """Counts grouped by status plus the earliest retry_after among
         'pending' rows -- feeds /queue/status without paging the table."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) AS n FROM pending_yoinks "
+                "SELECT status, COUNT(*) AS n FROM capture_queue_rows "
                 "GROUP BY status"
             ).fetchall()
             next_row = self._conn.execute(
-                "SELECT MIN(retry_after) AS m FROM pending_yoinks "
+                "SELECT MIN(retry_after) AS m FROM capture_queue_rows "
                 "WHERE status='pending'"
             ).fetchone()
+            paused = self._conn.execute("SELECT paused FROM capture_queue_control WHERE id=1").fetchone()[0]
         counts = {r["status"]: int(r["n"]) for r in rows}
         return {
+            "paused": bool(paused),
             "counts": counts,
             "next_retry_at": next_row["m"] if next_row else None,
         }
 
-    def reset_running_pending(self) -> int:
+    @contextmanager
+    def capture_writer(self, pending_id=None, *, job_id=None, repair=None):
+        previous = getattr(self._capture_writer, "pending_id", None)
+        previous_job = getattr(self._capture_writer, "job_id", None)
+        previous_repair = getattr(self._capture_writer, "repair", None)
+        self._capture_writer.repair = repair
+        self._capture_writer.job_id = job_id
+        self._capture_writer.pending_id = pending_id
+        try:
+            yield
+        finally:
+            self._capture_writer.pending_id = previous
+            self._capture_writer.job_id = previous_job
+            self._capture_writer.repair = previous_repair
+
+    def queue_work_due(self, source_class, now, *, recover_publication=False):
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT 1 FROM capture_queue_rows WHERE {_PENDING_CLASS_SQL}=? "
+                "AND (status='running' OR (status='publishing' AND (? OR source IS NOT NULL)) OR "
+                "(status='pending' AND retry_after<=? AND (SELECT paused FROM capture_queue_control)=0)) LIMIT 1",
+                (source_class, recover_publication, now)).fetchone() is not None
+
+    def reset_running_pending(self, source_class: str | None = None, *, publication=True) -> int:
         """Crash recovery at startup: any row stuck in 'running' (the helper
         died mid-retry) is flipped back to 'pending' with retry_after=now so
         the retry worker picks it up again. Interrupted publication is failed
@@ -3768,14 +4079,15 @@ class Index:
             try:
                 self._conn.execute(
                     "UPDATE pending_yoinks SET status='failed', last_error=? "
-                    "WHERE status='publishing'",
+                    f"WHERE status='publishing' AND source IS NULL AND ? AND (? IS NULL OR {_PENDING_CLASS_SQL}=?)",
                     ("Capture publication was interrupted. Saved files were kept; "
-                     "any queued publication receipt will retry the local save.",),
+                     "any queued publication receipt will retry the local save.", publication, source_class, source_class),
                 )
                 cur = self._conn.execute(
                     "UPDATE pending_yoinks SET status='pending', retry_after=? "
-                    "WHERE status='running'",
-                    (_now_iso(),),
+                    "WHERE (queue_status='running' OR (queue_status='publishing' AND source IS NOT NULL)) "
+                    f"AND (? IS NULL OR {_PENDING_CLASS_SQL}=?)",
+                    (_now_iso(), source_class, source_class),
                 )
                 self._conn.commit()
             except Exception:

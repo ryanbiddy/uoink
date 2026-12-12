@@ -59,13 +59,14 @@ def fresh_fxtwitter_state(monkeypatch):
 
 @pytest.fixture
 def net(monkeypatch):
-    """Answers by post id. A missing id is a 404 (the post is gone)."""
+    """Answers by post id. Missing IDs return 404. A tombstone confirms removal."""
     whole_text = ("A whole post that happens to be long enough to look cut. " * 5).strip()[:276]
     state = {
         "log": [],
         "syndication": {
             LONG["tweet_id"]: LONG["syndication"],
             MEDIA["tweet_id"]: MEDIA["syndication"],
+            GONE_ID: {"__typename": "TweetTombstone"},
             WHOLE_ID: {"__typename": "Tweet", "id_str": WHOLE_ID, "text": whole_text,
                        "created_at": "2026-11-05T10:00:00.000Z",
                        "user": {"name": "Example Writer", "screen_name": "example_writer"},
@@ -653,7 +654,9 @@ def test_article_rate_limit_and_tombstone_are_typed(lib, net, clock):
     x_extractor.reset_fxtwitter_state()
     net["fxtwitter"][case["tweet_id"]] = {"code": 200, "status": {"type": "tombstone", "id": case["tweet_id"]}}
     assert job._fetch_article_item(job._candidates()[0])["outcome"] == "gone"
-    del net["syndication"][case["tweet_id"]]  # gone from X as well
+    del net["syndication"][case["tweet_id"]]  # an ambiguous X 404
+    assert job._fetch_article_item(job._candidates()[0])["outcome"] == "network"
+    net["syndication"][case["tweet_id"]] = {"__typename": "TweetTombstone"}
     assert job._fetch_article_item(job._candidates()[0])["outcome"] == "gone"
 
 

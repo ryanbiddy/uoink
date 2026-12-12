@@ -85,7 +85,7 @@ test("dashboard keeps indexed pins readable when a long video's details exceed t
 });
 
 function reader() {
-  const pin = {seconds: 872, lines: [], transcript_ready: false, deep_link: url + "&t=872s"};
+  const pin = {seconds: 872, lines: [], transcript_ready: false, deep_link: url + "&t=870s"};
   let callback, copied, request;
   const state = { selectedYoink: videoId, activeTab: "yoink", selectedYoinkSidecar: {pins: [pin]} };
   const ctx = vm.createContext({state, htmlEscape: s => String(s).replaceAll("<", "&lt;"),
@@ -103,14 +103,15 @@ test("dashboard hydrates a waiting pin, copies the quote and removes only that p
   const r = reader();
   assert.equal(r.ctx.pinnedMomentsHtml([]), "");
   assert.match(r.ctx.pinnedMomentsHtml([r.pin]), /14:32[\s\S]*Waiting for the transcript/);
-  const ready = {...r.pin, lines:[{start:850,text:"Lift <the shuttle>."}], transcript_ready:true,
-    deep_link:url + "&t=848s"};
+  // The nearby quote starts at 14:10. Keep the citation at the actual pin
+  // (14:32) and play two seconds of lead-in, even after hydration.
+  const ready = {...r.pin, lines:[{start:850,text:"Lift <the shuttle>."}], transcript_ready:true};
   r.ctx.loadYoinkDetails = async () => ({pins:[ready, {...r.pin, seconds: 5}]});
   r.ctx.watchPendingPins(r.state.selectedYoinkSidecar);
   await r.timer();
   assert.match(r.ctx.pinnedMomentsHtml(r.state.selectedYoinkSidecar.pins), /Lift &lt;the shuttle>/);
   await r.ctx.actOnPin({hasAttribute: () => true, dataset:{pinCopy:"872"}});
-  assert.equal(r.copied(), "Pinned 14:32\nLift <the shuttle>.\n14:10 · " + ready.deep_link);
+  assert.equal(r.copied(), "Pinned 14:32\nLift <the shuttle>.\n14:32 · " + url + "&t=870s");
   await r.ctx.actOnPin({hasAttribute: () => false, dataset:{pinRemove:"872"}});
   assert.deepEqual(r.request(), ["/yoinks/"+videoId+"/moments/remove", {seconds:872}]);
   assert.equal(r.state.selectedYoinkSidecar.pins.length, 1);

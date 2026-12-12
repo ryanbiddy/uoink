@@ -1,0 +1,432 @@
+{
+  "_about": "3.20 agent X thread saves. Made-up posts in the shapes X's syndication endpoint (cdn.syndication.twimg.com/tweet-result) and FxTwitter API v2 (/2/status and /2/thread) answered in a read-only probe on 2026-12-10: syndication marks a long post with a bare note_tweet id and links each reply to its parent only; the FxTwitter thread answer is {code, status, thread, author} where thread holds the author's posts in reading order, each shaped like a /2/status record (replying_to {screen_name, status}). Handles and links are made up. As in X's real answers, an embedded parent carries no note_tweet marker, so a cut-off parent looks whole until it is asked for by its id.",
+  "long_post": {
+    "tweet_id": "1900000000000031001",
+    "url": "https://x.com/example_long/status/1900000000000031001",
+    "syndication": {
+      "__typename": "Tweet",
+      "lang": "en",
+      "favorite_count": 512,
+      "conversation_count": 0,
+      "created_at": "2026-11-02T17:36:02.000Z",
+      "display_text_range": [
+        0,
+        276
+      ],
+      "id_str": "1900000000000031001",
+      "text": "I measured every step of our release for a month, and the slow part was never the build. It was the waiting between steps: reviews that sat for a day, a test run nobody watched, a deploy window that only opened twice a week. Here is what changed once we started timing the gap",
+      "user": {
+        "id_str": "1900000000000000901",
+        "name": "Example Long",
+        "screen_name": "example_long",
+        "verified": false,
+        "is_blue_verified": true
+      },
+      "entities": {},
+      "edit_control": {
+        "edit_tweet_ids": [
+          "1900000000000031001"
+        ],
+        "editable_until_msecs": "1793641362000",
+        "edits_remaining": "5",
+        "is_edit_eligible": true
+      },
+      "isEdited": false,
+      "isStaleEdit": false,
+      "note_tweet": {
+        "id": "Tm90ZVR3ZWV0UmVzdWx0czoxOTAwMDAwMDAwMDAwMDMxMDAx"
+      }
+    },
+    "fxtwitter_status": {
+      "type": "status",
+      "id": "1900000000000031001",
+      "url": "https://x.com/example_long/status/1900000000000031001",
+      "text": "I measured every step of our release for a month, and the slow part was never the build. It was the waiting between steps: reviews that sat for a day, a test run nobody watched, a deploy window that only opened twice a week. Here is what changed once we started timing the gaps instead of the steps. Reviews got a same-day rule. The test run posts to the team channel when it ends. The deploy window opens every weekday. Release time went from nine days to two. LONG-POST-END",
+      "raw_text": {
+        "text": "I measured every step of our release for a month, and the slow part was never the build. It was the waiting between steps: reviews that sat for a day, a test run nobody watched, a deploy window that only opened twice a week. Here is what changed once we started timing the gaps instead of the steps. Reviews got a same-day rule. The test run posts to the team channel when it ends. The deploy window opens every weekday. Release time went from nine days to two. LONG-POST-END",
+        "display_text_range": [
+          0,
+          478
+        ],
+        "facets": []
+      },
+      "author": {
+        "screen_name": "example_long",
+        "name": "Example Long",
+        "id": "1900000000000000901",
+        "type": "profile"
+      },
+      "replies": 0,
+      "reposts": 40,
+      "likes": 512,
+      "bookmarks": 30,
+      "quotes": 2,
+      "views": 20000,
+      "embed_card": "tweet",
+      "created_at": "Mon Nov 02 17:36:02 +0000 2026",
+      "created_timestamp": 1793640962,
+      "is_note_tweet": true,
+      "lang": "en",
+      "replying_to": null,
+      "provider": "twitter"
+    }
+  },
+  "short_post": {
+    "tweet_id": "1900000000000033001",
+    "url": "https://x.com/example_brief/status/1900000000000033001",
+    "syndication": {
+      "__typename": "Tweet",
+      "lang": "en",
+      "favorite_count": 12,
+      "conversation_count": 0,
+      "created_at": "2026-11-03T09:00:00.000Z",
+      "display_text_range": [
+        0,
+        44
+      ],
+      "id_str": "1900000000000033001",
+      "text": "Shipped the tide table export. Small one.",
+      "user": {
+        "id_str": "1900000000000000903",
+        "name": "Example Brief",
+        "screen_name": "example_brief",
+        "verified": false,
+        "is_blue_verified": false
+      },
+      "entities": {},
+      "isEdited": false,
+      "isStaleEdit": false
+    }
+  },
+  "self_thread": {
+    "handle": "example_thread",
+    "ids": [
+      "1900000000000032001",
+      "1900000000000032002",
+      "1900000000000032003",
+      "1900000000000032004"
+    ],
+    "other_reply_id": "1900000000000032005",
+    "syndication": {
+      "1900000000000032001": {
+        "__typename": "Tweet",
+        "lang": "en",
+        "favorite_count": 900,
+        "conversation_count": 14,
+        "created_at": "2026-11-04T15:00:00.000Z",
+        "display_text_range": [
+          0,
+          279
+        ],
+        "id_str": "1900000000000032001",
+        "text": "Twelve numbers I check every Monday for a small product, and why each one earns its place. Most dashboards show forty charts and nobody reads them. These are the ones that changed a decision for us at least once in the last year, in the order I read them, starting with the one",
+        "user": {
+          "id_str": "1900000000000000902",
+          "name": "Example Thread",
+          "screen_name": "example_thread",
+          "verified": false,
+          "is_blue_verified": true
+        },
+        "entities": {},
+        "isEdited": false,
+        "isStaleEdit": false,
+        "note_tweet": {
+          "id": "Tm90ZVR3ZWV0UmVzdWx0czoxOTAwMDAwMDAwMDAwMDMyMDAx"
+        }
+      },
+      "1900000000000032002": {
+        "__typename": "Tweet",
+        "lang": "en",
+        "favorite_count": 120,
+        "conversation_count": 3,
+        "created_at": "2026-11-04T15:01:00.000Z",
+        "display_text_range": [
+          0,
+          98
+        ],
+        "id_str": "1900000000000032002",
+        "text": "1. Weekly active savers. Not signups. A save is the moment the product did its job for someone.",
+        "in_reply_to_screen_name": "example_thread",
+        "in_reply_to_status_id_str": "1900000000000032001",
+        "in_reply_to_user_id_str": "1900000000000000902",
+        "user": {
+          "id_str": "1900000000000000902",
+          "name": "Example Thread",
+          "screen_name": "example_thread",
+          "verified": false,
+          "is_blue_verified": true
+        },
+        "entities": {},
+        "isEdited": false,
+        "isStaleEdit": false,
+        "parent": {
+          "lang": "en",
+          "favorite_count": 900,
+          "created_at": "2026-11-04T15:00:00.000Z",
+          "display_text_range": [
+            0,
+            279
+          ],
+          "id_str": "1900000000000032001",
+          "text": "Twelve numbers I check every Monday for a small product, and why each one earns its place. Most dashboards show forty charts and nobody reads them. These are the ones that changed a decision for us at least once in the last year, in the order I read them, starting with the one",
+          "user": {
+            "id_str": "1900000000000000902",
+            "name": "Example Thread",
+            "screen_name": "example_thread",
+            "verified": false,
+            "is_blue_verified": true
+          },
+          "entities": {},
+          "isEdited": false,
+          "isStaleEdit": false,
+          "reply_count": 14,
+          "retweet_count": 60
+        }
+      },
+      "1900000000000032003": {
+        "__typename": "Tweet",
+        "lang": "en",
+        "favorite_count": 95,
+        "conversation_count": 2,
+        "created_at": "2026-11-04T15:02:00.000Z",
+        "display_text_range": [
+          0,
+          101
+        ],
+        "id_str": "1900000000000032003",
+        "text": "2. Time to first save. If it creeps past five minutes, setup broke somewhere and nobody told us.",
+        "in_reply_to_screen_name": "example_thread",
+        "in_reply_to_status_id_str": "1900000000000032002",
+        "in_reply_to_user_id_str": "1900000000000000902",
+        "user": {
+          "id_str": "1900000000000000902",
+          "name": "Example Thread",
+          "screen_name": "example_thread",
+          "verified": false,
+          "is_blue_verified": true
+        },
+        "entities": {},
+        "isEdited": false,
+        "isStaleEdit": false
+      },
+      "1900000000000032004": {
+        "__typename": "Tweet",
+        "lang": "en",
+        "favorite_count": 80,
+        "conversation_count": 1,
+        "created_at": "2026-11-04T15:03:00.000Z",
+        "display_text_range": [
+          0,
+          96
+        ],
+        "id_str": "1900000000000032004",
+        "text": "3. Saves opened again within a week. The rest of the twelve are in the doc linked below. THREAD-END",
+        "in_reply_to_screen_name": "example_thread",
+        "in_reply_to_status_id_str": "1900000000000032003",
+        "in_reply_to_user_id_str": "1900000000000000902",
+        "user": {
+          "id_str": "1900000000000000902",
+          "name": "Example Thread",
+          "screen_name": "example_thread",
+          "verified": false,
+          "is_blue_verified": true
+        },
+        "entities": {},
+        "isEdited": false,
+        "isStaleEdit": false,
+        "parent": {
+          "created_at": "2026-11-04T15:02:00.000Z",
+          "display_text_range": [
+            0,
+            101
+          ],
+          "id_str": "1900000000000032003",
+          "text": "2. Time to first save. If it creeps past five minutes, setup broke somewhere and nobody told us.",
+          "in_reply_to_screen_name": "example_thread",
+          "in_reply_to_status_id_str": "1900000000000032002",
+          "in_reply_to_user_id_str": "1900000000000000902",
+          "user": {
+            "id_str": "1900000000000000902",
+            "name": "Example Thread",
+            "screen_name": "example_thread",
+            "verified": false,
+            "is_blue_verified": true
+          },
+          "entities": {},
+          "favorite_count": 95,
+          "reply_count": 2,
+          "retweet_count": 4,
+          "lang": "en",
+          "isEdited": false,
+          "isStaleEdit": false
+        }
+      }
+    },
+    "fxtwitter_posts": {
+      "1900000000000032001": {
+        "type": "status",
+        "id": "1900000000000032001",
+        "url": "https://x.com/example_thread/status/1900000000000032001",
+        "text": "Twelve numbers I check every Monday for a small product, and why each one earns its place. Most dashboards show forty charts and nobody reads them. These are the ones that changed a decision for us at least once in the last year, in the order I read them, starting with the one that matters most and ending with the one I almost cut. ROOT-FULL-END",
+        "raw_text": {
+          "text": "Twelve numbers I check every Monday for a small product, and why each one earns its place. Most dashboards show forty charts and nobody reads them. These are the ones that changed a decision for us at least once in the last year, in the order I read them, starting with the one that matters most and ending with the one I almost cut. ROOT-FULL-END",
+          "facets": []
+        },
+        "author": {
+          "screen_name": "example_thread",
+          "name": "Example Thread",
+          "id": "1900000000000000902",
+          "type": "profile"
+        },
+        "replies": 14,
+        "reposts": 60,
+        "likes": 900,
+        "bookmarks": 210,
+        "quotes": 5,
+        "views": 51000,
+        "created_at": "Wed Nov 04 15:00:00 +0000 2026",
+        "created_timestamp": 1793804400,
+        "is_note_tweet": true,
+        "lang": "en",
+        "replying_to": null,
+        "provider": "twitter"
+      },
+      "1900000000000032002": {
+        "type": "status",
+        "id": "1900000000000032002",
+        "url": "https://x.com/example_thread/status/1900000000000032002",
+        "text": "1. Weekly active savers. Not signups. A save is the moment the product did its job for someone.",
+        "raw_text": {
+          "text": "1. Weekly active savers. Not signups. A save is the moment the product did its job for someone.",
+          "facets": []
+        },
+        "author": {
+          "screen_name": "example_thread",
+          "name": "Example Thread",
+          "id": "1900000000000000902",
+          "type": "profile"
+        },
+        "replies": 3,
+        "reposts": 8,
+        "likes": 120,
+        "bookmarks": 10,
+        "quotes": 0,
+        "views": 9000,
+        "created_at": "Wed Nov 04 15:01:00 +0000 2026",
+        "created_timestamp": 1793804460,
+        "is_note_tweet": false,
+        "lang": "en",
+        "provider": "twitter",
+        "replying_to": {
+          "screen_name": "example_thread",
+          "status": "1900000000000032001",
+          "url": "https://x.com/example_thread/status/1900000000000032001",
+          "profile_url": "https://x.com/example_thread"
+        }
+      },
+      "1900000000000032003": {
+        "type": "status",
+        "id": "1900000000000032003",
+        "url": "https://x.com/example_thread/status/1900000000000032003",
+        "text": "2. Time to first save. If it creeps past five minutes, setup broke somewhere and nobody told us.",
+        "raw_text": {
+          "text": "2. Time to first save. If it creeps past five minutes, setup broke somewhere and nobody told us.",
+          "facets": []
+        },
+        "author": {
+          "screen_name": "example_thread",
+          "name": "Example Thread",
+          "id": "1900000000000000902",
+          "type": "profile"
+        },
+        "replies": 2,
+        "reposts": 4,
+        "likes": 95,
+        "bookmarks": 6,
+        "quotes": 0,
+        "views": 8000,
+        "created_at": "Wed Nov 04 15:02:00 +0000 2026",
+        "created_timestamp": 1793804520,
+        "is_note_tweet": false,
+        "lang": "en",
+        "provider": "twitter",
+        "replying_to": {
+          "screen_name": "example_thread",
+          "status": "1900000000000032002",
+          "url": "https://x.com/example_thread/status/1900000000000032002",
+          "profile_url": "https://x.com/example_thread"
+        }
+      },
+      "1900000000000032004": {
+        "type": "status",
+        "id": "1900000000000032004",
+        "url": "https://x.com/example_thread/status/1900000000000032004",
+        "text": "3. Saves opened again within a week. The rest of the twelve are in the doc linked below. THREAD-END",
+        "raw_text": {
+          "text": "3. Saves opened again within a week. The rest of the twelve are in the doc linked below. THREAD-END",
+          "facets": []
+        },
+        "author": {
+          "screen_name": "example_thread",
+          "name": "Example Thread",
+          "id": "1900000000000000902",
+          "type": "profile"
+        },
+        "replies": 1,
+        "reposts": 3,
+        "likes": 80,
+        "bookmarks": 5,
+        "quotes": 0,
+        "views": 7000,
+        "created_at": "Wed Nov 04 15:03:00 +0000 2026",
+        "created_timestamp": 1793804580,
+        "is_note_tweet": false,
+        "lang": "en",
+        "provider": "twitter",
+        "replying_to": {
+          "screen_name": "example_thread",
+          "status": "1900000000000032003",
+          "url": "https://x.com/example_thread/status/1900000000000032003",
+          "profile_url": "https://x.com/example_thread"
+        }
+      },
+      "1900000000000032005": {
+        "type": "status",
+        "id": "1900000000000032005",
+        "url": "https://x.com/example_reader/status/1900000000000032005",
+        "text": "@example_thread Number three is the one I never track. OTHER-AUTHOR",
+        "raw_text": {
+          "text": "@example_thread Number three is the one I never track. OTHER-AUTHOR",
+          "facets": []
+        },
+        "author": {
+          "screen_name": "example_reader",
+          "name": "Example Reader",
+          "id": "1900000000000000904",
+          "type": "profile"
+        },
+        "replies": 0,
+        "reposts": 0,
+        "likes": 2,
+        "bookmarks": 0,
+        "quotes": 0,
+        "views": 100,
+        "created_at": "Wed Nov 04 15:10:00 +0000 2026",
+        "created_timestamp": 1793805000,
+        "is_note_tweet": false,
+        "lang": "en",
+        "provider": "twitter",
+        "replying_to": {
+          "screen_name": "example_thread",
+          "status": "1900000000000032004",
+          "url": "https://x.com/example_thread/status/1900000000000032004",
+          "profile_url": "https://x.com/example_thread"
+        }
+      }
+    }
+  },
+  "article_link": {
+    "url": "https://x.com/example_thread/article/1900000000000039001",
+    "canonical": "https://x.com/example_thread/article/1900000000000039001"
+  }
+}

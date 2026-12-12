@@ -8,11 +8,11 @@
     "url": "https://github.com/ryanbiddy/uoink",
     "source": "github"
   },
-  "version": "3.19.0",
+  "version": "3.20.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.19.0/uoink-3.19.0.mcpb",
+      "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.20.0/uoink-3.20.0.mcpb",
       "fileSha256": "be1d96d91d5726ce573ff925b1a6231aa0b5adbfbb380ee89e99f603c1011920",
       "transport": {
         "type": "stdio"

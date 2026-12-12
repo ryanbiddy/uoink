@@ -964,6 +964,16 @@
       font-size: 12px;
     }
 
+    /* The search hint already names keyword search. Keep fallbacks and
+       other modes beside the count, without a second heading. */
+    #searchModeLabel { font-size: 12px; color: var(--text-2); }
+    #tab-library:has(#searchModeLabel:not(.hidden)) :is(#resumeCard, #libraryInsights),
+    #tab-library:not(:has(.capture-row, .health-exception:not(.info))) .health-legend,
+    #tab-library:not(:has(.capture-row .state-word:not(.fail), .health-exception.warn)) .health-legend .warn,
+    #tab-library:not(:has(.capture-row .state-word.fail, .health-exception.fail)) .health-legend .fail {
+      display: none;
+    }
+
     #searchInput::-webkit-search-cancel-button {
       -webkit-appearance: none;
       width: 1em;
@@ -1001,6 +1011,33 @@
 
     /* Home shelves above the Library list (Rediscover here, For you from another lane). */
     .home-shelves { display: grid; gap: 16px; min-width: 0; }
+    .library-suggestions {
+      display: none;
+      align-items: center;
+      justify-content: flex-start;
+      gap: var(--space-2);
+      min-height: 38px;
+      margin-bottom: var(--space-2);
+      color: var(--text-2);
+      font: inherit;
+      font-weight: 600;
+      background: none;
+      border: 0;
+      padding: 0 4px;
+      cursor: pointer;
+    }
+    .library-suggestions:has(+ .home-shelves .home-shelf:not(.hidden)) { display: inline-flex; }
+    .library-suggestions:hover { color: var(--text); text-decoration: underline; }
+    .library-suggestions::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border: solid currentColor;
+      border-width: 0 1.5px 1.5px 0;
+      transform: rotate(-45deg);
+    }
+    .library-suggestions[aria-expanded="true"]::before { transform: rotate(45deg); }
+    .library-suggestions[aria-expanded="false"] + .home-shelves { display: none; }
     .home-shelf { min-width: 0; }
     .home-shelf.hidden { display: none; }
     .home-shelves > .home-shelf:last-child:not(.hidden),
@@ -1077,11 +1114,43 @@
     .row-thumb img {
       position: absolute;
       inset: 0;
+      z-index: 1;
       display: block;
       width: 100%;
       height: 100%;
       object-fit: cover;
     }
+
+    /* Light captures keep the transcript without downloading a cover. */
+    .cover-symbol {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 2px;
+      color: var(--text-2);
+      background: var(--surface-sel);
+    }
+    .cover-symbol[data-cover-kind="video"] {
+      color: var(--rust-bright);
+      background: color-mix(in srgb, var(--action) 15%, var(--surface));
+    }
+    .cover-symbol[data-cover-kind="podcast"],
+    .cover-symbol[data-cover-kind="note"] {
+      color: var(--acid);
+      background: color-mix(in srgb, var(--acid) 12%, var(--surface));
+    }
+    .cover-symbol svg { width: 20px; height: 20px; }
+    .cover-symbol .source-type-chip, .cover-duration {
+      color: inherit;
+      font-size: 11px;
+      line-height: 1.1;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .cover-duration + .source-type-chip { display: none; }
+    .row-thumb:has(img:not(.hidden)) .cover-symbol { display: none; }
 
     .row-body {
       display: grid;
@@ -1160,6 +1229,8 @@
     .state-word.done .state-dot { background: var(--ok); }
     .state-word.saved .state-dot { background: var(--text-2); }
     .state-word.now .state-dot { background: var(--step-now); }
+    .capture-row .state-word.now .state-dot,
+    .capture-row .state-word.wait .state-dot { background: var(--acid); }
     .state-word.fail .state-dot { background: var(--fail); }
 
     /* B's 5-step strip: details, waiting for YouTube, video, transcript,
@@ -1344,10 +1415,9 @@
       color: var(--cream);
       background: color-mix(in srgb, var(--text) 6%, transparent);
       font-family: var(--font-ui);
-      font-size: 10px;
-      font-weight: 800;
-      line-height: 1.2;
-      text-transform: uppercase;
+      font-size: 12px;
+      font-weight: 650;
+      line-height: 1.35;
     }
 
     .health-exception::before {
@@ -1358,6 +1428,8 @@
       content: "";
     }
 
+    .health-exception.info { color: var(--text-2); }
+    .health-exception.info::before { display: none; }
     .health-exception.warn { color: var(--acid); }
     .health-exception.fail { color: var(--vermillion); }
 
@@ -1406,6 +1478,13 @@
     .health-issue-list strong { color: var(--text); }
     .health-issue-list span { color: var(--text-2); }
 
+    .capture-row .card-source {
+      display: block;
+      white-space: normal;
+      overflow: visible;
+      overflow-wrap: anywhere;
+    }
+
     .health-legend {
       display: flex;
       flex-wrap: wrap;
@@ -1413,7 +1492,7 @@
       gap: 8px;
       color: var(--dim);
       font-family: var(--font-ui);
-      font-size: 10px;
+      font-size: 12px;
       line-height: 1.35;
     }
 
@@ -1519,6 +1598,16 @@
       display: none;
     }
     .home-step .route-link { margin-top: 4px; }
+    .library-split:not(.reading) #homeConnectAi.compact {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px var(--space-3);
+      padding: var(--space-2) var(--space-3);
+    }
+    #homeConnectAi.compact h2 { font-size: 15px; }
+    #homeConnectAi.compact p { margin: 0; }
+    #homeConnectAi.compact a { margin: 0 0 0 auto; }
     .library-split.reading .home-step,
     .library-split.reading #usageOptInCard { display: none; }
 
@@ -2074,7 +2163,12 @@
       padding: 14px;
       color: var(--cream);
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
+
+    #writingOutput:empty { display: none; }
+    #writingPreviewSource { overflow-wrap: anywhere; }
+    #editWritingDraft { justify-self: start; }
 
     .research-controls {
       display: grid;
@@ -2956,7 +3050,7 @@
     .advanced-body {
       display: grid;
       gap: 10px;
-      padding: 2px 12px 12px;
+      padding: 12px;
       border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
     }
 
@@ -3134,9 +3228,28 @@
     .teach-kicker {
       color: var(--rust-bright);
       font-family: var(--font-ui);
-      font-size: 10px;
+      font-size: 12px;
+      line-height: 1.4;
       font-weight: 900;
       text-transform: uppercase;
+    }
+
+    @media (max-width: 560px) {
+      #tab-writing .writing-layout,
+      #tab-writing .script-view,
+      #tab-writing .panel-body { grid-template-columns: minmax(0, 1fr); }
+      #generateAdvanced > summary,
+      #tab-writing .anchor-row-top { flex-wrap: wrap; }
+      #tab-writing .anchor-row-top > div:first-child { overflow-wrap: anywhere; }
+      #writingComposerPanel .panel-head,
+      #writingPreviewPanel .panel-head { flex-wrap: wrap; gap: var(--space-2); }
+      #writingComposerPanel .inline-row { flex-wrap: wrap; }
+      #writingPreviewPanel .panel-head .inline-row {
+        flex-wrap: wrap;
+        margin-left: auto;
+        justify-content: flex-end;
+        gap: 4px;
+      }
     }
 
     .thread-builder {
@@ -3526,7 +3639,8 @@
     .activity-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(520px, 100%); max-width: 100%; height: 100dvh; max-height: 100dvh; padding: 28px; border: 0; border-left: 1px solid var(--line-strong); background: var(--surface); color: var(--text); overflow-y: auto; overscroll-behavior: contain; }
     .activity-drawer::backdrop { background: var(--scrim); }
     .activity-drawer-head { display: flex; gap: 16px; justify-content: space-between; align-items: flex-start; }
-    .activity-drawer h2 { margin: 0 0 12px; font-size: 24px; line-height: 1.3; overflow-wrap: anywhere; }
+    .activity-drawer h2 { margin: 8px 0 12px; font-size: 24px; line-height: 1.3; overflow-wrap: anywhere; }
+    .activity-step-list li > span:nth-child(2)::first-letter { text-transform: uppercase; }
     .activity-step-list { list-style: none; padding: 0; margin: 24px 0; }
     .activity-step-list li { display: flex; align-items: baseline; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
     .activity-step-state { margin-left: auto; color: var(--text-2); font-size: 12px; }
@@ -3537,6 +3651,8 @@
     .activity-alternate-retries summary { min-height: 44px; cursor: pointer; }
     @media (max-width: 600px) {
       .activity-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+      .activity-row-actions .button:focus-visible { outline-offset: -2px !important; }
+      #pageCaptureSites:focus-visible, #agentPageCapture:focus-visible { outline-offset: -2px !important; }
       .activity-drawer { padding: 20px; }
     }
 
@@ -4141,11 +4257,11 @@
       z-index: 30;
       max-width: min(360px, calc(100vw - 44px));
       overflow-wrap: anywhere;
-      border: 1px solid var(--border);
+      border: 1px solid var(--text);
       border-radius: var(--card-radius);
       padding: 13px 15px;
-      background: var(--surface);
-      color: var(--cream);
+      background: var(--text);
+      color: var(--surface);
       box-shadow: var(--shadow-soft);
       opacity: 0;
       transform: translateY(10px);
@@ -4569,6 +4685,48 @@
       margin-top: var(--space-4);
     }
 
+    .reader-replays {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      column-gap: var(--space-3);
+      padding-bottom: var(--space-3);
+      border-bottom: 1px solid var(--line);
+      margin-bottom: var(--space-4);
+      font-size: 14px;
+    }
+
+    .reader-replays .button {
+      color: var(--action);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .reader-para.is-current {
+      /* The scroll container reserves 64px for the 49px sticky breadcrumb.
+         Leave a small gap without a partial line from the previous cue. */
+      scroll-margin-block-start: calc(-1 * var(--space-1));
+      padding: var(--space-2);
+      margin-block: calc(-1 * var(--space-2));
+      outline-offset: -2px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--warn) 7%, transparent);
+    }
+    .reader-para mark {
+      color: inherit;
+      background: color-mix(in srgb, var(--acid) 26%, transparent);
+      box-decoration-break: clone;
+    }
+
+    .reader-para .reader-quote-actions {
+      grid-column: 2;
+      justify-self: start;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px var(--space-2);
+      align-items: center;
+      margin-top: var(--space-1);
+    }
+
     .reader-doc,
     .reader-transcript {
       display: grid;
@@ -4592,7 +4750,7 @@
     }
 
     .reader-time {
-      color: var(--action);
+      color: var(--rust-bright);
       font-size: 12px;
       font-variant-numeric: tabular-nums;
       font-weight: 600;
@@ -4833,6 +4991,12 @@
         display: none;
       }
 
+      /* The form spans the clipped panel on narrow screens. Draw the
+         keyboard ring inside the controls so both sides stay visible. */
+      #tab-library .control-grid :focus-visible {
+        outline-offset: -2px !important;
+      }
+
       /* The page itself scrolls here. clip, not hidden: hidden would make
          each of these a scroll container that never scrolls, and the
          reader's sticky Back row would stick to it instead of the page. */
@@ -4974,6 +5138,22 @@
       .capture-row {
         grid-template-columns: 72px minmax(0, 1fr);
       }
+      .capture-row .state-sep { display: none; }
+      .capture-row .state-detail { flex-basis: 100%; }
+      .content { padding-top: var(--space-3); }
+      #tab-library .library-head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: center;
+        margin-bottom: var(--space-2);
+      }
+      .library-head-actions { gap: var(--space-2); }
+      #homeConnectAi.compact { margin-bottom: var(--space-3); }
+      #homeConnectAi.compact p, #homeConnectAi.compact h2 { display: none; }
+      #homeConnectAi.compact a { margin-inline: 0; }
+      #tab-library .summary-line { gap: var(--space-2); margin-bottom: 4px; }
+      .library-suggestions { min-height: var(--target-primary); }
       .row-thumb {
         width: 72px;
       }
@@ -4987,6 +5167,12 @@
       .uoink-card .row-actions {
         opacity: 1;
       }
+      .button.ghost.card-write {
+        margin-top: 0;
+        padding-inline: 14px;
+        border-color: var(--btn-border);
+        color: var(--text);
+      }
       .library-head h1,
       #tab-yoink h1 {
         font-size: 26px;
@@ -4996,11 +5182,20 @@
         font-size: 16px;
       }
       .nav-button {
-        flex-basis: calc(50% - 4px);
+        flex-basis: max(88px, calc((100% - 16px) / 3));
+        padding-inline: 6px;
+        justify-content: center;
       }
+      .sidebar { grid-template-columns: auto minmax(0, 1fr); gap: 8px; padding-block: 10px; }
+      .sidebar .nav { grid-column: 1 / -1; row-gap: 4px; }
       .sidebar-bottom {
-        grid-template-columns: 1fr;
+        grid-column: 2;
+        grid-row: 1;
+        min-width: 0;
+        justify-self: end;
+        overflow-wrap: anywhere;
       }
+      .sidebar-bottom:has(.helper-status:not(.online)) { grid-column: 1 / -1; grid-row: auto; justify-self: start; }
       .screenshot-picker {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -5062,7 +5257,7 @@
       color: var(--cream);
     }
     .standing-stat-label {
-      font-size: 11px;
+      font-size: 12px;
       color: var(--muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
@@ -5117,7 +5312,7 @@
     }
     .subscription-title-wrap {
       min-width: 0;
-      flex: 1;
+      flex: 1 1 24rem;
     }
     .subscription-card .soft-note,
     .podcast-check-error {
@@ -5138,11 +5333,17 @@
       color: var(--muted);
       flex-wrap: wrap;
     }
+    .subscription-meta-row .source-url {
+      flex-basis: 100%;
+      overflow-wrap: anywhere;
+    }
+    .subscription-meta-row .source-url:empty { display: none; }
     .subscription-badges {
       display: flex;
       align-items: center;
       gap: 6px;
-      flex-shrink: 0;
+      flex-wrap: wrap;
+      overflow-wrap: anywhere;
     }
     .source-kind-badge {
       display: inline-flex;
@@ -5253,8 +5454,9 @@
     }
     .consent-status-wrap {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
     }
     .consent-pill {
       display: inline-flex;
@@ -5285,7 +5487,7 @@
     }
     .enrollment-allowance-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
       gap: 12px;
     }
     .enrollment-box,
@@ -5300,6 +5502,8 @@
     }
     .meter-label-row {
       display: flex;
+      gap: 4px 8px;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       font-size: 12px;
@@ -5491,23 +5695,50 @@
     #tab-research input:focus-visible, #tab-research summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; }
     .research-limits { display: flex; flex-wrap: wrap; gap: var(--space-4); }
     .research-limits label { display: grid; gap: var(--space-2); flex: 1 1 160px; }
+    .research-limits label, .research-limits .field { min-width: 0; }
+    .research-video-filters summary { cursor: pointer; font-weight: 600; line-height: 2; }
+    .research-video-filters .research-limits { margin-block: var(--space-2); }
     .research-consent { padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-input); }
     .research-consent summary, .research-candidate summary { cursor: pointer; }
     .research-list { list-style: none; padding: 0; margin: var(--space-3) 0; }
     .research-candidate, .research-claim { padding: var(--space-4) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-    .research-candidate label { display: flex; align-items: flex-start; gap: var(--space-3); min-height: 32px; }
+    .research-candidate label { display: flex; align-items: flex-start; gap: var(--space-3); min-height: 28px;
+      font-size: 1.0625rem; font-weight: 650; line-height: 1.35; cursor: pointer; }
     .research-candidate input { flex: 0 0 auto; }
     .research-candidate .soft-note, .research-candidate details { margin: 8px 0 0 30px; }
+    .research-stats { color: var(--text); margin-top: var(--space-2); font-size: 0.9375rem;
+      line-height: 1.55; font-variant-numeric: tabular-nums; text-wrap: pretty; }
+    .research-candidate details { color: var(--text-2); font-size: 0.875rem; }
+    .research-candidate summary { min-height: 32px; line-height: 2; }
+    #researchRuns { text-overflow: ellipsis; }
+    #researchRunLabel { line-height: 1.6; text-wrap: pretty; }
+    #researchRun .setting-copy { margin-top: var(--space-3); }
     .research-chip { display: inline-block; font-size: 12px; padding: 4px 8px; margin: 4px 8px 4px 0;
       border: 1px solid currentColor; border-radius: var(--radius-thumb); color: var(--text-2); }
     .research-chip.receipt { color: var(--ok); }
     .research-chip.flagged { color: var(--warn); }
     .research-chip.attribution { color: var(--text-2); border-color: var(--line-strong); }
-    .research-report { max-width: var(--reader-width); }
-    .research-report h2, .research-report h3 { text-wrap: balance; }
-    .research-report p { white-space: pre-wrap; }
+    .research-report {
+      max-width: var(--reader-width);
+      overflow-wrap: anywhere;
+      line-height: 1.55;
+    }
+    .research-report h3 { margin: var(--space-6) 0 var(--space-2); line-height: 1.3; text-wrap: balance; }
+    .research-report .research-title { font-size: 1.5rem; letter-spacing: -0.025em; margin-top: var(--space-4); }
+    .research-report p { white-space: pre-wrap; text-wrap: pretty; }
+    .research-report .soft-note { margin-top: var(--space-1); line-height: 1.55; }
+    .research-report .research-claim { padding: 0 0 var(--space-4); }
+    .research-report .research-claim + .research-claim { padding-top: var(--space-4); }
+    .research-claim > p { margin-bottom: var(--space-2); }
+    .research-claim .research-chip { line-height: 1.3; font-size: 0.8125rem; }
+    .research-claim .attribution { border: 0; padding-inline: 0; }
     .research-receipts { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
-    .research-progress { min-height: 24px; overflow-wrap: anywhere; }
+    .research-receipt { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+    .research-receipt > :first-child { flex: 1 1 26rem; min-width: 0; font-size: 0.9375rem; text-underline-offset: 0.2em; }
+    .research-receipt .button { min-height: 44px; font-variant-numeric: tabular-nums; }
+    .research-report details { margin-top: var(--space-3); }
+    .research-report details summary { min-height: 44px; padding-block: var(--space-2); }
+    .research-progress { min-height: 24px; overflow-wrap: anywhere; margin-bottom: var(--space-3); }
 
     /* For You podcast suggestions (3.17). Own classes only: the shared
        .home-shelves / .home-shelf rules belong to the Library shelves. */
@@ -5857,7 +6088,7 @@
                       <div class="anchor-list" id="writingAnchorList"></div>
                       <button class="hook-help-link" type="button" id="manageAnchorsLink">Manage anchors &rarr;</button>
                     </div>
-                    <label class="inline-row"><input id="writingShowWarnings" type="checkbox" checked> Show canned-phrase warnings</label>
+                    <label class="inline-row" title="Canned-phrase warnings appear after an agent returns a draft."><input id="writingShowWarnings" type="checkbox" checked> Show canned-phrase warnings</label>
                     <label class="inline-row"><input id="writingSkipWarnings" type="checkbox"> Skip warnings this time</label>
                   </div>
                 </details>
@@ -5913,14 +6144,14 @@
                 <div class="panel-body">
                   <div class="teach-card">
                     <div class="teach-kicker">Writing Studio</div>
-                    <strong>Choose a source. Uoink keeps creator credit beside the draft.</strong>
-                    <p>Generated drafts, manual edits, screenshot choices, and X handoff all stay visible here before anything leaves your machine.</p>
+                    <strong id="writingPreviewSource">Pick a source to see its credit.</strong>
+                    <button id="editWritingDraft" class="button" type="button" aria-controls="threadBuilder">Write or paste a draft</button>
                   </div>
                   <div class="compute-indicator hidden" id="writingComputeIndicator">Generated using your Anthropic key (no agent)</div>
                   <div class="hidden" id="writingGenerateStatus" role="status" aria-live="polite"></div>
-                  <div class="writing-output markdown-rendered" id="writingOutput">Choose a source, then generate or paste a draft.</div>
+                  <div class="writing-output markdown-rendered" id="writingOutput"></div>
                   <div class="generate-research-panel hidden" id="generateResearchPanel"></div>
-                  <div class="warning-panel" id="voiceWarningPanel">
+                  <div class="warning-panel hidden" id="voiceWarningPanel">
                     <strong>Canned-phrase check</strong>
                     <p id="voiceWarningCopy">If a draft starts sounding canned, Uoink shows the flagged phrases here. Regenerate, save the draft, or change the warning setting.</p>
                     <div class="inline-row">
@@ -5942,13 +6173,12 @@
                 </div>
                 <div class="panel-body">
                   <div class="handoff-note">
-                    <strong>Native media attach is still manual.</strong>
-                    <span>Uoink opens X with the text and shows selected screenshots as drag targets.</span>
+                    <span>Open in X brings your text across. Drag in any screenshots you want to include.</span>
                   </div>
                   <div class="thread-builder" id="threadBuilder"></div>
                   <div class="attribution-panel">
                     <div>
-                      <div class="soft-note">Native attribution</div>
+                      <div class="soft-note">Source credit</div>
                       <div class="job-title" id="writingAttributionLine">Pick a source to build the credit line.</div>
                     </div>
                     <button class="button ghost" type="button" id="copyWritingAttribution">Copy credit</button>
@@ -6060,7 +6290,7 @@
         <div class="library-split" id="librarySplit">
         <section class="tab-panel active" id="tab-library" data-tab-panel="library" aria-labelledby="libraryHeadline">
           <div class="page-head library-head">
-            <h1 id="libraryHeadline"><span id="libraryHeadlineText">Library</span> <span class="library-count" id="libraryCount">0</span></h1>
+            <h1 id="libraryHeadline"><span id="libraryHeadlineText">Library</span> <span class="library-count hidden" id="libraryCount"></span></h1>
             <div class="inline-row library-head-actions">
               <a class="route-link" href="#for-you" data-nav-label="For You">For You <span class="nav-count" id="forYouNavCount" title="0 suggestions" aria-label="0 suggestions">0</span></a>
               <button class="button ghost hidden" type="button" id="clearFilters">Clear filters</button>
@@ -6127,6 +6357,7 @@
                   <option value="stakes">stakes</option>
                   <option value="other">other</option>
                 </select>
+                <button class="hook-help-link video-facet" type="button" data-hook-explain="">What's a hook?</button>
                 <select class="control video-facet" id="formatFilter" aria-label="Filter by format"><option value="">Format</option></select>
                 <select class="control video-facet" id="performanceFilter" aria-label="Filter by performance"><option value="">Performance</option></select>
                 <select class="control video-facet" id="lengthFilter" aria-label="Filter by length"><option value="">Length</option></select>
@@ -6151,7 +6382,7 @@
             <span id="resultSummary" aria-live="polite">Loading library...</span>
             <span class="library-count hidden" id="searchModeLabel" role="status"></span>
             <div class="library-filter-chips hidden" id="activeFilters" aria-live="polite"></div>
-            <span class="library-summary-actions"><button class="hook-help-link library-tidy-entry hidden" type="button" id="libraryTidyEntry" data-tidy-open title="Find shelves for the saves on Uncategorized">Tidy Uncategorized</button> <button class="hook-help-link hidden" type="button" id="librarySelectToggle" aria-pressed="false" title="Pick saves and move them to a shelf">Select</button> <span id="facetStatus" class="facet-status hidden" title="">?</span> <button class="hook-help-link" type="button" data-hook-explain="">What's a hook?</button></span>
+            <span class="library-summary-actions"><button class="hook-help-link library-tidy-entry hidden" type="button" id="libraryTidyEntry" data-tidy-open title="Find shelves for the saves on Uncategorized">Tidy Uncategorized</button> <button class="hook-help-link hidden" type="button" id="librarySelectToggle" aria-pressed="false" title="Pick saves and move them to a shelf">Select</button> <span id="facetStatus" class="facet-status hidden" title="">?</span></span>
             <span class="health-legend" title="A row names its state in words; the dot only repeats it.">
               <span class="warn"><i></i>still working</span>
               <span class="fail"><i></i>needs attention</span>
@@ -6168,13 +6399,14 @@
           <!-- Captures that are still working, waiting on YouTube, or failed
                (from the jobs stream and the retry queue), above the saved list. -->
           <div class="library-captures hidden" id="libraryCaptures" role="group" aria-label="Captures in progress"></div>
+          <button class="library-suggestions" type="button" id="librarySuggestions" aria-expanded="false" aria-controls="homeShelves">Ideas from your saves</button>
           <div class="home-shelves" id="homeShelves">
             <section class="home-shelf hidden" id="rediscoverShelf" aria-labelledby="rediscoverShelfTitle"></section>
             <section class="home-shelf hidden" id="forYouShelf" aria-labelledby="forYouShelfTitle"></section>
           </div>
           <div id="libraryGrid" class="library-list"></div>
           <div class="summary-line" style="margin-top:18px">
-            <button class="button ghost" type="button" id="loadMore">Load more</button>
+            <button class="button ghost hidden" type="button" id="loadMore">Load more</button>
             <span id="pageSummary"></span>
           </div>
 
@@ -6440,7 +6672,7 @@
                 <button class="button" type="button" id="yoinkSendClaude">Send to Claude</button>
                 <button class="button ghost" type="button" id="yoinkOpenFolder">Open folder</button>
                 <button class="button primary" type="button" id="yoinkWriteFrom" aria-describedby="yoinkWriteHint" disabled>Write from this</button>
-                <span class="soft-note hidden" id="yoinkWriteHint">Connect Claude first</span>
+                <span class="visually-hidden hidden" id="yoinkWriteHint">Write or paste a draft in Writing Studio.</span>
                 <button class="button hidden" type="button" id="yoinkZing">Make a Short with Zing</button>
                 <span class="soft-note hidden" id="yoinkZingStatus" role="status"></span>
                 <span class="soft-note hidden" id="yoinkZingAsk" role="group" aria-label="Download the video for Zing">
@@ -6515,9 +6747,27 @@
             <div class="setting-feedback"><span class="setting-status" id="researchConsentSaveStatus" role="status" aria-live="polite"></span><button class="button ghost setting-retry hidden" id="researchConsentSaveRetry" type="button" data-setting-retry="researchConsent">Retry save</button></div>
             <div class="research-limits">
               <label for="researchMax">Sources to capture<input class="field" id="researchMax" type="number" min="1" max="30" value="12" required></label>
-              <label for="researchAsr">ASR budget (minutes)<input class="field" id="researchAsr" type="number" min="0" max="1440" value="120" required></label>
+                <label for="researchAsr">Transcription limit (min)<input class="field" id="researchAsr" type="number" min="0" max="1440" value="120" required></label>
               <label for="researchSince">Published since (optional)<input class="field" id="researchSince" type="date"></label>
+              <label for="researchSort">Rank sources by
+                <select class="field" id="researchSort">
+                  <option value="score">Relevance</option>
+                  <option value="outlier">YouTube outliers</option>
+                </select>
+              </label>
             </div>
+            <details class="research-video-filters" id="researchVideoFilters">
+              <summary>Filter by YouTube audience</summary>
+              <div class="research-limits">
+                <label for="researchUnderSubscribers">Fewer than this many subscribers
+                  <input class="field" id="researchUnderSubscribers" type="number" min="1" max="10000000000" step="1" placeholder="Any channel size" aria-describedby="researchVideoHelp">
+                </label>
+                <label for="researchMinRatio">Minimum views per subscriber
+                  <input class="field" id="researchMinRatio" type="number" min="0.000001" max="1000000000" step="any" placeholder="Any ratio" aria-describedby="researchVideoHelp">
+                </label>
+              </div>
+              <p class="soft-note" id="researchVideoHelp">Either filter narrows results to YouTube videos with the counts you need. A ratio of 3 means 1,200 views on a channel with 400 subscribers. The outlier score uses a minimum of 1,000 subscribers for ranking.</p>
+            </details>
             <div><button class="button primary" type="submit" id="researchDiscover">Find sources</button></div>
           </form>
           <section class="research-section" aria-labelledby="researchRunsHeading">
@@ -6526,12 +6776,16 @@
           </section>
           <p class="research-progress" id="researchProgress" role="status" aria-live="polite" aria-atomic="true">Start with your library, or allow a network source above.</p>
           <section class="research-section hidden" id="researchRun" aria-labelledby="researchCandidatesHeading">
-            <div class="inline-row"><h2 id="researchCandidatesHeading" tabindex="-1">Candidates</h2><button class="button ghost" id="researchCopyPrompt" type="button" disabled>Copy prompt for my AI</button></div>
+            <div class="inline-row"><h2 id="researchCandidatesHeading" tabindex="-1">Candidates</h2>
+              <button class="button ghost hidden" id="researchTogglePicks" type="button" aria-controls="researchCandidates">Clear selection</button>
+              <button class="button ghost" id="researchReuse" type="button">Reuse question and filters</button>
+              <button class="button ghost" id="researchCopyPrompt" type="button" disabled>Copy prompt for my AI</button>
+            </div>
             <p class="soft-note" id="researchRunLabel"></p>
-            <p class="soft-note">Podcasts can be discovered. Direct podcast capture is coming later; saved transcripts can be reused.</p>
+            <p class="soft-note hidden" id="researchPodcastNote">You can reuse saved podcast transcripts. Uoink can find new episodes here, but it can't capture them from this list yet.</p>
             <ol class="research-list" id="researchCandidates" aria-label="Ranked research candidates"></ol>
             <div class="inline-row"><button class="button" type="button" id="researchUseSaved" disabled>Use saved</button><button class="button" type="button" id="researchCapture" disabled>Capture new</button><span class="soft-note" id="researchSelection" aria-live="polite"></span></div>
-            <p class="setting-copy">When sources are ready, copy the prompt to an AI with Uoink MCP or local CLI access. It gathers evidence and publishes the report here.</p>
+            <p class="setting-copy" id="researchPromptHelp">When your sources are ready, copy the prompt into an AI connected to Uoink. The report will appear here.</p>
           </section>
           <section class="research-section hidden" id="researchPublished" aria-labelledby="researchReportHeading">
             <div class="inline-row"><h2 id="researchReportHeading">Report</h2>
@@ -6546,9 +6800,8 @@
         <section class="tab-panel" id="tab-sources" data-tab-panel="sources">
           <div class="page-head">
             <div>
-              <div class="eyebrow">Sources</div>
-              <h1>What Uoink can read next.</h1>
-              <p class="lede">A plain map of capture surfaces, what lands locally, and where each source shows up next.</p>
+              <h1>Sources</h1>
+              <p class="lede">Save a link or follow a channel or podcast for new releases.</p>
             </div>
             <div class="inline-row">
               <a class="button ghost" href="#sources/discover">Discover</a>
@@ -6561,11 +6814,10 @@
             <a href="https://uoink.app/features/podcast-feeds" target="_blank" rel="noreferrer">Learn: Podcast Feeds</a>
           </div>
           <div class="universal-capture" id="universalCapture">
-            <div class="eyebrow">Paste a URL</div>
             <h2>Uoink anything</h2>
-            <p class="universal-lede">Drop in any link. Uoink figures out the source and sends it down the right path: YouTube videos and playlists, X videos, Reddit threads, podcast feeds, and most web pages.</p>
+            <p class="universal-lede">Paste a link to a YouTube video or playlist, an X post, a Reddit thread or a podcast feed. Most public web pages work too.</p>
             <div class="universal-capture-row">
-              <input class="field" id="universalCaptureInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste a YouTube, X, Reddit, podcast, or article URL" aria-label="Paste any URL to uoink" aria-describedby="universalCaptureNote">
+              <input class="field" id="universalCaptureInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://…" aria-label="Paste any URL to uoink" aria-describedby="universalCaptureNote">
               <span class="universal-capture-chip" id="universalCaptureChip" data-state="empty" role="status" aria-live="polite">Paste a link</span>
               <button class="button primary" type="button" id="universalCaptureButton" disabled>Uoink it</button>
               <button class="button permission-hidden" type="button" id="universalCaptureAllow" aria-describedby="universalCaptureNote">Allow</button>
@@ -6575,26 +6827,25 @@
           <!-- Phase 3: Standing subscriptions panel -->
           <section class="standing-subscriptions" id="standingSubscriptions" aria-label="Standing subscriptions">
             <div class="standing-header">
-              <div class="eyebrow">Standing capture</div>
               <h2>Standing subscriptions</h2>
-              <p class="universal-lede">Watch podcast RSS feeds and YouTube channels/playlists. Detection is independent from capture: sources stay off by default until you explicitly opt in, capped at 25 back-catalog items and 10 starts per UTC day.</p>
+              <p class="universal-lede">Follow a podcast feed, YouTube channel or playlist. Automatic capture is off by default. When you turn it on, Uoink queues up to 25 recent items. Each source gets up to 10 starts per UTC day.</p>
             </div>
             <div class="standing-summary-bar" id="standingSummaryBar">
               <div class="standing-stat">
                 <span class="standing-stat-value" id="standingTotalSources">0</span>
-                <span class="standing-stat-label">Total sources</span>
+                <span class="standing-stat-label">Sources shown</span>
               </div>
               <div class="standing-stat">
                 <span class="standing-stat-value" id="standingActiveSources">0</span>
                 <span class="standing-stat-label">Capture active</span>
               </div>
               <div class="standing-stat">
-                <span class="standing-stat-value" id="standingDailyStarts">0 / 10</span>
-                <span class="standing-stat-label">Daily starts used today (UTC)</span>
+                <span class="standing-stat-value" id="standingDailyStarts">0</span>
+                <span class="standing-stat-label">Started today (UTC)</span>
               </div>
               <div class="standing-stat">
-                <span class="standing-stat-value" id="standingNextTick">30s</span>
-                <span class="standing-stat-label">Next scheduler tick</span>
+                <span class="standing-stat-value" id="standingDailyReserved">0</span>
+                <span class="standing-stat-label">Reserved today (UTC)</span>
               </div>
               <div class="standing-stat-actions">
                 <button class="button ghost" type="button" id="refreshStandingSources">Refresh</button>
@@ -6615,7 +6866,7 @@
             <div class="subscription-card-list" id="standingSubscriptionList" role="list" aria-label="Subscribed sources"></div>
             <div class="standing-empty-state" id="standingEmptyState">
               <div class="panel-title">No standing subscriptions yet</div>
-              <p class="setting-copy">Paste an RSS feed URL or YouTube channel/playlist link above. Automatic capture is always <strong>off by default</strong> until you explicitly opt in; detection tracks metadata without downloading audio or spending compute.</p>
+              <p class="setting-copy">Checking for new episodes and videos reads the listing. It leaves the audio and video on the source site until you choose to capture them.</p>
             </div>
           </section>
           <section class="discovery-panel" id="sources-discover" aria-labelledby="discoveryTitle">
@@ -6717,7 +6968,7 @@
             </div>
             <div class="inline-row">
               <button class="button ghost" type="button" id="refreshActivity">Refresh</button>
-              <button class="button danger" type="button" id="cancelAll">Cancel all</button>
+              <button class="button ghost" type="button" id="cancelAll">Cancel all</button>
             </div>
           </div>
           <p class="activity-meta" id="queueMeta" role="status">Waiting for local app</p>
@@ -6768,9 +7019,8 @@
         <section class="tab-panel" id="tab-settings" data-tab-panel="settings">
           <div class="page-head">
             <div>
-              <div class="eyebrow">Settings</div>
               <h1>Settings</h1>
-              <p class="lede">Changes save as you make them. Each setting shows when it is saved or needs another try.</p>
+              <p class="lede">Changes save automatically. If a change fails, you can retry it here.</p>
             </div>
             <div class="inline-row">
               <a class="route-link" href="#settings/connect-ai">Connect your AI</a>
@@ -6863,7 +7113,10 @@
               <p class="setting-copy">From a pasted link, X gives Uoink only the first 280 or so characters of a long post and none of an X Article. Saving from the open post with the extension reads the whole text from your own page and hands it to Uoink on this computer. Like any X save, Uoink still asks X for the post by its ID to get its links and media.</p>
               <label class="inline-row"><input id="fxtwitterToggle" type="checkbox" data-reveal-focus aria-describedby="fxtwitterToggleSaveStatus fxtwitterCopy"> Get full long posts and Articles through FxTwitter</label>
               <div class="setting-feedback"><span class="setting-status" id="fxtwitterToggleSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="fxtwitterToggleSaveRetry" type="button" data-setting-retry="fxtwitterToggle">Retry save</button></div>
-              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When this is on and X cuts a post short, Uoink asks FxTwitter for that one post. FxTwitter sees the post's ID and your computer's internet address, never your library or your X account.</p>
+              <p class="setting-copy" id="fxtwitterCopy">Off by default. FxTwitter is a free community service at api.fxtwitter.com. When X cuts a post short or only shows a link to an Article, Uoink asks FxTwitter for the full text. Only post IDs are sent. FxTwitter sees them and your computer's internet address, never your library or your X account.</p>
+              <label class="inline-row"><input id="fxtwitterThreadToggle" type="checkbox" aria-describedby="fxtwitterThreadToggleSaveStatus fxtwitterThreadCopy"> Get whole X threads through FxTwitter</label>
+              <div class="setting-feedback"><span class="setting-status" id="fxtwitterThreadToggleSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="fxtwitterThreadToggleSaveRetry" type="button" data-setting-retry="fxtwitterThreadToggle">Retry save</button></div>
+              <p class="setting-copy" id="fxtwitterThreadCopy">Off by default. With both FxTwitter settings on, every X post you save sends its post ID to FxTwitter to fetch the whole thread.</p>
             </div>
 
             <div class="setting-block" id="rediscover-shelves">
@@ -6959,6 +7212,24 @@
 
             <div class="setting-block">
               <h2>Sites Uoink works on</h2>
+              <div class="field-group">
+                <label for="pageCaptureSites">Pages you save</label>
+                <select class="field" id="pageCaptureSites" aria-describedby="pageCaptureSitesHelp pageCaptureSitesSaveStatus">
+                  <option value="public">Any public site</option>
+                  <option value="listed">Listed sites only</option>
+                </select>
+                <p class="setting-copy" id="pageCaptureSitesHelp">Applies to dashboard and extension saves. Choosing listed sites only also limits agents.</p>
+                <div class="setting-feedback"><span class="setting-status" id="pageCaptureSitesSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="pageCaptureSitesSaveRetry" type="button" data-setting-retry="pageCaptureSites">Retry save</button></div>
+              </div>
+              <div class="field-group">
+                <label for="agentPageCapture">Pages agents save</label>
+                <select class="field" id="agentPageCapture" aria-describedby="agentPageCaptureHelp agentPageCaptureSaveStatus">
+                  <option value="listed">Listed sites only</option>
+                  <option value="public">Any public site</option>
+                </select>
+                <p class="setting-copy" id="agentPageCaptureHelp">Applies to AI tools, the CLI, phone inbox and other apps. The restriction above always applies.</p>
+                <div class="setting-feedback"><span class="setting-status" id="agentPageCaptureSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="agentPageCaptureSaveRetry" type="button" data-setting-retry="agentPageCapture">Retry save</button></div>
+              </div>
               <p class="setting-copy" id="allowedSitesStatus">Checking site permissions...</p>
               <div class="badge-row" id="defaultSitesList"></div>
               <div class="site-list" id="allowedSitesList" aria-describedby="allowedSitesListSaveStatus"></div>
@@ -6968,7 +7239,7 @@
               <div class="setting-feedback"><span class="setting-status" id="allowedSitePatternSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="allowedSitePatternSaveRetry" type="button" data-setting-retry="allowedSitePattern">Retry save</button></div>
                 <button class="button" type="button" id="addAllowedSite">Add</button>
               </div>
-              <p class="setting-copy">Uoink only works on sites you've enabled. Right-click any page and choose "Uoink this page"; if the site needs permission, the extension asks first.</p>
+              <p class="setting-copy">For pages that need JavaScript or a sign-in, right-click the open page and choose "Uoink this page". The extension asks for permission when needed.</p>
             </div>
 
             <div class="setting-block">
@@ -7767,6 +8038,7 @@
       // reuses the id only while that same source is picked.
       writingDraftId: null,
       writingDraftSourceId: null,
+      writingRestoreRevision: 0,
       // D22: true while Generate/Revise runs; the draft actions stay off.
       writingGenerating: false,
       researchRunning: false,
@@ -7863,7 +8135,7 @@
       standingTotalSources: document.getElementById("standingTotalSources"),
       standingActiveSources: document.getElementById("standingActiveSources"),
       standingDailyStarts: document.getElementById("standingDailyStarts"),
-      standingNextTick: document.getElementById("standingNextTick"),
+      standingDailyReserved: document.getElementById("standingDailyReserved"),
       refreshStandingSources: document.getElementById("refreshStandingSources"),
       standingAddBar: document.getElementById("standingAddBar"),
       standingAddKind: document.getElementById("standingAddKind"),
@@ -8455,17 +8727,21 @@
     }
 
     function renderInlineMarkdown(value) {
-      let html = htmlEscape(value);
-      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-      // *emphasis* and _emphasis_ (saved pages keep their italics this way).
-      // The marker must hug the words, so "2 * 3 * 4" and snake_case stay
-      // as written, and code spans are left alone.
-      html = html.split(/(<code>[\s\S]*?<\/code>)/).map((part) => part.startsWith("<code>") ? part : part
+      // Hold inline code while finding links, so [`fetch()`](url) works
+      // but `[example](url)` stays literal. Keep markup out of href values.
+      const tokens = [];
+      const hold = (html) => "\uE002" + (tokens.push(html) - 1) + "\uE003";
+      const restore = (text) => text.replace(/\uE002(\d+)\uE003/g, (_m, i) => tokens[i]);
+      const emphasis = (text) => text
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/(^|[^*\w])\*(?=\S)([^*]*?\S)\*(?![*\w])/g, "$1<em>$2</em>")
-        .replace(/(^|[^\w])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1<em>$2</em>")).join("");
-      html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" data-source-link target="_blank" rel="noreferrer">$1</a>');
-      return html;
+        .replace(/(^|[^\w])_(?=\S)([^_]*?\S)_(?!\w)/g, "$1<em>$2</em>");
+      const text = htmlEscape(value)
+        .replace(/[\uE002\uE003]/g, (ch) => "&#" + ch.charCodeAt(0) + ";")
+        .replace(/`([^`]+)`/g, (_m, code) => hold(`<code>${code}</code>`))
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\uE002]+)\)/g, (_m, label, url) =>
+          hold(`<a href="${url}" data-source-link target="_blank" rel="noreferrer">${restore(emphasis(label))}</a>`));
+      return restore(emphasis(text));
     }
 
     function renderMarkdown(value, renderInline = renderInlineMarkdown, hideFileMarkers = false) {
@@ -8573,7 +8849,9 @@
       }
       els.writingComputeIndicator.classList.add("hidden");
       setWritingRunStatus("");
+      els.voiceWarningPanel.classList.add("hidden");
       els.writingOutput.dataset.rawText = text;
+      els.writingOutput.classList.add("markdown-rendered");
       els.writingOutput.innerHTML = renderMarkdown(text) || htmlEscape(text);
       setWritingActionsEnabled(Boolean(text.trim()));
       updateWritingComposerFromText(text);
@@ -8628,10 +8906,11 @@
       setWritingRunStatus("");
       state.writingDrafts = [""];
       els.writingOutput.dataset.rawText = "";
+      els.writingOutput.classList.add("markdown-rendered");
       els.writingOutput.innerHTML = notice;
       setWritingActionsEnabled(false);
       renderThreadBuilder();
-      els.voiceWarningCopy.textContent = "Canned-phrase warnings appear after an agent returns a draft.";
+      els.voiceWarningPanel.classList.add("hidden");
     }
 
     function connectedAgents() {
@@ -8913,6 +9192,7 @@
     function healthIssueLabel(issue, row = {}) {
       // A note keeps its text under "transcript".
       if (issue.key === "transcript" && issue.failed && isNoteContent(row)) return "No text";
+      if (issue.key === "comments" && issue.value === "missing") return "No comments saved";
       return HEALTH_ISSUE_LABELS[issue.key][issue.failed ? "failed" : "working"];
     }
 
@@ -8944,6 +9224,7 @@
         return "No transcript was saved for this capture. Re-uoink to try again.";
       }
       if (issue.key === "screenshots") return "No screenshots were saved for this capture. Re-uoink to take them again.";
+      if (issue.key === "comments" && issue.value === "missing") return "The source may have no comments, or Uoink couldn't fetch them. Re-uoink to check again.";
       if (issue.key === "comments") return "Uoink couldn't fetch the comments. Re-uoink to try again.";
       if (issue.key === "hook") return "The hook analysis didn't finish. Re-uoink to run it again.";
       return "The comment analysis didn't finish. Re-uoink to run it again.";
@@ -8961,17 +9242,29 @@
 
     // The badge names the problem ("No transcript", or "2 issues") and opens
     // the health drawer, which says why and offers Re-uoink.
+    function healthSummary(issues) {
+      const problems = issues.filter((issue) => issue.failed);
+      // Empty comments and a failed download can both arrive as "missing".
+      // Keep the explanation and retry action without declaring a failure.
+      if (problems.length === 1 && problems[0].key === "comments" && problems[0].value === "missing") {
+        const working = issues.filter((issue) => ["transcript", "screenshots"].includes(issue.key));
+        if (working.length) return { tone: "warn", kind: "Still working", shown: working };
+        return { tone: "info", kind: "Capture details", shown: problems };
+      }
+      return problems.length
+        ? { tone: "fail", kind: "Needs attention", shown: problems }
+        : { tone: "warn", kind: "Still working", shown: issues };
+    }
+
     function healthException(health, row = {}) {
       const issues = healthIssues(health).filter((issue) => issue.failed || ["transcript", "screenshots"].includes(issue.key));
       if (!issues.length) return "";
-      const problems = issues.filter((issue) => issue.failed);
-      const kind = problems.length ? "Needs attention" : "Still working";
-      const shown = problems.length ? problems : issues;
+      const { tone, kind, shown } = healthSummary(issues);
       const label = shown.length === 1
         ? healthIssueLabel(shown[0], row)
-        : (problems.length ? `${shown.length} issues` : `${shown.length} steps pending`);
+        : (tone === "fail" ? `${shown.length} issues` : `${shown.length} steps pending`);
       const detail = issues.map((issue) => `${humanLabel(issue.key)}: ${issue.value}`).join(". ");
-      return `<button class="health-exception ${problems.length ? "fail" : "warn"}" type="button" data-health-open="${htmlEscape(videoIdOf(row))}" aria-haspopup="dialog" title="${htmlEscape(`${kind}. ${detail}`)}" aria-label="${htmlEscape(`${kind}: ${label}. Show why`)}">${htmlEscape(label)}</button>`;
+      return `<button class="health-exception ${tone}" type="button" data-health-open="${htmlEscape(videoIdOf(row))}" aria-haspopup="dialog" title="${htmlEscape(`${kind}. ${detail}`)}" aria-label="${htmlEscape(`${kind}: ${label}. Show why`)}">${htmlEscape(label)}</button>`;
     }
 
     function videoIdOf(row) {
@@ -9513,10 +9806,11 @@
           fresh = paused || (long && sentenceEnds) || count >= READER_PARAGRAPH_SEGMENTS * 2;
         }
         if (fresh) {
-          current = { start, end: null, speaker, link: segment.deep_link, parts: [] };
+          current = { start, end: null, speaker, link: segment.deep_link, parts: [], cues: [] };
           out.push(current);
         }
         current.parts.push(text);
+        current.cues.push({ start, link: segment.deep_link });
         const reached = end !== null ? end : start;
         if (reached !== null) current.end = reached;
       });
@@ -9582,7 +9876,9 @@
     // Merge paragraphs and screenshots by their stored time. Untimed rows
     // close the document; equal times put screenshots before the paragraph.
     function readerTranscriptHtml(row, sidecar = {}) {
+      readerPendingRows = [];
       const paragraphs = readerParagraphs(sidecar);
+      readerCueGroups = paragraphs;
       if (!paragraphs.length) return "";
       const url = sourceUrlOf(row, sidecar);
       const { timed, loose } = readerShotList(sidecar);
@@ -9604,28 +9900,44 @@
       // A very long talk draws its first chunk now and the rest on request,
       // so the page stays light. No virtualizing: find-in-page works on what
       // is drawn, and Show more draws the next chunk.
-      readerPendingRows = rows.slice(READER_CHUNK_ROWS);
+      readerPendingRows = rows.slice(READER_CHUNK_ROWS).map((html, i) => ({
+        html, seconds: timeline[READER_CHUNK_ROWS + i].paragraph?.start ?? null,
+      }));
       const more = readerPendingRows.length
         ? `<div class="reader-more"><button class="button ghost" type="button" data-reader-more>${readerMoreLabel()}</button></div>` : "";
-      return `<div class="reader-transcript">${rows.slice(0, READER_CHUNK_ROWS).join("")}</div>${more}`;
+      const replays = paragraphs.some(p => p.start !== null) ? readerReplayHtml(sidecar.replay_peaks) : "";
+      return `${replays}<div class="reader-transcript">${rows.slice(0, READER_CHUNK_ROWS).join("")}</div>${more}`;
+    }
+
+    function readerReplayHtml(peaks) {
+      if (!Array.isArray(peaks)) return "";
+      const times = peaks.slice(0, 5).map(peak => {
+        const start = storedTime(peak?.start_seconds), end = storedTime(peak?.end_seconds);
+        if (start === null || end === null || start >= end) return "";
+        return `<button type="button" class="button ghost" data-reader-replay="${start}"
+          aria-label="Read from ${readerClock(start)}" title="Read from ${readerClock(start)}">${readerClock(start)}</button>`;
+      }).join("");
+      return times ? `<div class="reader-replays"><strong>Most replayed</strong>${times}</div>` : "";
     }
 
     const READER_CHUNK_ROWS = 200;
     let readerPendingRows = [];
+    let readerCueGroups = [];
+    const readerPassageEdits = new WeakMap();
 
     function readerMoreLabel() {
       const left = readerPendingRows.length;
       return `Show more (${left} ${left === 1 ? "paragraph" : "paragraphs"} left)`;
     }
 
-    function showMoreReaderRows(button) {
+    function showMoreReaderRows(button, count = READER_CHUNK_ROWS) {
       const holder = button.closest(".reader-more");
       const list = holder && holder.previousElementSibling;
       if (!list || !readerPendingRows.length) {
         if (holder) holder.remove();
         return;
       }
-      list.insertAdjacentHTML("beforeend", readerPendingRows.splice(0, READER_CHUNK_ROWS).join(""));
+      list.insertAdjacentHTML("beforeend", readerPendingRows.splice(0, count).map(row => row.html).join(""));
       if (readerPendingRows.length) button.textContent = readerMoreLabel();
       else holder.remove();
       loadReaderImages();
@@ -9672,7 +9984,11 @@
           kept.push(c);
           return `${kept.length - 1}`;
         }))).join("");
-      return renderInlineMarkdown(text)
+      // A page figure can link a thumbnail to the full illustration.
+      // Present its alt text as a link. Never request the image on open.
+      const figure = /^\[!\[([^\]]*)\]\(https?:\/\/[^)\s]+\)\]\((https?:\/\/[^)\s]+)\)$/i.exec(text);
+      const inline = figure ? `[${figure[1].trim() || "View image"}](${figure[2]})` : text;
+      return renderInlineMarkdown(inline)
         .replace(/&amp;(lt|gt|amp|quot|#39);/g, "&$1;")
         .replace(/(\d+)/g, (_m, i) => htmlEscape(kept[Number(i)]));
     }
@@ -9977,10 +10293,11 @@
 
     function renderYoinkWriteFrom() {
       const connected = connectedAgents().length > 0;
-      els.yoinkWriteFrom.disabled = !videoIdOf(state.selectedYoink) || !connected;
+      // Opening the composer is local. Generation has its own setup check.
+      els.yoinkWriteFrom.disabled = !videoIdOf(state.selectedYoink);
       if (connected) els.yoinkWriteFrom.removeAttribute("aria-describedby");
       else els.yoinkWriteFrom.setAttribute("aria-describedby", "yoinkWriteHint");
-      els.yoinkWriteHint.textContent = "Connect Claude first";
+      els.yoinkWriteHint.textContent = "Write or paste a draft in Writing Studio.";
       els.yoinkWriteHint.classList.toggle("hidden", connected || !state.selectedYoink);
       renderYoinkZing();
     }
@@ -10223,7 +10540,7 @@
       open.href = openUrl;
       open.textContent = article ? "Open the Article on X" : "Open the post on X";
       document.getElementById("yoinkXCutOffStatus").textContent = xCutOff.message
-        || (fxOn ? "" : "FxTwitter is a free community service. Turning it on lets Uoink send it the ID of a post X cut short.");
+        || (fxOn ? "" : "FxTwitter is a free community service. Turning it on lets Uoink send it the ID of each X post you save.");
     }
 
     // The fix runs in the helper's background worker. Ask how it went
@@ -10740,19 +11057,171 @@
       }
     }
 
-    function revealReaderMoment(value) {
+    function readerShareableLink(link) {
+      try {
+        const source = parseExternalUrl(link);
+        return isSourceUrl(source) && source.hostname.includes(".") ? source.href : null;
+      } catch { return null; }
+    }
+
+    function readerPassageText(row, text, seconds, link) {
+      const title = row?.title || row?.playlist_title || "Untitled uoink";
+      const lines = [text.trim(), `${title} · ${readerClock(seconds)}`];
+      const source = readerShareableLink(link);
+      if (source) lines.push(source);
+      return lines.join("\n");
+    }
+
+    // Search returns a verified clip, typically several sentences. Only move
+    // within that clip for a literal match in the saved transcript. A direct
+    // timestamp or a fuzzy result always uses the recorded cue at that time.
+    function readerPassageAt(groups, seconds, row = {}, query = "") {
+      const clip = row?.passage_verified && row.passage;
+      const phrase = query.trim().replace(/\s+/g, " ");
+      // Match the boundary rules used by _add_library_match_times when
+      // refining older clip-level links. Queries can contain punctuation.
+      const literal = phrase && phrase.length <= 512
+        ? new RegExp(`(?<![\\p{L}\\p{N}_'])${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_'])`, "iu")
+        : null;
+      const match = literal && clip && storedTime(clip.timestamp_seconds, clip.start) === seconds
+        && storedTime(clip.end) > seconds && literal.test(String(clip.text || ""));
+      let selected = null;
+      findCue: for (const group of groups) {
+        if (group.start === null) continue;
+        if (group.start > (match ? clip.end : seconds)) break;
+        for (let i = 0; i < group.cues.length; i++) {
+          const cue = group.cues[i];
+          if (cue.start <= seconds) selected = { group, i };
+          if (!match || cue.start < seconds || cue.start >= clip.end) continue;
+          const line = group.parts.slice(i).join(" ");
+          const offset = line.search(literal);
+          if (offset < 0 || offset >= group.parts[i].length) continue;
+          selected = { group, i };
+          break findCue;
+        }
+      }
+      if (!selected) return null;
+      const { group, i } = selected;
+      let end = i + 1;
+      while (end < group.parts.length && !/[.!?…]["'”)\]]?$/.test(group.parts[end - 1])) end++;
+      const lead = group.parts.slice(0, i).join(" ");
+      const tail = group.parts.slice(end).join(" ");
+      return { seconds: group.cues[i].start, link: group.cues[i].link,
+        before: lead ? lead + " " : "", text: group.parts.slice(i, end).join(" "), after: tail ? " " + tail : "" };
+    }
+
+    function markReaderPassage(target, selection) {
+      const previous = document.querySelector(".reader-para.is-current");
+      if (previous) {
+        previous.classList.remove("is-current");
+        previous.removeAttribute("tabindex");
+        const edit = readerPassageEdits.get(previous);
+        if (edit) {
+          edit.context?.remove();
+          previous.replaceChildren(...edit.original.childNodes);
+          readerPassageEdits.delete(previous);
+        }
+      }
+      target.classList.add("is-current");
+      const node = target.querySelector("p")?.lastChild;
+      const text = node?.textContent?.trim();
+      if (!text) return;
+      const quote = selection && selection.before + selection.text + selection.after === text
+        ? selection : { text, seconds: Number(target.dataset.readerSeconds),
+          link: target.querySelector("a[data-source-link]")?.getAttribute("href") };
+      // Keep the paragraph as the navigation target. A later cue gets its own
+      // visible row, so the quote and its link show exactly the same time.
+      // Restore the unsplit text, speaker and link when focus moves again.
+      const edit = { original: target.cloneNode(true) };
+      readerPassageEdits.set(target, edit);
+      if (quote.before && quote.seconds !== Number(target.dataset.readerSeconds)) {
+        const context = target.cloneNode(true);
+        context.classList.remove("is-current");
+        context.removeAttribute("data-reader-seconds");
+        context.querySelector("p").lastChild.textContent = (node.previousSibling ? " " : "") + quote.before.trimEnd();
+        target.before(context);
+        edit.context = context;
+      }
+      if (quote === selection) {
+        const mark = document.createElement("mark");
+        mark.textContent = quote.text;
+        node.replaceWith((node.previousSibling ? " " : "") + (edit.context ? "" : quote.before), mark, quote.after);
+      }
+      const passage = readerPassageText(state.selectedYoink, quote.text, quote.seconds, quote.link);
+      const actions = document.createElement("div");
+      actions.className = "reader-quote-actions";
+      if (quote.seconds !== Number(target.dataset.readerSeconds)) {
+        const link = readerShareableLink(quote.link);
+        const stamp = document.createElement(link ? "a" : "span");
+        stamp.className = "reader-time";
+        stamp.textContent = readerClock(quote.seconds);
+        if (link) {
+          stamp.href = link;
+          stamp.dataset.sourceLink = "";
+          stamp.target = "_blank";
+          stamp.rel = "noreferrer";
+        }
+        target.querySelector(".reader-gutter").replaceChildren(stamp);
+      }
+      const copy = document.createElement("button");
+      copy.className = "button reader-copy";
+      copy.type = "button";
+      copy.textContent = "Copy quote";
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(passage);
+          showToast("Passage and timestamp copied.");
+        } catch {
+          showToast("Couldn't copy. Select the passage to copy it manually.");
+        }
+      });
+      actions.append(copy);
+      target.append(actions);
+    }
+
+    function jumpToReaderReplay(value) {
       const seconds = storedTime(value);
-      if (seconds === null || state.activeTab !== "yoink") return;
+      const id = videoIdOf(state.selectedYoink);
+      if (id && seconds !== null) navigateTo(`${routeHash("item", id)}?t=${seconds}`);
+    }
+
+    function readerRowsToReveal(seconds, hasVisibleCue) {
+      let needed = 0;
+      for (const [index, row] of readerPendingRows.entries()) {
+        if (row.seconds === null) continue;
+        if (row.seconds > seconds) return needed || (hasVisibleCue ? 0 : index + 1);
+        needed = index + 1;
+      }
+      return needed;
+    }
+
+    function revealReaderMoment(value) {
+      const asked = storedTime(value);
+      if (asked === null || state.activeTab !== "yoink") return;
       const request = state.selectedYoinkRequest;
       // Let the loaded transcript settle before placing it below the Back row.
       requestAnimationFrame(() => {
         if (state.activeTab !== "yoink" || state.selectedYoinkRequest !== request) return;
+        const row = state.library.find(item => videoIdOf(item) === videoIdOf(state.selectedYoink)) || state.selectedYoink;
+        const selection = readerPassageAt(readerCueGroups, asked, row, state.filters.q);
+        const seconds = Math.max(asked, selection?.seconds ?? asked);
+        // Skip past screenshots and load through the paragraph containing the
+        // requested time. Draw all required chunks in a single DOM insertion.
+        if (readerPendingRows.length) {
+          const needed = readerRowsToReveal(seconds, !!document.querySelector(".reader-para[data-reader-seconds]"));
+          const more = els.yoinkDetail.querySelector("[data-reader-more]");
+          if (needed && more) showMoreReaderRows(more, Math.ceil(needed / READER_CHUNK_ROWS) * READER_CHUNK_ROWS);
+        }
         const paragraphs = Array.from(document.querySelectorAll(".reader-para[data-reader-seconds]"));
         const target = paragraphs.filter((el) => Number(el.dataset.readerSeconds) <= seconds).at(-1) || paragraphs[0];
         if (!target) return;
+        markReaderPassage(target, selection);
         target.setAttribute("tabindex", "-1");
         target.focus({ preventScroll: true });
-        target.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+        // A time link can jump thousands of lines. Animate only nearby moves.
+        const distance = Math.abs(target.getBoundingClientRect?.().top || 0);
+        const behavior = distance > globalThis.innerHeight ? "instant" : scrollBehavior();
+        target.scrollIntoView({ block: "start", behavior });
       });
     }
 
@@ -12501,15 +12970,14 @@
       const sources = state.standingSources || [];
       const total = sources.length;
       const active = sources.filter((s) => s.consent_state === "on").length;
-      const dailyStarts = sources.reduce((acc, s) => {
-        const a = s.allowance || {};
-        return acc + Number(a.charged || 0) + Number(a.reserved || 0);
-      }, 0);
+      // Each source has its own allowance. A reservation can still be released.
+      const dailyStarts = sources.reduce((sum, s) => sum + Number(s.allowance?.charged || 0), 0);
+      const dailyReserved = sources.reduce((sum, s) => sum + Number(s.allowance?.reserved || 0), 0);
 
       if (els.standingTotalSources) els.standingTotalSources.textContent = String(total);
       if (els.standingActiveSources) els.standingActiveSources.textContent = String(active);
-      if (els.standingDailyStarts) els.standingDailyStarts.textContent = `${dailyStarts} / 10`;
-      if (els.standingNextTick) els.standingNextTick.textContent = "30s";
+      if (els.standingDailyStarts) els.standingDailyStarts.textContent = String(dailyStarts);
+      if (els.standingDailyReserved) els.standingDailyReserved.textContent = String(dailyReserved);
 
       if (!total) {
         if (els.standingEmptyState) els.standingEmptyState.style.display = "";
@@ -12574,8 +13042,8 @@
         const reserved = Number(allow.reserved || 0);
         const used = charged + reserved;
         const remaining = Math.max(0, Number(allow.remaining != null ? allow.remaining : cap - used));
-        const isExhausted = remaining === 0 || used >= cap;
-        const percent = Math.min(100, Math.round((used / cap) * 100));
+        const isExhausted = charged >= cap;
+        const percent = Math.min(100, Math.round((charged / cap) * 100));
 
         // Capture outcome & current item recovery (repair brief 2026-09-10)
         const capOutcome = source.capture_outcome || source.capture_status || "unknown";
@@ -12606,6 +13074,9 @@
         } else if (capOutcome === "blocked") {
           capturePillClass = "uncertain";
           capturePillLabel = "waiting";
+        } else if (reserved && !remaining && !isExhausted) {
+          capturePillClass = "in-flight";
+          capturePillLabel = "starts reserved";
         } else if (capOutcome === "allowance_exhausted" || isExhausted) {
           capturePillClass = "exhausted";
           capturePillLabel = "allowance reached";
@@ -12674,13 +13145,9 @@
                 <h3>${htmlEscape(title)}</h3>
                 <div class="subscription-meta-row">
                   <span class="source-url" title="${htmlEscape(source.canonical_url || "")}">${htmlEscape(source.canonical_url || "")}</span>
-                  <span>&bull;</span>
                   <span class="source-revision">rev ${consentRevision}</span>
-                  <span>&bull;</span>
                   <span>poll every ${Number(source.poll_interval_min || 60)}m</span>
-                  <span>&bull;</span>
                   <span>last poll: ${htmlEscape(lastPollStr)}</span>
-                  <span>&bull;</span>
                   <span>observed: ${Number(det.observed_count || 0)}</span>
                 </div>
               </div>
@@ -12734,14 +13201,15 @@
 
               <div class="allowance-box ${isExhausted ? "exhausted" : ""}">
                 <div class="meter-label-row">
-                  <span class="meter-title">Daily Ingest Allowance</span>
-                  <span class="meter-value">${used} / ${cap} starts used</span>
+                  <span class="meter-title">Daily limit</span>
+                  <span class="meter-value">${charged} / ${cap} starts used</span>
                 </div>
                 <div class="meter-progress">
                   <div class="meter-progress-bar ${isExhausted ? "exhausted" : ""}" style="width: ${percent}%;"></div>
                 </div>
                 <div class="meter-note">
                   ${isHeld ? `<strong style="color:var(--acid);">Legacy accounting hold active.</strong> ` : ""}
+                  ${reserved ? `${reserved} reserved. ` : ""}
                   ${isExhausted ? `<strong style="color:var(--vermillion);">Daily allowance reached.</strong> Starts paused until next UTC day.` : `${remaining} start${remaining === 1 ? "" : "s"} remaining today.`} ${htmlEscape(resetCopy)}
                 </div>
               </div>
@@ -13233,7 +13701,9 @@
     async function detectCaptureUrl(url) {
       const token = await getToken();
       const res = await fetch(`/detect?url=${encodeURIComponent(url)}`, {
-        headers: { "X-Uoink-Token": token },
+        method: "POST",
+        headers: { "X-Uoink-Token": token, "Content-Type": "application/json" },
+        body: "{}",
       });
       return res.json();
     }
@@ -13319,13 +13789,24 @@
     function xPostVideoUrl(data, url) {
       // Same rule as x_extractor.video_post_url and UoinkUI.xVideoPostUrl.
       const meta = (data && data.metadata) || {};
-      const posts = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
+      const saved = meta.x_capture && Array.isArray(meta.x_capture.posts) ? meta.x_capture.posts : [];
       const hasVideo = (post) => Boolean(post && Array.isArray(post.media)
         && post.media.some((item) => item && (item.type === "video" || item.type === "gif")));
-      // A video in the post it quotes: the video capture saves it from the pasted link.
-      if (!meta.has_video) return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+      const pasted = (String(url).match(/\/status(?:es)?\/(\d+)/i) || [])[1] || "";
+      // A saved thread can hold later posts too: only the pasted post and
+      // the posts before it decide the video.
+      const at = saved.findIndex((post) => post && String(post.id) === pasted);
+      let posts = at >= 0 ? saved.slice(0, at + 1) : saved;
+      if (pasted && saved.length && at < 0) {
+        if (pasted.length > 25) return "";
+        posts = saved.filter((post) => post && /^\d{1,25}$/.test(String(post.id)) && BigInt(post.id) < BigInt(pasted));
+        if (!posts.length) return "";
+      }
       const withVideo = posts.filter(hasVideo);
-      const pasted = (String(url).match(/\/status\/(\d+)/) || [])[1] || "";
+      // A video in the post it quotes: the video capture saves it from the pasted link.
+      if (!meta.has_video || (posts.length && !withVideo.length)) {
+        return hasVideo((posts[posts.length - 1] || {}).quote) ? url : "";
+      }
       if (!withVideo.length || withVideo.some((post) => String(post.id) === pasted)) return url;
       const holder = withVideo[withVideo.length - 1];
       const link = String(holder.url || "");
@@ -13347,8 +13828,8 @@
 
     async function runUniversalCapture() {
       if (universalState.busy || universalState.allowBusy || universalState.allowHost || !universalState.endpoint) return;
-      const url = universalState.canonical
-        || (els.universalCaptureInput ? els.universalCaptureInput.value.trim() : "");
+      const submitted = els.universalCaptureInput?.value || "";
+      const url = universalState.canonical || submitted.trim();
       if (!url) return;
       const body = {};
       body[universalState.payloadKey || "url"] = url;
@@ -13362,6 +13843,7 @@
       if (btn) { btn.disabled = true; btn.textContent = "Uoinking..."; btn.setAttribute("aria-busy", "true"); }
       // Read once: a new paste can change universalState while this waits.
       const source = universalState.source;
+      const endpoint = universalState.endpoint;
       const isXPost = source === "x_video";
       const queueXVideo = (videoUrl) => authFetch("/extract", {
         method: "POST",
@@ -13372,7 +13854,7 @@
         let data = null;
         let videoOnly = false;
         try {
-          data = await authFetch(universalState.endpoint, {
+          data = await authFetch(endpoint, {
             method: "POST",
             body: JSON.stringify(body),
           });
@@ -13382,6 +13864,10 @@
           await queueXVideo(url);
           videoOnly = true;
         }
+        // Text captures finish in this request. No later job will update
+        // the Library when the user switches back from Sources.
+        const savedItem = data?.ok && !data.queued && !data.pending_id && (data.item_id || data.video_id)
+          && ["/extract/page", "/extract/reddit", "/extract/x"].includes(endpoint);
         if (source === "podcast_feed") {
           showToast(PODCAST_FEED_SAVED_COPY);
           await loadStandingSubscriptions();
@@ -13399,11 +13885,20 @@
           } else {
             showToast(`${saved} to your library.`);
           }
+        } else if (savedItem) {
+          const thread = source === "reddit_thread" || source === "hn_thread";
+          showToast(thread ? "Saved the thread to your Library." : "Saved the page to your Library.");
         } else {
           showToast(`Uoinking that ${label.toLowerCase()}. Track it in Activity.`);
         }
-        if (els.universalCaptureInput) els.universalCaptureInput.value = "";
-        resetUniversalCapture();
+        if (savedItem) {
+          loadLibrary({ reset: true, jobs: false }).catch(() => {});
+          loadLibraryFacets().catch(() => {});
+        }
+        if (els.universalCaptureInput?.value === submitted) {
+          els.universalCaptureInput.value = "";
+          resetUniversalCapture();
+        }
         loadResume();
         refreshActivity();
       } catch (err) {
@@ -14045,6 +14540,19 @@
       return node;
     }
 
+    function researchPassageLink(ref, source) {
+      // Source links start early for playback. The local transcript should
+      // land on the cue itself. Older reports only have the public link.
+      if (!source || ref.item_id !== source.item_id || typeof ref.item_id !== "string"
+          || !/^[A-Za-z0-9_-]{1,200}$/.test(ref.item_id)
+          || !Number.isFinite(ref.start) || ref.start < 0) return null;
+      const link = researchNode("a", `Read at ${ref.time_label}`, "button");
+      link.href = `#item/${encodeURIComponent(ref.item_id)}?t=${ref.start}`;
+      link.dataset.researchPassage = "true";
+      link.setAttribute("aria-label", `Read at ${ref.time_label} in the saved transcript of ${source.title || ref.title}`);
+      return link;
+    }
+
     function renderResearchConsent() {
       const enabled = (state.settings || {}).research_network_sources || [];
       document.querySelectorAll("[data-research-consent]").forEach((input) => {
@@ -14077,20 +14585,36 @@
       finally { researchState.consentBusy = false; renderResearchConsent(); }
     }
 
+    function researchCanCapture(c) {
+      return !c.in_library && !c.captureLabel && c.capturable !== false
+        && c.kind === "youtube" && c.key.startsWith("yt:");
+    }
+
+    function researchTopPicks(view) {
+      if (!view) return [];
+      return view.candidates.filter((c) => c.in_library || researchCanCapture(c))
+        .slice(0, view.scope.max_sources).map((c) => c.key);
+    }
+
     function researchSelection() {
       const view = researchState.view;
       const count = researchState.selected.size;
       const limit = view ? view.scope.max_sources : 30;
       const candidates = view ? view.candidates.filter((c) => researchState.selected.has(c.key)) : [];
       const saved = candidates.filter((c) => c.in_library).length;
-      const fresh = candidates.filter((c) => !c.in_library && c.capturable !== false && c.kind !== "podcast").length;
+      const fresh = candidates.filter(researchCanCapture).length;
+      const toggle = researchEl("researchTogglePicks");
+      const topCount = researchTopPicks(view).length;
+      toggle.classList.toggle("hidden", topCount < 2);
+      toggle.disabled = researchState.busy;
+      toggle.textContent = count ? "Clear selection" : `Select top ${topCount}`;
       researchEl("researchUseSaved").disabled = researchState.busy || !saved || !!fresh || count > limit;
       researchEl("researchCapture").disabled = researchState.busy || !fresh || count > limit;
       researchEl("researchUseSaved").classList.toggle("hidden", !view || !view.candidates.some((c) => c.in_library));
-      researchEl("researchCapture").classList.toggle("hidden", !view || !view.candidates.some((c) => !c.in_library && c.capturable !== false && c.kind !== "podcast"));
+      researchEl("researchCapture").classList.toggle("hidden", !view || !view.candidates.some(researchCanCapture));
       const minutes = candidates.reduce((total, c) => total + (c.in_library ? 0 : c.est_capture === "captions" ? 1
         : Number((/asr ~(\d+)/i.exec(c.est_capture || "") || [])[1]) || 15), 0);
-      researchEl("researchSelection").textContent = `${saved} saved · ${fresh} new selected (limit ${limit})`
+      researchEl("researchSelection").textContent = !view?.candidates.length ? "" : `${saved} saved · ${fresh} new selected (limit ${limit})`
         + (fresh ? ` · estimated ${minutes} min; actual time varies` : "")
         + (saved && fresh ? ". Capture new also uses the selected saved transcripts." : "");
     }
@@ -14104,7 +14628,7 @@
         const label = researchNode("label");
         const check = document.createElement("input");
         check.type = "checkbox";
-        check.disabled = !candidate.in_library && (candidate.capturable === false || candidate.kind === "podcast");
+        check.disabled = !candidate.in_library && !researchCanCapture(candidate);
         check.checked = researchState.selected.has(candidate.key);
         check.addEventListener("change", () => {
           if (check.checked) researchState.selected.add(candidate.key);
@@ -14114,8 +14638,23 @@
         label.append(check, researchNode("span", `${index + 1}. ${candidate.title || "Untitled source"}`));
         const meta = researchNode("div", null, "soft-note");
         meta.append(researchLink(candidate.channel || "Source", candidate.url, candidate),
-          researchNode("span", ` · ${fmtDuration(candidate.duration_s)} · `),
-          researchNode("span", candidate.in_library ? "Use saved" : check.disabled ? "Capture unavailable" : "Capture new", "research-chip"));
+          researchNode("span", candidate.duration_s > 0 ? ` · ${fmtDuration(candidate.duration_s)} · ` : " · "),
+          researchNode("span", candidate.in_library ? "Use saved" : candidate.captureLabel || (check.disabled ? "Capture unavailable" : "Capture new"), "research-chip"));
+        const stats = [];
+        for (const [count, noun] of [[candidate.signals?.view_count, "view"], [candidate.signals?.subscribers, "subscriber"]]) {
+          if (Number.isSafeInteger(count) && count >= 0) stats.push(`${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`);
+        }
+        // Only small channels have a different ratio from the smoothed ranking score.
+        const {view_count: views, subscribers: subs} = candidate.signals || {};
+        if (Number.isSafeInteger(views) && views >= 0 && Number.isSafeInteger(subs) && subs > 0 && subs < 1000) {
+          const ratio = views / subs;
+          stats.push(`${ratio.toLocaleString(undefined, {maximumFractionDigits: 2})} ${ratio === 1 ? "view" : "views"} per subscriber`);
+        }
+        if (Number.isFinite(candidate.outlier_score) && candidate.outlier_score >= 0) {
+          stats.push(`Outlier score ${candidate.outlier_score.toLocaleString(undefined, { maximumFractionDigits: 2 })}`);
+        }
+        if (stats.length && candidate.signals?.metadata_source === "saved") stats.unshift("Counts when saved");
+        if (stats.length) meta.append(researchNode("div", stats.join(" · "), "research-stats"));
         const why = researchNode("details");
         why.append(researchNode("summary", "Why ranked here"));
         const reasons = researchNode("ul");
@@ -14124,7 +14663,15 @@
         row.append(label, meta, why);
         container.append(row);
       });
-      if (!view.candidates.length) container.append(researchNode("li", "No candidates found. Allow a network source or try a more focused question."));
+      researchEl("researchPodcastNote").classList.toggle("hidden", !view.candidates.some((c) => c.kind === "podcast" && !c.in_library));
+      researchEl("researchCopyPrompt").disabled = !view.candidates.length;
+      researchEl("researchPromptHelp").classList.toggle("hidden", !view.candidates.length);
+      if (!view.candidates.length) {
+        const filtered = view.scope.under_subscribers != null || view.scope.min_views_per_subscriber != null;
+        container.append(researchNode("li", filtered
+          ? "No confirmed YouTube matches. Reuse the question and try a wider audience filter."
+          : "No candidates found. Try a different question or choose another source."));
+      }
       researchSelection();
     }
 
@@ -14145,7 +14692,7 @@
       }
       const verification = view.verification;
       const stats = verification.stats || {};
-      container.append(researchNode("h3", report.title), researchNode("p", report.question),
+      container.append(researchNode("h3", report.title, "research-title"), researchNode("p", report.question),
         researchNode("p", `${report.date} · ${stats.accepted || 0} accepted, ${stats.flagged || 0} flagged, ${stats.dropped || 0} dropped`, "soft-note"),
         researchNode("h3", "Summary (not verified)"), researchNode("p", report.summary));
       const sources = new Map(report.sources.map((source) => [source.item_id, source]));
@@ -14155,14 +14702,19 @@
         if (claim.section !== section) { section = claim.section; container.append(researchNode("h3", section)); }
         const article = researchNode("article", null, "research-claim");
         article.append(researchNode("p", claim.text));
-        if (accepted.has(claim.id)) article.append(researchNode("span", "receipt", "research-chip receipt"));
+        if (accepted.has(claim.id)) article.append(researchNode("span", "Quote matched", "research-chip receipt"));
         (claim.flags || []).filter((flag) => flag !== "speaker_unconfirmed").forEach((flag) =>
           article.append(researchNode("span", `flagged: ${flag}`, "research-chip flagged")));
         article.append(researchNode("span", "channel-level attribution", "research-chip attribution"));
         const receipts = researchNode("div", null, "research-receipts");
         (claim.receipts || []).forEach((ref) => {
-          receipts.append(researchLink(`${ref.counter ? "Others disagree: " : ""}${ref.time_label} · ${ref.channel} · ${ref.title}`,
-            ref.deep_link, sources.get(ref.item_id) || {}));
+          const source = sources.get(ref.item_id);
+          const row = researchNode("div", null, "research-receipt");
+          row.append(researchLink(`${ref.counter ? "Others disagree: " : ""}${ref.time_label} · ${ref.channel} · ${ref.title}`,
+            ref.deep_link, source || {}));
+          const passage = researchPassageLink(ref, source);
+          if (passage) row.append(passage);
+          receipts.append(row);
           if (ref.listen_at) receipts.append(researchNode("span", `Transcript may be wrong here; ${ref.listen_at}`, "soft-note"));
         });
         article.append(receipts);
@@ -14180,9 +14732,15 @@
       }
       container.append(researchNode("h3", "Sources"));
       report.sources.forEach((source) => container.append(researchNode("p",
-        `${source.title} · ${source.channel} · ${source.published || "date unknown"} · ${fmtDuration(source.duration_s)} · ${source.transcript_source || "transcript unknown"} · ${source.claim_count} claims`, "soft-note")));
+        `${source.title} · ${source.channel} · ${source.published || "date unknown"} · ${fmtDuration(source.duration_s)} · ${source.transcript_source || "transcript unknown"} · ${source.claim_count} ${source.claim_count === 1 ? "claim" : "claims"}`, "soft-note")));
+      const searched = report.sources_searched;
+      const channels = stats.distinct_channels || 0;
+      const share = Math.round((stats.max_channel_share || 0) * 100);
       container.append(researchNode("h3", "Method"), researchNode("p",
-        `${report.sources_searched} sources searched. Tiers run: ${(stats.tiers_run || []).join(", ")}. ${stats.distinct_channels || 0} channels; largest share ${Math.round((stats.max_channel_share || 0) * 100)}%. Receipt checks do not establish that a claim is true.`));
+        `${searched} ${searched === 1 ? "source" : "sources"} searched. ${channels} ${channels === 1 ? "channel" : "channels"} cited.`),
+        researchNode("p", "A receipt links a quote to the saved transcript. Check the source before relying on the claim.", "soft-note"),
+        researchNode("p", `Tiers run: ${(stats.tiers_run || []).join(", ")}. Largest channel share: ${share}%.`, "soft-note"));
+      if (!verification.dropped?.length) return;
       const dropped = researchNode("details");
       dropped.append(researchNode("summary", `Didn't make the cut (${(verification.dropped || []).length})`));
       const list = researchNode("ul");
@@ -14202,6 +14760,7 @@
       researchState.busy = true;
       researchEl("researchDiscover").disabled = true;
       researchEl("researchRuns").disabled = true;
+      researchEl("researchReuse").disabled = true;
       researchSelection();
       try { await work(); }
       catch (err) { researchEl("researchProgress").textContent = err.message || "Research could not complete. Retry the action."; }
@@ -14209,6 +14768,7 @@
         researchState.busy = false;
         researchEl("researchDiscover").disabled = researchState.consentBusy;
         researchEl("researchRuns").disabled = false;
+        researchEl("researchReuse").disabled = false;
         researchSelection();
         scheduleResearchPoll();
       }
@@ -14220,7 +14780,11 @@
       select.replaceChildren(researchNode("option", "Choose a run"));
       select.firstChild.value = "";
       data.runs.filter((run) => researchRunId(run.run_id)).forEach((run) => {
-        const option = researchNode("option", `${run.question} · ${run.created_at}`);
+        const date = new Date(run.created_at);
+        const when = Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, {month:"short", day:"numeric",
+          ...(date.getFullYear() !== new Date().getFullYear() ? {year:"numeric"} : {}), hour:"numeric", minute:"2-digit"}) : run.created_at;
+        const count = Number.isSafeInteger(run.candidate_count) ? ` · ${run.candidate_count} candidate${run.candidate_count === 1 ? "" : "s"}` : "";
+        const option = researchNode("option", `${run.question}${count} · ${when}`);
         option.value = run.run_id;
         select.append(option);
       });
@@ -14240,14 +14804,54 @@
       // One status read determines whether this run still has active capture.
       researchState.pollActive = true;
       researchState.pollDeadline = Date.now() + RESEARCH_POLL_MAX_MS;
-      researchState.selected = new Set(view.candidates.filter((c) => c.in_library || (c.capturable !== false && c.kind !== "podcast"))
-        .slice(0, view.scope.max_sources).map((c) => c.key));
+      researchState.selected = new Set(researchTopPicks(view));
       researchEl("researchRun").classList.remove("hidden");
-      researchEl("researchRunLabel").textContent = `${runId} · ${view.scope.question}`;
-      researchEl("researchCopyPrompt").disabled = false;
+      const scope = view.scope;
+      const label = [scope.question];
+      if (scope.sort === "outlier") label.push("YouTube outliers first");
+      if (Number.isFinite(scope.under_subscribers)) {
+        label.push(`Under ${scope.under_subscribers.toLocaleString()} ${scope.under_subscribers === 1 ? "subscriber" : "subscribers"}`);
+      }
+      if (Number.isFinite(scope.min_views_per_subscriber)) {
+        const limit = scope.min_views_per_subscriber;
+        label.push(`At least ${limit} ${limit === 1 ? "view" : "views"} per subscriber`);
+      }
+      if (view.filter_counts) label.push(researchFilterSummary(view.filter_counts));
+      researchEl("researchRunLabel").textContent = label.join(" · ");
       renderResearchCandidates();
       renderResearchReport(view);
-      researchEl("researchProgress").textContent = "Use saved transcripts or capture new sources, then copy the prompt for your AI.";
+      researchEl("researchProgress").textContent = view.candidates.length
+        ? "Use saved transcripts or capture new sources, then copy the prompt for your AI."
+        : "This run has no candidates.";
+    }
+
+    function reuseResearchFilters() {
+      const scope = researchState.view?.scope;
+      if (!scope || researchState.busy) return;
+      // Consent and budgets are current user choices. A past run cannot change them.
+      researchEl("researchQuestion").value = scope.question;
+      researchEl("researchSince").value = scope.since || "";
+      researchEl("researchSort").value = scope.sort === "outlier" ? "outlier" : "score";
+      researchEl("researchUnderSubscribers").value = scope.under_subscribers ?? "";
+      researchEl("researchMinRatio").value = scope.min_views_per_subscriber ?? "";
+      researchEl("researchVideoFilters").open = scope.under_subscribers != null || scope.min_views_per_subscriber != null;
+      researchEl("researchQuestion").focus();
+      showToast("Question and filters copied. Your current sources and limits are unchanged.");
+    }
+
+    function researchVideoFilters() {
+      const filters = {};
+      const subscribers = researchEl("researchUnderSubscribers").value;
+      const ratio = researchEl("researchMinRatio").value;
+      if (subscribers) filters.under_subscribers = Number(subscribers);
+      if (ratio) filters.min_views_per_subscriber = Number(ratio);
+      return filters;
+    }
+
+    function researchFilterSummary(counts) {
+      if (!counts) return "";
+      return `${counts.match} matched before the shortlist.`
+        + (counts.unknown ? ` ${counts.unknown} had missing counts or no usable ratio.` : "");
     }
 
     async function startResearch() {
@@ -14256,6 +14860,8 @@
       const sourceKinds = [...document.querySelectorAll("[data-research-source]")].filter((i) => i.checked && !i.disabled).map((i) => i.dataset.researchSource);
       const scope = { question, source_kinds: sourceKinds, max_sources: Number(researchEl("researchMax").value), max_asr_minutes: Number(researchEl("researchAsr").value) };
       if (researchEl("researchSince").value) scope.since = researchEl("researchSince").value;
+      if (researchEl("researchSort").value === "outlier") scope.sort = "outlier";
+      Object.assign(scope, researchVideoFilters());
       if (!question || !sourceKinds.length) throw new Error("Enter a question and choose at least one source.");
       researchEl("researchProgress").textContent = "Finding sources…";
       const start = await researchTool("research_start", scope);
@@ -14264,8 +14870,10 @@
       await openResearchRun(start.run_id);
       await loadResearchRuns();
       const notes = [...(found.skipped || []).map((s) => `${s.kind}: ${s.reason}`), ...(found.errors || []).map((s) => `${s.kind}: ${s.code}`)];
+      if (found.filter_counts && !researchState.view.filter_counts) notes.unshift(researchFilterSummary(found.filter_counts));
       if (start.needs_consent.length) notes.push(`Select ${start.needs_consent.join(", ")} in Search sources or Settings.`);
-      researchEl("researchProgress").textContent = `${researchState.view.candidates.length} candidates. ${notes.join("; ")}`;
+      const total = researchState.view.candidates.length;
+      researchEl("researchProgress").textContent = `${total} candidate${total === 1 ? "" : "s"}. ${notes.join("; ")}`;
       researchEl("researchCandidatesHeading").focus();
     }
 
@@ -14274,22 +14882,51 @@
       const runId = researchState.runId;
       const view = researchState.view;
       const candidates = (view ? view.candidates : []).filter((c) => researchState.selected.has(c.key)
-        && (c.in_library || (c.capturable !== false && c.kind !== "podcast")));
+        && (c.in_library || researchCanCapture(c)));
       const fresh = candidates.some((c) => !c.in_library);
       const keys = candidates.map((c) => c.key);
       if (!researchRunId(runId) || !keys.length || researchState.selected.size > view.scope.max_sources
           || (useSaved ? fresh : !fresh)) return;
       researchState.pollActive = false;
       scheduleResearchPoll();
-      const capture = await researchTool("research_capture", { run_id: runId, keys });
+      const request = { run_id: runId, keys };
+      // A mixed click authorizes downloads only for rows shown as new.
+      const savedKeys = candidates.filter((c) => c.in_library).map((c) => c.key);
+      if (useSaved) request.saved_only = true;
+      else if (savedKeys.length) request.saved_keys = savedKeys;
+      const capture = await researchTool("research_capture", request);
       researchState.pollActive = capture.queued.length > 0;
       researchState.pollDeadline = researchState.pollActive ? Date.now() + RESEARCH_POLL_MAX_MS : 0;
       researchState.eta = researchState.pollActive ? { ...capture.eta, started: Date.now() } : null;
       const already = new Set(capture.already.map((c) => c.key));
-      view.candidates.forEach((c) => { if (already.has(c.key)) c.in_library = true; });
-      already.forEach((key) => researchState.selected.delete(key));
-      if (already.size) renderResearchCandidates();
-      const skipped = (capture.skipped || []).map((s) => `${s.key}: ${s.reason}`).join("; ");
+      const queued = new Set(capture.queued.map((c) => c.key));
+      const missing = new Set();
+      const notes = [];
+      for (const skip of capture.skipped || []) {
+        if (skip.reason === "saved_transcript_unavailable") missing.add(skip.key);
+        else notes.push(`${skip.key}: ${skip.reason}`);
+      }
+      for (const candidate of view.candidates) {
+        if (already.has(candidate.key)) {
+          candidate.in_library = true;
+          researchState.selected.delete(candidate.key);
+        } else if (queued.has(candidate.key)) {
+          candidate.in_library = false;
+          candidate.captureLabel = "Queued";
+          researchState.selected.delete(candidate.key);
+        } else if (missing.has(candidate.key)) {
+          // Leave a repairable video selected for an explicit Capture new.
+          // Other source types cannot enter the YouTube capture queue.
+          candidate.in_library = false;
+          if (candidate.has_captions !== true) {
+            candidate.est_capture = candidate.duration_s > 0 ? `asr ~${Math.ceil(candidate.duration_s / 300)} min` : "unknown";
+          }
+          if (!researchCanCapture(candidate)) researchState.selected.delete(candidate.key);
+        }
+      }
+      if (already.size || missing.size || queued.size) renderResearchCandidates();
+      if (missing.size) notes.unshift(`${missing.size} ${missing.size === 1 ? "source has" : "sources have"} no saved transcript.`);
+      const skipped = notes.join(" ");
       researchEl("researchProgress").textContent = !capture.queued.length && !capture.already.length
         ? `No sources were added. ${skipped}` : !capture.queued.length
         ? `Using ${capture.already.length} saved transcript${capture.already.length === 1 ? "" : "s"}. Copy the prompt for your AI. ${skipped}`
@@ -14325,11 +14962,17 @@
         researchState.pollActive = Array.isArray(status.items) && status.items.length > 0 && !status.done;
         const view = await authFetch(`/research/${runId}`);
         if (seq !== researchState.seq || researchState.busy || state.activeTab !== "research" || document.hidden) return;
-        const ready = new Set((status.items || []).filter((item) => ["ready", "captioned"].includes(item.state)).map((item) => item.key));
-        view.candidates.forEach((c) => { if (ready.has(c.key)) c.in_library = true; });
-        // Ready sources are already in the run; only unfinished picks need an action.
+        // Current capture state takes priority over the discovery snapshot.
+        const states = new Map((status.items || []).map((item) => [item.key, item.state]));
+        const active = new Map([["queued", "Queued"], ["capturing", "Capturing"], ["asr_running", "Transcribing"]]);
         const selectedCount = researchState.selected.size;
-        ready.forEach((key) => researchState.selected.delete(key));
+        for (const c of view.candidates) {
+          const state = states.get(c.key);
+          if (!state) continue;
+          c.in_library = state === "ready" || state === "captioned";
+          if (active.has(state)) c.captureLabel = active.get(state);
+          if (c.in_library || active.has(state)) researchState.selected.delete(c.key);
+        }
         const candidatesChanged = JSON.stringify(view.candidates) !== JSON.stringify(researchState.view.candidates);
         researchState.view = view;
         if (candidatesChanged || selectedCount !== researchState.selected.size) renderResearchCandidates();
@@ -14340,10 +14983,13 @@
           eta = left > 0 ? ` About ${Math.ceil(left)} min remaining (estimate).` : " Capture is taking longer than estimated.";
         }
         const failures = (status.items || []).filter((item) => item.state === "failed").map((item) => `${item.title}: ${item.error}`).join("; ");
-        researchEl("researchProgress").textContent = `${status.ready_count} ready · ${counts.queued || 0} queued · ${(counts.capturing || 0) + (counts.asr_running || 0)} capturing · ${counts.failed || 0} failed. ASR budget left: ${status.asr_minutes_left} min.${eta} ${failures}`
+        const idle = status.done && !status.ready_count && !status.items?.length && !counts.failed;
+        researchEl("researchProgress").textContent = (idle ? "" : `${status.ready_count} ready · ${counts.queued || 0} queued · ${(counts.capturing || 0) + (counts.asr_running || 0)} capturing · ${counts.failed || 0} failed. Transcription time left: ${status.asr_minutes_left} min.${eta} ${failures}`)
           + (!status.done ? "" : status.ready_count > 0 ? " Capture finished. Copy the prompt to gather evidence and publish."
             : (status.items || []).length ? " No sources are ready. Review the failures or select other candidates."
-            : " No capture has started. Choose Use saved or Capture new.");
+            : !view.candidates.length ? " This run has no candidates."
+            : view.candidates.every((c) => c.in_library) ? " No capture has started. Choose Use saved."
+            : " No capture has started. Select sources to continue.");
         renderResearchReport(view);
       } catch (err) {
         if (seq === researchState.seq) {
@@ -14370,6 +15016,11 @@
 
     function wireResearch() {
       researchEl("researchForm").addEventListener("submit", (event) => { event.preventDefault(); researchWork(startResearch); });
+      researchEl("researchTogglePicks").addEventListener("click", () => {
+        if (researchState.busy || !researchState.view) return;
+        researchState.selected = new Set(researchState.selected.size ? [] : researchTopPicks(researchState.view));
+        renderResearchCandidates();
+      });
       researchEl("researchCapture").addEventListener("click", () => researchWork(captureResearch));
       researchEl("researchUseSaved").addEventListener("click", () => researchWork(() => captureResearch(true)));
       researchEl("researchReload").addEventListener("click", () => researchWork(async () => {
@@ -14377,6 +15028,7 @@
         if (researchState.runId) await openResearchRun(researchState.runId);
       }));
       researchEl("researchRuns").addEventListener("change", (event) => researchWork(() => openResearchRun(event.target.value)));
+      researchEl("researchReuse").addEventListener("click", reuseResearchFilters);
       document.querySelectorAll("[data-research-consent]").forEach((input) => input.addEventListener("change", () => saveResearchConsent(input)));
       researchEl("researchCopyPrompt").addEventListener("click", () => researchWork(async () => {
         await navigator.clipboard.writeText(researchState.view.prompt); showToast("Research prompt copied.");
@@ -15366,10 +16018,15 @@
         || (Array.isArray(agents) && agents.some(agent => agent?.connected || agent?.extension_installed));
     }
 
+    function toggleLibrarySuggestions(button) {
+      button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+    }
+
     function renderHomeConnection() {
       const show = homeStep(state.corpusTotal, state.homeAi) === "connect-ai"
         && state.libraryState === "matches" && !hasLibraryFilters();
       document.getElementById("homeConnectAi").classList.toggle("hidden", !show);
+      document.getElementById("homeConnectAi").classList.toggle("compact", show && state.corpusTotal > 1);
     }
 
     let homeStatusPending = false;
@@ -15517,6 +16174,9 @@
         state.writingSourceLoaded = false;
         revokeThumbs();
         els.libraryGrid.innerHTML = "";
+        setLibraryHeadline("loading");
+        els.pageSummary.textContent = "";
+        els.loadMore.classList.add("hidden");
       }
       setLibraryDateError("");
       els.resultSummary.textContent = "Loading library...";
@@ -15544,6 +16204,7 @@
         modeLabel.textContent = ({ keyword: "Keyword", semantic: "Semantic", hybrid: "Hybrid" })[state.searchMode];
         modeLabel.title = data.fallback_reason || "Search mode used for these results";
         modeLabel.classList.toggle("hidden", !params.get("q"));
+        modeLabel.classList.toggle("visually-hidden", actualMode === "keyword" && !data.fallback_reason);
         renderLibrarySearchMode();
         const rows = Array.isArray(data.results) ? data.results : [];
         state.total = Number(data.total) || 0;
@@ -15725,6 +16386,7 @@
       renderRemember();
       renderTopicOverview();
       renderLibraryCaptures();
+      if (state.libraryState === "loading" && state.loading) return;
       // The helper orders every match by the Sort control (D26), so the
       // rows show in the order they arrive, Load more pages included.
       const rows = state.library.slice();
@@ -15809,10 +16471,14 @@
     // Comments and analysis run in the background. Only the transcript and
     // screenshots hold readiness; optional failures stay in the health badge.
     function savedStateLine(row) {
-      if (healthIssues(row && row.health).some((issue) => ["transcript", "screenshots"].includes(issue.key))) {
+      const issues = healthIssues(row && row.health);
+      if (issues.some((issue) => ["transcript", "screenshots"].includes(issue.key))) {
         return `<span class="state-word saved"><i class="state-dot" aria-hidden="true"></i>Saved</span><span class="state-detail"> &middot; ${htmlEscape(savedRowDetail(row))}</span>`;
       }
-      return `<span class="state-word done"><i class="state-dot" aria-hidden="true"></i>Ready</span><span class="state-detail"> &middot; ${htmlEscape(savedRowDetail(row))}</span>`;
+      const transcriptOnly = row?.source_type === "video" && row.health?.transcript === "ok"
+        && row.health.screenshots === "skipped";
+      const label = transcriptOnly ? "Transcript ready" : "Ready";
+      return `<span class="state-word done"><i class="state-dot" aria-hidden="true"></i>${label}</span><span class="state-detail"> &middot; ${htmlEscape(savedRowDetail(row))}</span>`;
     }
 
     function sourceAvailabilityLabel(row) {
@@ -15833,7 +16499,9 @@
       if (!state.filters.q.trim()) return "";
       const passage = row.passage_verified === true && row.passage;
       if (!passage || !passage.text) return `<div class="card-match">${row.snippet ? matchExcerptHtml(row.snippet, state.filters.q) : "No matching quote available."}</div>`;
-      const seconds = storedTime(passage.timestamp_seconds, passage.start, row.timestamp_seconds);
+      const start = storedTime(passage.timestamp_seconds, passage.start, row.timestamp_seconds);
+      const seconds = passage.timing === "source_cues" && start !== null && Number.isFinite(row.match_seconds)
+        && row.match_seconds >= start && row.match_seconds < storedTime(passage.end) ? row.match_seconds : start;
       const label = readerClock(seconds);
       const id = videoIdOf(row);
       const time = seconds === null || !id ? "" : `<a class="reader-time" href="${htmlEscape(routeHash("item", id))}?t=${seconds}" aria-label="Open ${htmlEscape(rowTitle(row))} at ${label}">${label}</a>`;
@@ -15844,13 +16512,19 @@
     // the first query word, with each query word marked.
     function matchExcerptHtml(text, query, max = 160) {
       const flat = String(text || "").replace(/\s+/g, " ").trim();
-      const words = String(query || "").toLowerCase().split(/\s+/)
-        .map((word) => word.replace(/[^\p{L}\p{N}']/gu, "")).filter((word) => word.length > 1);
+      const tokens = String(query || "").toLowerCase().split(/\s+/)
+        .map((word) => word.replace(/[^\p{L}\p{N}']/gu, "")).filter(Boolean);
+      const words = tokens.filter((word) => word.length > 1);
       // Whole words only: "up" marks "up", not the start of "upset". The
       // words are letters, digits and apostrophes by now, so none needs escaping.
       const pattern = words.length
         ? new RegExp(`(?<![\\p{L}\\p{N}'])(${words.join("|")})(?![\\p{L}\\p{N}'])`, "giu") : null;
-      const at = pattern ? flat.search(pattern) : -1;
+      // Center the excerpt on the whole phrase when available. Otherwise
+      // an earlier "the" can push the user's actual match out of view.
+      const phrase = tokens.length > 1 && tokens.length <= 32 ? new RegExp(
+        `(?<![\\p{L}\\p{N}'])(${tokens.join(" ")})(?![\\p{L}\\p{N}'])`, "giu") : null;
+      const exact = phrase ? flat.search(phrase) : -1;
+      const at = exact >= 0 ? exact : pattern ? flat.search(pattern) : -1;
       const first = at >= 0 ? at : 0;
       let start = flat.length <= max ? 0 : Math.max(0, first - Math.floor(max / 3));
       if (start > 0) {
@@ -15863,11 +16537,12 @@
         if (space > first) end = space;
       }
       const excerpt = `${start > 0 ? "\u2026" : ""}${flat.slice(start, end)}${end < flat.length ? "\u2026" : ""}`;
-      if (!words.length) return htmlEscape(excerpt);
-      return excerpt.split(pattern).map((part, index) => index % 2 ? `<mark>${htmlEscape(part)}</mark>` : htmlEscape(part)).join("");
+      const highlight = exact >= 0 && excerpt.search(phrase) >= 0 ? phrase : pattern;
+      if (!highlight) return htmlEscape(excerpt);
+      return excerpt.split(highlight).map((part, index) => index % 2 ? `<mark>${htmlEscape(part)}</mark>` : htmlEscape(part)).join("");
     }
 
-    // Re-haul list row: real thumbnail (or a neutral block naming the kind),
+    // Re-haul list row: real thumbnail (or the kind and saved duration),
     // title, source · platform · time, then one state line. Write from this
     // and the hook stay on the row, shown on hover and keyboard focus.
     function cardHtml(row) {
@@ -15885,6 +16560,8 @@
       const authorText = htmlEscape(firstValue(row.author, row.host, row.channel, podcast ? row.podcast_title : "", "Source not labeled"));
       const platformLabel = htmlEscape(live ? `${platformChipLabel(platform)} live` : platformChipLabel(platform));
       const sourceType = htmlEscape(podcast ? "Podcast" : sourceTypeLabel(row));
+      const kind = podcast ? "podcast" : sourceType;
+      const duration = kind === "video" || kind === "podcast" ? fmtDuration(row.duration_seconds) : "--:--";
       const hook = htmlEscape(prettyHook(row.hook_type));
       const confidence = row.hook_type_confidence != null ? ` - confidence ${row.hook_type_confidence}/5` : "";
       const hookChip = row.hook_type && !podcast
@@ -15900,7 +16577,11 @@
         <article class="uoink-card ${htmlEscape(variant)}" data-card-id="${id}" data-folder="${htmlEscape(row.folder || "")}" data-video-id="${id}">
           <div class="row-thumb" aria-hidden="true">
             <img alt="" data-thumb-for="${id}" class="hidden">
-            <span class="source-type-chip">${sourceType}</span>
+            <span class="cover-symbol" data-cover-kind="${kind}">
+              ${coverSymbol(kind)}
+              ${duration !== "--:--" ? `<span class="cover-duration">${duration}</span>` : ""}
+              <span class="source-type-chip">${sourceType}</span>
+            </span>
           </div>
           <div class="row-body" title="${title}">
             <button class="card-title" type="button" title="${title}" aria-label="Open ${title}${availabilityLabel ? `, ${availabilityLabel}, still in your library` : ""}"${current}>${title}</button>
@@ -15914,6 +16595,16 @@
           </div>
         </article>
       `;
+    }
+
+    function coverSymbol(kind) {
+      const video = '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3z"/>';
+      const podcast = '<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/>';
+      const post = '<path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3 1-3a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3Zm2 5h8m-8 4h5"/>';
+      const page = '<path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h5"/>';
+      const icon = kind === "podcast" ? podcast : kind === "video" || kind === "live" ? video
+        : kind === "post" || kind === "thread" ? post : page;
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`;
     }
 
     async function loadThumbnail(row) {
@@ -15932,6 +16623,7 @@
           state.blobUrls.set(row.thumbnail_path, url);
         }
         img.src = state.blobUrls.get(row.thumbnail_path);
+        if (img.decode) await img.decode();
         img.classList.remove("hidden");
       } catch (_) {}
     }
@@ -16252,7 +16944,7 @@
       const issues = healthIssues(row.health);
       const problems = issues.filter((issue) => issue.failed);
       const url = sourceUrlOf(row);
-      document.getElementById("itemHealthLabel").textContent = problems.length ? "Needs attention" : "Still working";
+      document.getElementById("itemHealthLabel").textContent = healthSummary(issues).kind;
       document.getElementById("itemHealthTitle").textContent = firstValue(row.episode_title, row.title, "Untitled uoink");
       document.getElementById("itemHealthIssues").innerHTML = issues.map((issue) => `
         <li><strong>${htmlEscape(healthIssueLabel(issue, row))}</strong><span>${healthIssueReasonHtml(issue, row)}</span></li>
@@ -16576,7 +17268,7 @@
           tone: failed ? "fail" : waiting ? "wait" : "now",
           word: failed ? (index >= 0 ? `Failed at ${CAPTURE_STEPS[index]}` : "Failed") : captureStepLine(index, live && live.phase) || "Capturing",
           detail: failed ? run.reason
-            : waiting ? "one YouTube capture at a time"
+            : waiting && platformOf({ source_url: run.url }) === "youtube" ? "one YouTube capture at a time"
               : index < 0 ? "started here, this can take a few minutes" : "",
           errorDetail: failed ? run.errorDetail : "",
           strip: failed ? captureStripHtml(index, { failed }) : captureStripHtml(index, { advanced: captureAdvanced(run.id, index) }),
@@ -16593,7 +17285,9 @@
         && ((run.jobIdsAtStart && run.jobIdsAtStart.has(job.id))
           || timeOf(job.started_at || job.completed_at) < timeOf(run.startedAt)));
       const jobs = (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => job && job.kind !== "notification");
-      jobs.filter((job) => ["queued", "running"].includes(normalizedStatus(job))).forEach((job) => {
+      const pending = dashboardQueueRows(state.queue);
+      const queueKeys = new Set(pending.map(activityIdentity).filter(Boolean));
+      jobs.filter((job) => ["queued", "running"].includes(normalizedStatus(job)) && !queueKeys.has(activityIdentity(job))).forEach((job) => {
         const stateValue = normalizedStatus(job);
         const phase = job.current_video_phase || job.phase || "";
         const index = stateValue === "queued" && !phase ? 1 : captureStepIndex(phase, stateValue);
@@ -16610,39 +17304,49 @@
             fmtAge(job.started_at || job.updated_at)].filter(Boolean).join(" · "),
           tone: waiting ? "wait" : "now",
           word: waiting ? "Waiting" : captureStepLine(index, phase) || "Capturing",
-          detail: waiting && job.kind !== "podcast_transcribe" ? "one YouTube capture at a time" : "",
+          detail: waiting && platformOf(job) === "youtube" ? "one YouTube capture at a time" : "",
           strip: captureStripHtml(index, { advanced: captureAdvanced(key, index) }),
           actions: "",
         });
       });
       const failedJobs = dedupeFailedJobsByFailureKey(jobs.filter((job) => normalizedStatus(job) === "failed"
-        && recent(job.completed_at || job.updated_at) && !state.libraryDismissed.has(`job:${job.id}`) && !retried(job)));
-      const failedKeys = new Set(failedJobs.map(failureKey).filter(Boolean));
-      const pending = state.queue && Array.isArray(state.queue.pending) ? state.queue.pending : [];
+        && recent(job.completed_at || job.updated_at) && !state.libraryDismissed.has(`job:${job.id}`) && !retried(job)
+        && !queueKeys.has(activityIdentity(job))));
       pending.forEach((row) => {
         const stateValue = normalizedStatus(row);
         if (["succeeded", "completed", "cancelled"].includes(stateValue)) return;
         const key = `pending:${row.pending_id}`;
-        if (stateValue === "failed" && (state.libraryDismissed.has(key) || failedKeys.has(failureKey(row)))) return;
+        if (stateValue === "failed" && state.libraryDismissed.has(key)) return;
+        const identity = activityIdentity(row);
+        const job = identity && jobs.find(item => activityIdentity(item) === identity
+          && ["queued", "running", "failed"].includes(normalizedStatus(item)));
         const error = String(row.last_error || "");
         const at = captureClock(row.retry_after);
         const base = {
           key,
-          title: row.title || row.url || "Queued capture",
+          title: row.title || job?.title || row.url || "Queued capture",
           kind: "capture",
-          source: [platformChipLabel(platformOf({ source_url: row.url || "" })), row.attempt_count ? `attempt ${row.attempt_count}` : ""].filter(Boolean).join(" · "),
+          source: [platformChipLabel(platformOf({ source_url: row.url || "" })), queueCaptureOptions(row),
+            row.attempt_count ? `attempt ${row.attempt_count}` : ""].filter(Boolean).join(" · "),
         };
-        if (stateValue === "running") {
-          const index = captureStepIndex(row.phase);
-          items.push({ ...base, tone: "now", word: captureStepLine(index, row.phase) || "Capturing", detail: "",
+        if (stateValue === "running" || stateValue === "publishing") {
+          const phase = stateValue === "publishing" ? "publish" : row.phase || job?.current_video_phase || job?.phase;
+          const index = captureStepIndex(phase);
+          items.push({ ...base, tone: "now", word: captureStepLine(index, phase) || "Capturing", detail: "",
             strip: captureStripHtml(index, { advanced: captureAdvanced(key, index) }), actions: "" });
           return;
         }
         if (stateValue === "failed") {
-          const reason = activityErrorMessage(error || row.error || "", row.phase, {
-            url: row.url || "", terminal: true, retryExhausted: row.retry_exhausted === true, attempts: row.attempt_count });
-          items.push({ ...base, tone: "fail", word: "Failed", detail: reason, strip: "",
+          const failure = libraryFailureCopy({ ...job, ...row, error_detail: error || job?.error_detail,
+            retry_exhausted: row.retry_exhausted || row.last_error_code === "gave_up" });
+          items.push({ ...base, tone: "fail", word: "Failed", detail: failure.reason, errorDetail: failure.detail, strip: "",
             actions: `<button class="button" type="button" data-retry="${htmlEscape(row.pending_id || "")}">Retry now</button><button class="button ghost" type="button" data-library-dismiss="${htmlEscape(key)}">Dismiss</button>` });
+          return;
+        }
+        if (row.queue_state === "waiting" || row.source) {
+          const detail = [queueWaitReason(row), activityRetrySchedule({ row, job, pending: row, paused: state.queue?.paused })];
+          items.push({ ...base, tone: "wait", word: "Waiting", detail: detail.filter(Boolean).join(" "),
+            strip: captureStripHtml(1), actions: "" });
           return;
         }
         if (error === "youtube_rate_limit") {
@@ -16665,7 +17369,8 @@
           return;
         }
         items.push({ ...base, tone: "wait", word: "Waiting",
-          detail: error === "capture_ownership_unavailable" || !at ? "one YouTube capture at a time" : `YouTube asked Uoink to wait. Retries ${at}`,
+          detail: platformOf({ source_url: row.url }) !== "youtube" ? (at ? `Scheduled for ${at}.` : "")
+            : error === "capture_ownership_unavailable" || !at ? "one YouTube capture at a time" : `YouTube asked Uoink to wait. Retries ${at}`,
           strip: captureStripHtml(1), actions: "" });
       });
       failedJobs.forEach((job) => {
@@ -17872,17 +18577,20 @@
       const done = ["completed", "succeeded"].includes(status);
       const cancelled = status === "cancelled";
       // Caption-429 retries can have only last_error, with no failure_phase.
-      const phase = (failed && (row.failure_phase || row.error_phase
+      const phase = status === "publishing" ? "publish" : (failed && (row.failure_phase || row.error_phase
         || (row.last_error === "youtube_rate_limit" ? "waiting" : ""))) || row.current_video_phase || row.phase || "";
       const index = done ? 4 : captureStepIndex(phase, failed || cancelled ? "" : status);
       const waiting = !failed && !done && !cancelled && (["queued", "pending"].includes(status) || index === 1);
+      const webPage = ["web_page", "page"].includes(row.source) || ["web_page", "page"].includes(row.source_type);
+      const labels = webPage ? ["details", "waiting", "page", "text", "save"] : CAPTURE_STEPS;
       const label = done ? "Ready" : cancelled ? "Cancelled" : failed
-        ? (index < 0 ? "Failed" : `Failed at ${CAPTURE_STEPS[index]} (${index + 1} of 5)`)
+        ? (index < 0 ? "Failed" : `Failed at ${labels[index]} (${index + 1} of 5)`)
         : waiting ? (row.kind === "podcast_transcribe" ? "Waiting"
           : row.reason === "capture_busy" ? "Waiting · another save is running"
-          : "Waiting · one YouTube capture at a time")
+          : row.source || row.queue_state === "waiting" || ((row.url || row.source_url) && platformOf({ source_url: row.url || row.source_url }) !== "youtube")
+            ? "Waiting" : "Waiting · one YouTube capture at a time")
         : captureStepLine(index, phase) || "Capturing";
-      const steps = CAPTURE_STEPS.map((label, step) => ({ label, state: done ? "done" : cancelled ? "todo"
+      const steps = labels.map((label, step) => ({ label, state: done ? "done" : cancelled ? "todo"
         : step < index ? "done" : step !== index ? "todo" : failed ? "fail" : "now" }));
       return { index, failed, done, cancelled, waiting, label, steps };
     }
@@ -17920,11 +18628,40 @@
       return state.activityRemoved;
     }
 
+    function dashboardQueueRows(data) {
+      const seen = new Set();
+      return [data?.pending, data?.recent_failed].filter(Array.isArray).flat().filter(row => {
+        if (!row || row.pending_id == null) return false;
+        const id = String(row.pending_id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    }
+
+    function queueCaptureOptions(row) {
+      return [row?.shelf && `Shelf: ${row.shelf}`, row?.detail && `${humanLabel(row.detail)} capture`].filter(Boolean).join(" · ");
+    }
+
+    function queueWaitReason(row) {
+      const youtube = /^(youtube_video|short_video)$/.test(row.source) || platformOf({ source_url: row.url }) === "youtube";
+      const site = youtube ? "YouTube" : "The site";
+      const reason = row.reason || row.last_error_code || row.last_error;
+      if (["capture_busy", "busy", "capture_ownership_unavailable"].includes(reason)) return row.busy || BUSY_ROW_FALLBACK;
+      if (["rate_limited", "youtube_rate_limit"].includes(reason)) return `${site} asked Uoink to slow down.`;
+      if (String(reason || "").startsWith("youtube_bot_check") || reason === "bot_check") return `${site} asked for a bot check.`;
+      if (reason === "network") return "Uoink couldn’t reach the source.";
+      if (reason === "pace") return `Uoink is spacing out requests to ${youtube ? "YouTube" : "this site"}.`;
+      return "";
+    }
+
     // Merge the pending record into its job: the job has the diagnostic;
     // the pending record has the retry time and the id the queue API needs.
     function activityEntries(data = {}) {
-      const pending = Array.isArray(data.pending) ? data.pending : [];
+      const pending = dashboardQueueRows(data);
       const jobs = Array.isArray(state.jobs) ? state.jobs : [];
+      const activeJobs = new Set(jobs.filter(job => ["running", "queued"].includes(normalizedStatus(job))).map(activityIdentity).filter(Boolean));
+      const activeQueues = new Set(pending.filter(row => ["running", "publishing"].includes(normalizedStatus(row))).map(activityIdentity).filter(Boolean));
       const used = new Set();
       const entries = [];
       const seenFailures = new Set();
@@ -17940,6 +18677,9 @@
         const identity = activityIdentity(job);
         if (job.kind === "podcast_transcribe" && episodes.get(identity) !== job) continue;
         const failed = normalizedStatus(job) === "failed";
+        // During a retry, /jobs may still contain both attempts. Let the
+        // current job claim the queue record, regardless of snapshot order.
+        if (failed && activeJobs.has(identity) && activeQueues.has(identity)) continue;
         if (failed && identity && seenFailures.has(identity)) continue;
         if (failed && identity) seenFailures.add(identity);
         const queued = !["completed", "succeeded", "cancelled"].includes(normalizedStatus(job))
@@ -17950,9 +18690,19 @@
         if (queued) {
           // A retry running now supersedes the old failure, even before the
           // helper records a fresh job. A waiting retry retains its cause.
-          if (normalizedStatus(queued) === "running") {
-            Object.assign(row, { state: "running", phase: queued.phase || "", current_video_phase: queued.phase || "" });
+          const status = normalizedStatus(queued);
+          if (status === "running" || status === "publishing") {
+            const phase = queued.phase || (!failed && (job.current_video_phase || job.phase)) || "";
+            Object.assign(row, { state: status, phase, current_video_phase: phase });
+          } else if (status === "failed") {
+            row.state = "failed";
+            if (queued.source && queued.last_error) row.error_detail = queued.last_error;
+          } else if (queued.queue_state === "waiting" && !failed) {
+            row.state = "pending";
+            row.current_video_phase = row.phase = "waiting";
           }
+          for (const field of ["source", "queue_state", "reason", "shelf", "detail"])
+            if (queued[field]) row[field] = queued[field];
           for (const field of ["error_detail", "failure_phase", "last_error", "transcript_source"])
             if (!row[field] && queued[field]) row[field] = queued[field];
         }
@@ -17972,7 +18722,7 @@
       for (const capture of captures) {
         const identity = activityIdentity(capture);
         const existing = entries.find((entry) => identity && activityIdentity(entry.row) === identity);
-        if (existing && (["queued", "running"].includes(normalizedStatus(existing.row))
+        if (existing && (existing.pending?.queue_state === "waiting" || ["queued", "running", "publishing"].includes(normalizedStatus(existing.row))
           || timeOf(activityTime(existing.row)) >= timeOf(capture.started_at))) continue;
         if (existing) entries.splice(entries.indexOf(existing), 1);
         entries.push({ key: `live:${capture.capture_ref || identity || capture.started_at}`, row: { ...capture, state: "running" } });
@@ -17995,7 +18745,7 @@
       return entries.filter((entry) => !activitySteps(entry.row).failed || !activityRemoved().has(activityRemovalKey(entry)))
         .map((entry) => {
           const model = activitySteps(entry.row);
-          const active = ["queued", "pending", "running"].includes(normalizedStatus(entry.row));
+          const active = ["queued", "pending", "running", "publishing"].includes(normalizedStatus(entry.row));
           // A failed attempt still belongs to In progress while its queue
           // record schedules a retry. Keep the failed step and drawer, but
           // reserve Needs attention for captures that have stopped retrying.
@@ -18003,8 +18753,8 @@
           // record without resetting its count; stale pending rows cannot.
           const retryPending = activityHasFailedAttempt(entry) && entry.pending && normalizedStatus(entry.pending) === "pending"
             && !entry.pending.retry_exhausted
-            && (!entry.row.retry_exhausted || Number(entry.pending.attempt_count) >= 3);
-          return { ...entry, model, retryPending, group: model.failed && !retryPending ? "attention" : active || retryPending ? "progress"
+            && (entry.pending.source || entry.pending.queue_state === "waiting" || !entry.row.retry_exhausted || Number(entry.pending.attempt_count) >= 3);
+          return { ...entry, model, retryPending, paused: data.paused, group: model.failed && !retryPending ? "attention" : active || retryPending ? "progress"
             : new Date(activityTime(entry.row)).toDateString() === today ? "today" : "earlier" };
         }).sort((a, b) => (timeOf(activityTime(b.row)) || 0) - (timeOf(activityTime(a.row)) || 0));
     }
@@ -18055,30 +18805,49 @@
           || (row.last_error && row.last_error !== "capture_ownership_unavailable")))));
     }
 
+    function canRetryActivityFailure(entry) {
+      return !!(entry.pending || entry.row.source_url || entry.row.url);
+    }
+
     function activityRetrySchedule(entry, now = Date.now()) {
-      if (!activityHasFailedAttempt(entry)) return "";
       const pending = entry.pending;
+      const waiting = pending && normalizedStatus(pending) === "pending";
+      const attempts = Number(pending ? pending.attempt_count : entry.row.attempt_count);
+      const at = timeOf(pending?.retry_after);
+      if (waiting && entry.paused) return "Waiting for the queue to resume.";
+      if (waiting && (pending.source || pending.queue_state === "waiting") && !activityHasFailedAttempt(entry)
+        && !(pending.source && (attempts > 0 || pending.reason))) {
+        return Number.isFinite(at) && at > now ? `Starts at ${captureClock(pending.retry_after)}.` : "";
+      }
+      if (!activityHasFailedAttempt(entry) && !(waiting && pending.source && (attempts > 0 || pending.reason))) return "";
+      if (pending && normalizedStatus(pending) === "publishing") return "";
       if (pending && normalizedStatus(pending) === "running") return "Retrying now.";
       // retry-now revives a failed pending row without resetting its count.
       // That explicitly requested attempt can still run after the budget is
       // spent; a stale retry_after on a terminal row cannot.
-      const attempts = Number(pending ? pending.attempt_count : entry.row.attempt_count);
-      const requested = pending && normalizedStatus(pending) === "pending" && attempts >= 3 && !pending.retry_exhausted;
-      const exhausted = !requested && (entry.row.retry_exhausted === true
-        || (pending && (pending.retry_exhausted === true || attempts >= 3)));
+      const budget = pending?.source ? 5 : 3;
+      const requested = waiting && attempts >= budget && !pending.retry_exhausted;
+      const oldJobExhausted = !pending?.source && !(waiting && pending.queue_state === "waiting") && entry.row.retry_exhausted === true;
+      const exhausted = !requested && (oldJobExhausted
+        || (pending && (pending.retry_exhausted === true || pending.last_error_code === "gave_up" || attempts >= budget)));
+      const retry = canRetryActivityFailure(entry) ? " You can retry now." : "";
       if (exhausted) return activityErrorMessage("", "", {
         retryExhausted: exhausted,
-        attempts: entry.row.retry_exhausted === true ? entry.row.attempt_count : attempts,
-      }) + " You can retry now.";
+        attempts: oldJobExhausted ? entry.row.attempt_count : attempts,
+      }) + retry;
       if (!pending || ["failed", "cancelled", "succeeded", "completed"].includes(normalizedStatus(pending)))
-        return "No automatic retries are scheduled. You can retry now.";
-      const at = timeOf(pending.retry_after);
+        return "No automatic retries are scheduled." + retry;
       if (requested) return "No automatic retries are scheduled. " + (!Number.isFinite(at)
         ? "Waiting for the helper to schedule your requested retry."
         : at <= now ? "Your requested retry is due. Waiting for the helper."
           : `Your requested retry is scheduled for ${captureClock(pending.retry_after)}.`);
-      if (!Number.isFinite(at)) return "Waiting for the helper to schedule a retry.";
-      const first = at <= now ? "Retry is due. Waiting for the helper." : `Retries on its own at ${captureClock(pending.retry_after)}.`;
+      const first = !Number.isFinite(at) ? "Waiting for the helper to schedule a retry."
+        : at <= now ? "Retry is due. Waiting for the helper." : `Retries on its own at ${captureClock(pending.retry_after)}.`;
+      if (pending.source) {
+        const left = budget - (attempts || 0);
+        return first + ` ${left} automatic attempt${left === 1 ? " remains" : "s remain"}.`;
+      }
+      if (!Number.isFinite(at)) return first;
       // server.py _retry_pending_one: 60 * 2^attempt seconds, capped at
       // 15 minutes; index.py stops at 3 attempts. Later times depend on
       // how long each capture takes, so never invent exact clock times.
@@ -18096,6 +18865,14 @@
     // The helper's own fallback when it no longer knows what was running.
     const BUSY_ROW_FALLBACK = "Another save was running when this one was saved.";
 
+    function activityCancelTarget(entry) {
+      const status = normalizedStatus(entry.row);
+      if (status === "publishing" || /publish/i.test(entry.row.current_video_phase || entry.row.phase || "") && status === "running") return null;
+      if (entry.pending) return ["pending", "running"].includes(normalizedStatus(entry.pending))
+        ? { pendingId: entry.pending.pending_id } : null;
+      return entry.row.id && ["queued", "running"].includes(status) ? { jobId: entry.row.id } : null;
+    }
+
     function activityRowHtml(entry) {
       const row = entry.row;
       const saved = entry.saved || (row.kind === "podcast_transcribe" && (state.library || [])
@@ -18105,8 +18882,8 @@
         ? { ...row, channel: saved.channel } : row;
       const model = entry.model || activitySteps(row);
       const retryCopy = activityRetrySchedule(entry);
-      // 3.19.1: queued behind another save: say which one, as Library does.
-      const busyRow = [row, entry.pending].find((item) => item && item.reason === "capture_busy");
+      const wait = entry.pending || row;
+      const waitReason = (entry.retryPending || model.waiting) && queueWaitReason(wait);
       // The strip describes current work; the drawer keeps the last failed
       // attempt's steps and diagnostic. No job or queue state is changed.
       const display = entry.retryPending && model.failed
@@ -18116,20 +18893,21 @@
       const time = captureClock(when);
       const folder = row.session_folder || row.folder || (row.result && row.result.folder);
       const savedId = entry.saved && videoIdOf(entry.saved);
-      const actions = model.failed ? `<button class="button ghost" type="button" data-activity-detail="${htmlEscape(entry.key)}" aria-haspopup="dialog">Details</button>`
-        : ["queued", "pending", "running"].includes(normalizedStatus(row)) ? entry.pending
-          ? `<button class="button ghost" type="button" data-cancel="${htmlEscape(entry.pending.pending_id)}">Cancel</button>`
-          : row.id ? `<button class="button ghost" type="button" data-cancel-job="${htmlEscape(row.id)}">Cancel</button>` : ""
+      const target = activityCancelTarget(entry);
+      const detailLabel = display.failed && canRetryActivityFailure(entry) ? "Details and retry" : "Details";
+      const actions = model.failed ? `<button class="button ghost" type="button" data-activity-detail="${htmlEscape(entry.key)}" aria-haspopup="dialog">${detailLabel}</button>`
+        : target ? target.pendingId != null
+          ? `<button class="button ghost" type="button" data-cancel="${htmlEscape(target.pendingId)}">Cancel</button>`
+          : `<button class="button ghost" type="button" data-cancel-job="${htmlEscape(target.jobId)}">Cancel</button>`
         : `${savedId ? `<a class="button ghost" href="#item/${encodeURIComponent(savedId)}">Read</a>` : ""}${folder ? `<button class="button ghost" type="button" data-open-path="${htmlEscape(folder)}">Open folder</button>` : ""}`;
       return `<article class="activity-row" data-activity-key="${htmlEscape(entry.key)}">
         <div class="activity-row-main">
           <h3 class="activity-row-title">${htmlEscape(title)}</h3>
-          <p class="activity-meta">${htmlEscape(activitySource(source))}</p>
+          <p class="activity-meta">${htmlEscape([activitySource(source), queueCaptureOptions(entry.pending)].filter(Boolean).join(" · "))}</p>
           <div class="activity-state">${activityStripHtml(display, entry.key)}<span class="${display.failed ? "activity-failed-label" : "activity-step-label"}">${display.failed ? '<span aria-hidden="true">✕</span> ' : ""}${htmlEscape(display.label)}</span></div>
           <p class="activity-meta">${[htmlEscape(activityTranscript(entry)), time ? `<time datetime="${htmlEscape(when)}">${htmlEscape(time)}</time>` : "Time not reported"].filter(Boolean).join(" · ")}</p>
-          ${retryCopy && (model.failed || entry.retryPending || (entry.pending && normalizedStatus(entry.pending) === "running")) ? `<p class="activity-retry-copy">${htmlEscape(retryCopy)}</p>` : ""}
+          ${waitReason || retryCopy ? `<p class="${retryCopy ? "activity-retry-copy" : "activity-meta"}">${htmlEscape([waitReason, retryCopy].filter(Boolean).join(" "))}</p>` : ""}
           ${row.kind === "notification" && row.message ? `<p class="activity-meta">${htmlEscape(row.message)}</p>` : ""}
-          ${busyRow ? `<p class="activity-meta activity-busy-note">${htmlEscape(busyRow.busy || BUSY_ROW_FALLBACK)}</p>` : ""}
         </div><div class="activity-row-actions">${actions}</div>
       </article>`;
     }
@@ -18155,11 +18933,10 @@
       setSidebarBadge(els.activityNavCount, activeCount + failedCount,
         `${activeCount + failedCount === 1 ? "capture" : "captures"} in progress or needing attention${failedCount ? `, ${failedCount} failed` : ""}`);
       els.activityNavCount.classList.toggle("nav-failed", failedCount > 0);
-      const cancelableCount = entries.filter((entry) => entry.pending && ["pending", "running"].includes(normalizedStatus(entry.pending))
-        || entry.job && ["queued", "running"].includes(normalizedStatus(entry.row))).length;
+      const cancelableCount = entries.filter(activityCancelTarget).length;
       els.cancelAll.disabled = cancelableCount === 0;
       els.cancelAll.title = cancelableCount ? `Cancel ${cancelableCount} active item${cancelableCount === 1 ? "" : "s"}.` : "No active work to cancel.";
-      els.queueMeta.textContent = "Updates live from this computer.";
+      els.queueMeta.textContent = data.paused ? "Queue paused." : "Updates live from this computer.";
       const groups = [
         ["attention", els.attentionRows, "No captures need attention."],
         ["progress", els.queueRows, "Nothing running right now. New captures will appear here."],
@@ -18204,7 +18981,8 @@
       };
       put("captureFailureTitle", row.title || row.playlist_title || (row.current_video && row.current_video.title) || row.url || row.source_url || "Capture");
       put("captureFailureLabel", entry.model.label);
-      put("captureFailureReason", libraryFailureCopy({ ...row, error_detail: activityLastError(row) }, row.error_detail || row.last_error || row.error).reason);
+      put("captureFailureReason", libraryFailureCopy({ ...row, retry_exhausted: !entry.retryPending && row.retry_exhausted,
+        error_detail: activityLastError(row) }, row.error_detail || row.last_error || row.error).reason);
       put("captureFailureMeta", [activitySource(row), activityTranscript(entry), captureClock(activityTime(row)) || "Time not reported"].filter(Boolean).join(" · "));
       const words = { done: "Done", fail: "Failed", now: "In progress", todo: "Not reached" };
       const symbols = { done: "✓", fail: "✕", now: "○", todo: "○" };
@@ -18213,7 +18991,7 @@
       put("captureFailureError", activityLastError(row));
       put("captureFailureSchedule", activityRetrySchedule(entry));
       const url = row.source_url || row.url || "";
-      document.getElementById("retryCaptureFailure").disabled = state.activityActionBusy || (!entry.pending && !url);
+      document.getElementById("retryCaptureFailure").disabled = state.activityActionBusy || !canRetryActivityFailure(entry);
       document.getElementById("removeCaptureFailure").disabled = state.activityActionBusy;
       const raw = row.error_detail || row.last_error || row.error || "";
       const phase = row.failure_phase || row.current_video_phase || row.phase || "";
@@ -18927,6 +19705,7 @@
     }
 
     function clearWritingSource({ focus = false } = {}) {
+      state.writingRestoreRevision++;
       state.writingSelectedSourceRow = null;
       state.generateWorkspace = null;
       els.writingSource.value = "";
@@ -18949,27 +19728,43 @@
       if (!wanted) return;
       switchTab("writing");
       await loadWritingSources();
+      // A receipt can open a source beyond both the filtered Library
+      // and the picker's first page. Resolve its id through the corpus too.
       const row = writingSourceRowsAll().find((item) => videoIdOf(item) === wanted)
-        || state.library.find((item) => videoIdOf(item) === wanted);
+        || state.library.find((item) => videoIdOf(item) === wanted)
+        || (videoIdOf(state.selectedYoink) === wanted ? state.selectedYoink : null);
       if (!row) {
         clearWritingSource({ focus: true });
         showToast("Couldn't preselect that source. It's in the list.");
         return;
       }
       await selectWritingSourceById(writingRowId(row));
+      // A previous agent-only output can hide the local editor. Keep all
+      // cards if the writer had a thread open before changing output.
+      if (!connectedAgents().length && !["tweet", "thread"].includes(selectedWritingMode())) {
+        const mode = state.writingDrafts.length > 1 ? "thread" : "tweet";
+        document.querySelector(`input[name="writingMode"][value="${mode}"]`).checked = true;
+        syncGenerateModeUi();
+      }
       document.querySelector(".content").scrollTop = 0;
     }
 
-    async function selectWritingSourceById(id) {
+    async function selectWritingSourceById(id, canRestore = null) {
+      if (!canRestore) state.writingRestoreRevision++;
       const searchRow = writingSourceRowsAll().find((item) => writingRowId(item) === id)
-        || state.library.find((item) => writingRowId(item) === id);
-      if (!searchRow) return;
-      const response = await authFetch(`/api/corpus/v1/items/${encodeURIComponent(videoIdOf(searchRow))}`);
+        || state.library.find((item) => writingRowId(item) === id)
+        || (writingRowId(state.selectedYoink) === id ? state.selectedYoink : null);
+      // A draft can be older than the first 200 items in the picker.
+      const lookup = searchRow ? videoIdOf(searchRow) : canRestore && id;
+      if (!lookup || lookup === "." || lookup === "..") return;
+      const response = await authFetch(`/api/corpus/v1/items/${encodeURIComponent(lookup)}`);
+      if (canRestore && !canRestore()) return;
       const detail = response.data || {};
       const row = detail.item
         ? { ...searchRow, ...detail.item, corpus_content: detail.content, attachments: detail.attachments || [] }
         : null;
       if (!row) throw new Error("Corpus contract returned no item.");
+      if (canRestore && writingRowId(row) !== id) return;
       state.writingSelectedSourceRow = row;
       state.generateWorkspace = null;
       els.writingSource.value = writingRowId(row);
@@ -19005,13 +19800,18 @@
 
     function writingAttributionLine(row = state.writingSelectedSourceRow) {
       if (!row) return "Pick a source to build the credit line.";
-      const handle = firstValue(row.credit && row.credit.handle, row.credit && row.credit.creator, row.creator_handle, row.author_handle, row.channel_handle, row.author, row.channel, row.host, "the creator");
-      const creator = String(handle).startsWith("@") || handle === "the creator" ? handle : `@${String(handle).replace(/\s+/g, "")}`;
+      // A byline is a display name. Joining its words can tag an unrelated account.
+      const handle = String(firstValue(row.credit && row.credit.handle, row.creator_handle, row.author_handle, row.channel_handle)).trim();
+      const byline = firstValue(row.credit && row.credit.creator, row.author, row.channel, row.host, "the creator");
+      const creator = handle && /^[a-z0-9_]+$/i.test(handle) ? `@${handle}` : handle || String(byline).trim();
       const url = sourceUrlOf(row);
       return [`via ${creator}`, url, "uoink.app"].filter(Boolean).join(" · ");
     }
 
     function updateWritingAttribution() {
+      const source = state.writingSelectedSourceRow;
+      const preview = document.getElementById("writingPreviewSource");
+      if (preview) preview.textContent = source ? rowTitle(source) : "Pick a source to see its credit.";
       if (!els.writingAttributionLine) return;
       els.writingAttributionLine.textContent = writingAttributionLine();
     }
@@ -19028,7 +19828,9 @@
       const mode = selectedWritingMode();
       const research = mode === "research";
       els.generateScriptOptions.classList.toggle("hidden", mode !== "script");
-      document.getElementById("writingComposerPanel").classList.toggle("hidden", research || mode === "script" || mode === "blog" || mode === "newsletter");
+      const hasComposer = mode === "tweet" || mode === "thread";
+      document.getElementById("writingComposerPanel").classList.toggle("hidden", !hasComposer);
+      document.getElementById("editWritingDraft").classList.toggle("hidden", !hasComposer);
       document.getElementById("autoDistributeScreenshots").classList.toggle("hidden", mode !== "thread");
       document.getElementById("generateWriting").textContent = research ? (state.researchRunning ? "Running…" : "Run") : mode === "script" ? "Generate script" : "Generate";
       for (const id of ["writingSourceControls", "writingTopicControls", "generateAdvanced", "writingPreviewPanel", "writingScreenshotPanel", "writingAnchorsPanel"]) {
@@ -19364,15 +20166,17 @@
 
     function splitDraftIntoTweets(value) {
       const text = String(value || "").trim();
-      if (!text) return [writingAttributionLine()];
+      if (!text) return [""];
       const pieces = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
-      if (pieces.length > 1) return pieces.slice(0, 10);
+      // Limit automatic splits to ten cards without losing the tail of a
+      // longer draft. The editor flags overlong cards before opening X.
+      if (pieces.length > 1) return [...pieces.slice(0, 9), pieces.slice(9).join("\n\n")].filter(Boolean);
       const words = text.split(/\s+/);
       const tweets = [];
       let current = "";
       for (const word of words) {
         const next = current ? `${current} ${word}` : word;
-        if (tweetLength(next) > 260 && current) {
+        if (tweets.length < 9 && tweetLength(next) > 260 && current) {
           tweets.push(current);
           current = word;
         } else {
@@ -19380,27 +20184,27 @@
         }
       }
       if (current) tweets.push(current);
-      return tweets.slice(0, 10);
+      return tweets;
     }
 
     function updateWritingComposerFromText(text) {
       const mode = selectedWritingMode();
       const raw = String(text || "").trim();
-      if (mode === "blog") {
-        state.writingDrafts = [raw || writingAttributionLine()];
-      } else if (mode === "thread") {
-        state.writingDrafts = splitDraftIntoTweets(raw);
-      } else {
-        state.writingDrafts = [raw || writingAttributionLine()];
-      }
+      state.writingDrafts = mode === "thread" ? splitDraftIntoTweets(raw) : [raw];
       renderThreadBuilder();
       updateWritingAttribution();
     }
 
     function renderThreadBuilder() {
       if (!els.threadBuilder) return;
+      const active = document.activeElement;
+      const editing = active?.dataset?.threadText;
+      const selection = editing == null ? null : {
+        start: active.selectionStart, end: active.selectionEnd,
+        direction: active.selectionDirection, scroll: active.scrollTop,
+      };
       const mode = selectedWritingMode();
-      const drafts = state.writingDrafts.length ? state.writingDrafts : [writingAttributionLine()];
+      const drafts = state.writingDrafts.length ? state.writingDrafts : [""];
       const selectedShots = selectedWritingScreenshots();
       els.threadBuilder.innerHTML = drafts.map((draft, index) => {
         const count = tweetLength(draft);
@@ -19419,12 +20223,21 @@
               <span>${htmlEscape(label)}</span>
               <span class="char-count ${over ? "over" : ""}">${count}${mode === "blog" ? " chars" : "/280"}</span>
             </div>
-            <textarea class="field tweet-text" data-thread-text="${index}" ${mode === "blog" ? "" : "maxlength=\"420\""}>${htmlEscape(draft)}</textarea>
+            <textarea class="field tweet-text" data-thread-text="${index}" aria-label="${htmlEscape(label)}" placeholder="Write or paste a draft">${htmlEscape(draft)}</textarea>
             ${assignmentControl}
             ${over ? `<div class="job-error">This one is over 280 characters. Tighten it before opening X.</div>` : ""}
           </div>
         `;
       }).join("");
+      // A screenshot or source response can refresh the cards during an edit.
+      if (selection) {
+        const editor = els.threadBuilder.querySelectorAll("[data-thread-text]")[Number(editing)];
+        if (editor && editor.value === active.value) {
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(selection.start, selection.end, selection.direction);
+          editor.scrollTop = selection.scroll;
+        }
+      }
       syncWritingActionsFromComposer();
     }
 
@@ -19438,6 +20251,7 @@
     function syncThreadInput(input) {
       const index = Number(input.dataset.threadText);
       if (!Number.isFinite(index)) return;
+      state.writingRestoreRevision++;
       state.writingDrafts[index] = input.value;
       const card = input.closest(".tweet-card");
       const countEl = card && card.querySelector(".char-count");
@@ -19448,6 +20262,11 @@
         countEl.classList.toggle("over", over);
       }
       if (card) card.classList.toggle("over", over);
+      // Once the author edits a draft the original generation must not
+      // replace those edits when the draft is split or its format changes.
+      els.writingOutput.dataset.rawText = "";
+      els.writingOutput.innerHTML = "";
+      els.writingComputeIndicator.classList.add("hidden");
       syncWritingActionsFromComposer();
     }
 
@@ -19468,9 +20287,16 @@
     }
 
     function syncWritingActionsFromComposer() {
-      // Agent output governs the action state through setWritingOutput; the
-      // composer only takes over while no generated draft is on screen.
+      // Preserve generated Markdown until the first edit. Composer text
+      // stays literal, including pasted HTML, and never replaces the editor.
+      const edit = document.getElementById("editWritingDraft");
+      if (edit) edit.textContent = writingDraftOnScreen() ? "Edit draft" : "Write or paste a draft";
       if (String(els.writingOutput.dataset.rawText || "").trim()) return;
+      els.voiceWarningPanel.classList.add("hidden");
+      if (composerHasManualDraft()) {
+        els.writingOutput.classList.remove("markdown-rendered");
+        els.writingOutput.innerHTML = htmlEscape(currentWritingText());
+      }
       setWritingActionsEnabled(composerHasManualDraft());
     }
 
@@ -19518,19 +20344,44 @@
       const savedId = Number(localStorage.getItem("uoink.writingDraftId") || 0);
       if (!savedId || state.writingDraftRestoreTried) return;
       state.writingDraftRestoreTried = true;
-      if (currentWritingText().trim()) return;
+      const revision = state.writingRestoreRevision;
+      const mode = selectedWritingMode();
+      const canRestore = () => revision === state.writingRestoreRevision
+        && Number(localStorage.getItem("uoink.writingDraftId")) === savedId
+        && mode === selectedWritingMode() && !state.writingGenerating && !currentWritingText().trim();
+      if (!canRestore()) return;
+      let data;
       try {
-        const data = await authFetch(`/writing/draft/${savedId}`);
-        if (data && data.body) {
-          state.writingDraftId = savedId;
-          state.writingDraftSourceId = writingDraftSourceKey(data.draft && data.draft.yoink_id);
-          setWritingOutput(data.body);
-          showToast("Recovered your saved draft.");
-        }
-      } catch (_) {
-        // The stored id no longer resolves (cleared DB, old install).
-        localStorage.removeItem("uoink.writingDraftId");
+        data = await authFetch(`/writing/draft/${savedId}`);
+      } catch (err) {
+        if (err.status === 404 && canRestore()) localStorage.removeItem("uoink.writingDraftId");
+        return;
       }
+      if (!data?.body || !canRestore()) return;
+      const source = writingDraftSourceKey(data.draft?.yoink_id);
+      if (source && !els.writingSource.value) {
+        // A missing source must not prevent recovery of the author's text.
+        try { await selectWritingSourceById(source, canRestore); } catch (_) {}
+        if (!canRestore()) return;
+      }
+      const kind = data.draft?.kind;
+      if (kind !== mode && ["tweet", "thread", "blog", "newsletter", "script"].includes(kind)) {
+        const radio = document.querySelector(`input[name="writingMode"][value="${kind}"]`);
+        if (radio) {
+          radio.checked = true;
+          syncGenerateModeUi();
+        }
+      }
+      state.writingDraftId = savedId;
+      state.writingDraftSourceId = source;
+      if (["tweet", "thread"].includes(selectedWritingMode())) {
+        // Saved social copy is literal, even when it contains Markdown.
+        updateWritingComposerFromText(data.body);
+        syncWritingActionsFromComposer();
+      } else {
+        setWritingOutput(data.body);
+      }
+      showToast("Recovered your saved draft.");
     }
 
     async function copyWritingText() {
@@ -19640,7 +20491,9 @@
           state.writingScreenshots.length ? "No screenshots in this timestamp range." : "No screenshots on this source yet.",
           state.writingScreenshots.length ? "Clear the range or enter a wider timestamp window." : "Use Re-uoink source if you want fresh screenshots for the post."
         );
-      renderThreadBuilder();
+      // Only thread cards show per-post screenshot assignments. Refreshing
+      // the other modes here would replace the active textarea mid-keystroke.
+      if (selectedWritingMode() === "thread") renderThreadBuilder();
       loadDetailFileImages();
     }
 
@@ -19764,6 +20617,8 @@
     }
 
     async function loadWriting() {
+      // The keyboard shortcut is already visible while agent setup loads.
+      if (!els.threadBuilder?.querySelector("[data-thread-text]")) renderThreadBuilder();
       loadWritingSources();
       syncWritingSourceOptions();
       if (!state.settings) {
@@ -19780,7 +20635,6 @@
       // anchors showed "Generate 5" on a fresh install: the seeded defaults.
       setSidebarBadge(els.writingNavCount, state.writingPieces.length, "saved drafts", { hideWhenZero: true });
       renderSuggestionDatalists();
-      renderThreadBuilder();
       updateWritingAttribution();
       await loadWritingScreenshots();
       await loadAgentSetup();
@@ -20204,6 +21058,7 @@
       els.writingComputeIndicator.classList.toggle("hidden", !(piece.compute_path === "byo_key" || piece.generated_via === "byo_key"));
       const warnings = piece.voice_warnings || data.voice_warnings || [];
       const warningCopy = piece.warning_copy || data.warning_copy || "No canned-phrase warnings in this draft.";
+      els.voiceWarningPanel.classList.remove("hidden");
       els.voiceWarningCopy.textContent = warnings.length
         ? `${warningCopy} ${warnings.map((w) => w.phrase || w).join(", ")}`
         : warningCopy;
@@ -20583,7 +21438,7 @@
             </div>
           `;
         }).join("")
-        : emptyPanelRow("No extra sites yet.", "Defaults are already listed above. Add a domain when page capture is ready.");
+        : emptyPanelRow("No extra sites yet.", "Add a site to allow page saves when using this list.");
     }
 
     // The pattern to save from what was typed or pasted. The allowlist
@@ -21041,6 +21896,9 @@
       autoUoinkToggle: ["auto_uoink_enabled", false],
       sourceAvailabilityToggle: ["source_availability_check_enabled", true],
       fxtwitterToggle: ["fxtwitter_enrichment_enabled", false],
+      fxtwitterThreadToggle: ["fxtwitter_thread_lookup", false],
+      pageCaptureSites: ["page_capture_sites", "public"],
+      agentPageCapture: ["agent_page_capture", "listed"],
       rediscoverShelvesToggle: ["rediscover_shelves_enabled", true],
       outputFolder: ["output_dir", ""],
       defaultEvidenceSources: ["default_evidence_sources", []],
@@ -22869,6 +23727,13 @@
       // Leaving the Library remembers where its list was, so coming back
       // from the reader (Back, Esc or the browser's Back) lands there.
       if (previousTab === "library" && tab !== "library") state.libraryScroll = pageScrollPosition();
+      if (previousTab === "research" && tab === "yoink") {
+        const link = document.activeElement;
+        state.researchReturn = {
+          scroll: pageScrollPosition(),
+          link: link?.dataset?.researchPassage ? link : null
+        };
+      }
       if (tab !== "activity" && state.activityFailureKey) closeCaptureFailure();
       if (tab === "build" || tab === "script") tab = "writing";
       if (tab === "about") {
@@ -22936,7 +23801,10 @@
       if (tab === "settings") loadAsrModels();
       else stopAsrModelPolling();
       const back = tab === "library" && previousTab === "yoink" ? state.libraryScroll : null;
-      setPageScrollPosition(back || { content: 0, page: 0 });
+      const report = tab === "research" && previousTab === "yoink" ? state.researchReturn : null;
+      if (tab !== "yoink") state.researchReturn = null;
+      setPageScrollPosition(back || report?.scroll || { content: 0, page: 0 });
+      if (report?.link?.isConnected) report.link.focus({ preventScroll: true });
       syncReaderCrumbs();
       if (!options.fromRoute) pushRoute(routeForTab(tab, options));
       if (tab === "settings" && options.section) revealSettingsSection(options.section, settingsRead);
@@ -23183,6 +24051,13 @@
       document.getElementById("critiqueWriting").addEventListener("click", critiqueWritingAgainstCorpus);
       document.getElementById("surfaceAudienceQuestions").addEventListener("click", surfaceAudienceQuestions);
       document.getElementById("copyWriting").addEventListener("click", copyWritingText);
+      document.getElementById("editWritingDraft").addEventListener("click", () => {
+        const input = els.threadBuilder.querySelector("[data-thread-text]");
+        if (!input) return;
+        input.focus({ preventScroll: true });
+        input.scrollIntoView({ block: "center", behavior: "instant" });
+        if (isComposerSeedText(input.value)) input.select();
+      });
       document.getElementById("saveWriting").addEventListener("click", saveWritingDraft);
       document.getElementById("reviseWriting").addEventListener("click", generateWriting);
       document.getElementById("writingSettingsLink").addEventListener("click", () => switchTab("settings"));
@@ -23232,14 +24107,27 @@
       });
       els.generateScriptLength.addEventListener("input", renderGenerateLengthPresets);
       els.writingModePicker.addEventListener("change", () => {
-        updateWritingComposerFromText(els.writingOutput.dataset.rawText || currentWritingText());
+        // The newly checked mode cannot tell us how many cards the author
+        // was editing. Read every card before rebuilding for that format.
+        updateWritingComposerFromText(els.writingOutput.dataset.rawText || state.writingDrafts.join("\n\n"));
         syncGenerateModeUi();
       });
+      function chooseThreadMode() {
+        if (selectedWritingMode() === "thread") return;
+        document.querySelector('input[name="writingMode"][value="thread"]').checked = true;
+        syncGenerateModeUi();
+      }
       document.getElementById("addThreadTweet").addEventListener("click", () => {
-        state.writingDrafts.push(writingAttributionLine());
+        chooseThreadMode();
+        state.writingDrafts.push("");
         renderThreadBuilder();
+        const inputs = els.threadBuilder.querySelectorAll("[data-thread-text]");
+        inputs[inputs.length - 1]?.focus();
       });
-      document.getElementById("splitWritingDraft").addEventListener("click", () => updateWritingComposerFromText(els.writingOutput.dataset.rawText || currentWritingText()));
+      document.getElementById("splitWritingDraft").addEventListener("click", () => {
+        chooseThreadMode();
+        updateWritingComposerFromText(els.writingOutput.dataset.rawText || currentWritingText());
+      });
       document.getElementById("openWritingInX").addEventListener("click", openWritingInX);
       document.getElementById("copyWritingAttribution").addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(writingAttributionLine()); showToast("Credit copied."); }
@@ -23337,13 +24225,11 @@
         if (button) actOnActivityFailure("retry", button.dataset.activityRetryMode);
       });
       document.getElementById("cancelAll").addEventListener("click", async () => {
-        const activeJobs = state.jobs.filter((job) => ["queued", "running"].includes(String(job.state || "").toLowerCase()) && job.id);
-        const pending = state.queue && Array.isArray(state.queue.pending) ? state.queue.pending.filter((row) => row.pending_id && !["failed", "succeeded", "completed", "cancelled"].includes(normalizedStatus(row))) : [];
-        if (!activeJobs.length && !pending.length) return showToast("No active work to cancel.");
-        await Promise.all(activeJobs.map((job) => authFetch(`/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST" }).catch(() => null)));
-        await Promise.all(pending.map((row) => row.pending_id
-          ? authFetch("/queue/cancel", { method: "POST", body: JSON.stringify({ pending_id: row.pending_id }) }).catch(() => null)
-          : null));
+        const targets = state.activityEntries.map(activityCancelTarget).filter(Boolean);
+        if (!targets.length) return showToast("No active work to cancel.");
+        await Promise.all(targets.map(target => (target.pendingId != null
+          ? authFetch("/queue/cancel", { method: "POST", body: JSON.stringify({ pending_id: target.pendingId }) })
+          : authFetch(`/jobs/${encodeURIComponent(target.jobId)}/cancel`, { method: "POST" })).catch(() => null)));
         showToast("Cancel requested for all active work.");
         refreshActivity();
       });
@@ -23436,6 +24322,7 @@
         if (group) group.draft = input.value;
       });
       els.librarySelectToggle.addEventListener("click", () => setSelectMode(!state.shelfSelect.on));
+      document.getElementById("librarySuggestions").addEventListener("click", event => toggleLibrarySuggestions(event.currentTarget));
       els.shelfBarApply.addEventListener("click", moveSelectedSaves);
       els.shelfBarName.addEventListener("keydown", (event) => {
         if (event.key !== "Enter" || event.isComposing) return;
@@ -23681,6 +24568,11 @@
         const pinAction = event.target.closest("[data-pin-copy], [data-pin-remove]");
         if (pinAction) {
           actOnPin(pinAction);
+          return;
+        }
+        const replay = event.target.closest("[data-reader-replay]");
+        if (replay) {
+          jumpToReaderReplay(replay.dataset.readerReplay);
           return;
         }
         const readerMore = event.target.closest("[data-reader-more]");
