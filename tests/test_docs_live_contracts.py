@@ -25,7 +25,7 @@ def test_320_release_notes_cover_batch_recovery_and_limits():
     assert "up to 20" in notes and "when available" in notes
     assert "1,000" in notes and "outlier" in notes.lower()
     for option in ("--sources library", "--under-subscribers", "--min-views-per-subscriber",
-                   "--check-output", "--covered-by", "--audience-sample"):
+                   "--check-output", "--covered-by", "--audience-sample", "--batches"):
         assert option in notes
 
 
@@ -40,6 +40,8 @@ def test_video_research_reference_matches_start_schema_and_export_names():
     research = (docs / "research.md").read_text(encoding="utf-8")
     for option in ("--under-subscribers", "--min-views-per-subscriber", "--sort outlier"):
         assert option in cli and option in research
+    # The channel-size rule works with the number YouTube returns.
+    assert "statistics.subscriberCount" in cli and "three significant" in cli
     for record in ("cues", "comments"):
         assert f"--{record}" in cli and f"`{record}.jsonl`" in cli
 
@@ -50,7 +52,7 @@ def test_unattended_capture_and_research_recovery_are_documented():
                   "--args-file -", "--covered-by", "--audience-sample"):
         assert token in guide
     for text in (guide, (ROOT / "docs/research.md").read_text(encoding="utf-8")):
-        for token in ("--sources library", "saved_only", "saved_keys", "capture_args"):
+        for token in ("--sources library", "saved_only", "saved_keys", "capture_args", "--batches", "cue-coverage.jsonl"):
             assert token in text
 
 

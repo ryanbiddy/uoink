@@ -123,11 +123,40 @@ export has no `index.json`, treat the directory as incomplete and choose a new
 destination for a retry. No existing files are overwritten. Read `partial` and
 `skipped_count` even when a completion index exists.
 
-Limits are 1,000 items, 16 MiB per input file, 64 MiB of selected input, 128 MiB of
-source documents and 10,000 output parts. A per-file limit skips that item. A total
-limit stops the export before creating its directory; it never silently truncates
-text. Errors such as `output_exists`, `invalid_budget`, `library_unreadable`,
-`input_limit`, `item_limit`, `output_limit` and `export_failed` exit 1. Invalid CLI
+A shelf export accepts up to 1,000 items. Uoink skips input files over 16 MiB.
+One folder can use up to 64 MiB of input and hold up to 128 MiB of source
+documents and 10,000 Markdown parts. By default, exceeding a folder limit
+stops the export before Uoink creates the folder.
+
+#### Export a large shelf in batches
+
+```sh
+uoink pack --shelf Research --output sources --batches --cues --audience-sample
+uoink audit --shelf Research --videos-only --covered-by sources/index.json
+uoink audit --shelf Research --videos-only --covered-by sources/cue-coverage.jsonl
+```
+
+Use `--batches` with `pack` or `export --flat`. Uoink reads the list of saved
+items once. Each numbered folder holds up to 64 items and has its own
+`INDEX.md` and `index.json`. If a group exceeds a folder limit, Uoink splits
+the group between items and tries again. All the parts of one item stay
+together. An export can write up to 64 folders. The shelf and file limits
+still apply.
+
+Open `sources/INDEX.md` to find each folder. For a script, use `batches`
+in the top-level `index.json`. Each row names a folder and the paths to its
+index and any cue or comment files, relative to `sources`. The first audit
+above checks for exported text. The second checks for at least one timed
+line per video. With `--cues`, `cue-coverage.jsonl` records one ID and cue
+count per item with timed lines. A video can have readable text without
+timing. Neither audit proves that your analysis read the files.
+
+If a batch fails after one or more folders finish, the error lists those
+folders in `completed_batches`. Only the top-level `index.json` marks the
+end of the whole export. If it’s missing, retry in a
+new folder. Check `skipped_count` for missing text even on a finished export.
+Errors such as `output_exists`, `invalid_budget`, `library_unreadable`,
+`input_limit`, `item_limit`, `batch_limit`, `output_limit` and `export_failed` exit 1. Invalid CLI
 syntax or an empty shelf name exits 2. Add `--text` for a short terminal result.
 
 
@@ -392,6 +421,12 @@ Use either filter or both. A channel with exactly 250,000 subscribers misses
 this cutoff. A video with 1,200 views and 400 subscribers qualifies because it
 has exactly three views per subscriber. Its outlier score is 1.2 because the
 ranking formula uses a floor of 1,000 subscribers.
+
+The filter uses the reported count. The YouTube Data API rounds
+[`statistics.subscriberCount`](https://developers.google.com/youtube/data/reference/rest/v3/channels)
+down to three significant figures. A channel with 12,349 subscribers can
+show up as 12,300. Treat a views-per-subscriber ratio close to your cutoff
+as an estimate.
 
 `check` keeps every input and adds `filter_status` and `filter_reason` to
 each result, plus a deduplicated `matching_urls` list. The statuses are

@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pick a few research sources with **Clear selection**. **Use saved** now skips missing transcripts without starting a download. In a mixed selection, only videos marked new can start downloads. Agents can use `saved_only` for the whole request or `saved_keys` for individual picks in `research_capture`.
 - Start a draft from a saved item without connecting a writing agent. The preview, Copy and Save follow your edits. Reloading a saved draft restores its source and format. A name in the byline stays a name instead of turning into a guessed handle.
 - Search a saved transcript and open a matching line at its timestamp. **Copy quote** takes the words, title, time and available source link. The Reader also links to replay peaks when the source supplied them.
+- Use `--batches` with `pack` or `export --flat` to split a large shelf into numbered folders. One index lists the full export. With `--cues`, audit `cue-coverage.jsonl` to find videos missing timed lines.
 - Compare a digest with your shelf using `uoink audit --covered-by`. Missing IDs give exit 3. Use `--videos-only` to check videos and Shorts.
 - Use `--audience-sample` to combine each video's 40 most liked and 20 newest saved comments. Known uploader comments stay out. Older saves flag unknown uploader status.
 - Add `--cues` or `--comments` to `uoink pack` or `uoink export --flat` for separate files of timed transcript lines and viewer comments.

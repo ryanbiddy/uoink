@@ -11802,8 +11802,7 @@ _CAPTURE_SOURCES = {
         "label": "Article / web page",
         "endpoint": "/extract/page",
         "payload_key": "url",
-        "note": "Works on allowed sites. Pages you haven't allowed yet "
-                "get an honest heads-up.",
+        "note": "Save the article text and its source link.",
     },
 }
 

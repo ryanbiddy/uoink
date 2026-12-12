@@ -110,6 +110,8 @@ def parser():
         pack = command(name, help="export a shelf as portable text with source citations")
         pack.add_argument("--shelf", required=True, help="shelf to export")
         pack.add_argument("--output", type=Path, required=True, help="new destination directory")
+        pack.add_argument("--batches", action="store_true",
+                          help="split a large shelf across numbered folders with one combined index")
         pack.add_argument("--comments", action="store_true",
                           help="include saved YouTube comments separately in comments.jsonl")
         pack.add_argument("--audience-sample", action="store_true",
@@ -1926,6 +1928,17 @@ def text_item(payload, index):
 
 def human(payload, *, index=None):
     if payload.get("export"):
+        if payload.get("layout") == "batches":
+            count = payload["batch_count"]
+            extra = []
+            if "cue_count" in payload:
+                extra.append(f"{payload['cue_count']} transcript lines.")
+            if "comment_count" in payload:
+                extra.append(f"{payload['comment_count']} saved comments ({payload['comments_skipped']} skipped).")
+            return "\n".join([f"Exported {payload['exported_count']} items to {terminal_label(payload['output'])}",
+                              f"{count} {'batch' if count == 1 else 'batches'}, {payload['text_file_count']} text files, "
+                              f"{payload['skipped_count']} items skipped.", *extra,
+                              "Read INDEX.md for the folders and index.json for coverage."])
         cues = (f"{payload['cue_count']} transcript lines in cues.jsonl. " if "cues_file" in payload else "")
         comments = (f"{payload['comment_count']} saved comments in comments.jsonl "
                     f"({payload['comments_skipped']} skipped). " if "comments_file" in payload else "")
@@ -2366,7 +2379,8 @@ def main(argv=None):
             import library_pack
             return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
                         token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export",
-                        comments=ns.comments, cues=ns.cues, audience_sample=ns.audience_sample), text_mode)
+                        comments=ns.comments, cues=ns.cues, audience_sample=ns.audience_sample,
+                        batches=ns.batches), text_mode)
         if ns.command == "audit" or (ns.command == "shelves" and ns.shelves_command == "counts" and ns.size):
             import library_lookup
             shelf = getattr(ns, "shelf", None)

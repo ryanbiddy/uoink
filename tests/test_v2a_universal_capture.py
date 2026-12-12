@@ -87,6 +87,15 @@ def test_classifier_video_wins_over_playlist():
     print("ok  watch?v=...&list=... is a single video, not a playlist")
 
 
+def test_page_detection_describes_the_save_before_site_permissions_are_checked():
+    result = server._classify_capture_url("https://science.nasa.gov/moon/formation/")
+    assert result["source"] == "web_page" and result["endpoint"] == "/extract/page"
+    # The URL alone does not say whether the owner requires a site list.
+    note = result["note"].lower()
+    assert "allowed sites" not in note and "allow this site" not in note
+    assert "article" in note and "source link" in note
+
+
 def test_classifier_x_routes_to_text_capture_and_is_honest():
     # M-3: X text/thread capture shipped this release, so the dashboard box
     # must route an X link to /extract/x (the same path the extension uses)

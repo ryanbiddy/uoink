@@ -36,6 +36,11 @@ uoink pack --shelf Research --output ./evidence --cues --audience-sample
 uoink audit --shelf Research --videos-only --covered-by ./evidence/cues.jsonl
 ```
 
+For a large shelf, add `--batches`. Each folder has its own index. Check
+the top-level `index.json` for skipped items. Use
+`--covered-by ./evidence/cue-coverage.jsonl` to check timed lines across all
+the folders.
+
 The pack includes timecoded lines and a separate file of comments. For each video the sample combines up to 40 most liked and 20 newest comments already saved, counts overlaps once and leaves out known uploader comments. Older saves can have unknown uploader status.
 
 The audit compares the video IDs on the shelf with those in the cue file. It exits 3 for gaps or an empty selection. You can also supply a list of IDs from your own digest. A match tells you the video is represented. You still need to check the quote.

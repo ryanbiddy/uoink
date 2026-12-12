@@ -64,7 +64,7 @@ with a hidden count takes precedence over the older numbers.
 
 `--sort outlier` ranks before the three-per-channel limit. The score divides
 views by at least 1,000 subscribers, even for a smaller channel. The audience
-filter uses the actual reported count. Check `discovery.filter_counts` for
+filter uses the reported count. Check `discovery.filter_counts` for
 matches outside the shortlist and `discovery.matching_urls` for the links
 on it. Review the list before adding `--yes` to capture the top picks.
 
@@ -90,6 +90,16 @@ The last command lists videos with no exported timed lines. You can
 [combine several exports](cli.md#check-which-saves-made-it-into-a-digest)
 to cover more than one shelf. Exit 3 means there’s a gap or the selection
 is empty. Check that you chose the right shelf before starting more saves.
+
+For a large shelf, add `--batches` to the pack command and pick a fresh
+output folder. The folder’s `index.json` lists every batch and any skipped
+items. Compare `cue-coverage.jsonl` with the shelf to see which videos
+have timed lines across all the batches.
+
+```sh
+uoink pack --shelf Research --output big --batches --cues --audience-sample
+uoink audit --shelf Research --videos-only --covered-by big/cue-coverage.jsonl
+```
 
 Use `cues.jsonl` to find the speaker’s words and `comments.jsonl` to find
 questions viewers asked. The latter samples saved comments by likes and
