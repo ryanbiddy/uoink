@@ -835,15 +835,24 @@ _LOCAL_PROBE_SLOT = threading.BoundedSemaphore(1)
 _local_cache = [float("-inf"), None]
 
 
+class _InterfaceDeadline(TimeoutError):
+    """The page's remaining time ran out while waiting for the interface list."""
+
+
 def _local_network_addresses(deadline=None):
     """Read every interface for this hop. Cache a failed probe for five seconds."""
     now = time.monotonic()
     if now < _local_cache[0]:
         return None
-    budget = _LOCAL_PROBE_TIMEOUT_SEC
-    if deadline is not None:
-        budget = min(budget, source_subscriptions._remaining(deadline))
+    # A timed wait can expire just before the clock reaches the deadline.
+    # Remember which limit set the wait so a page timeout never gets cached
+    # as a failed interface read for subsequent captures.
+    remaining = source_subscriptions._remaining(deadline) if deadline is not None else float("inf")
+    page_limited = remaining <= _LOCAL_PROBE_TIMEOUT_SEC
+    budget = min(_LOCAL_PROBE_TIMEOUT_SEC, remaining)
     if not _LOCAL_PROBE_SLOT.acquire(timeout=budget):
+        if page_limited:
+            raise _InterfaceDeadline
         return None
     result = []
 
@@ -864,6 +873,8 @@ def _local_network_addresses(deadline=None):
         _LOCAL_PROBE_SLOT.release()
         return None
     thread.join(max(0, now + budget - time.monotonic()))
+    if page_limited and thread.is_alive():
+        raise _InterfaceDeadline
     if deadline is not None:
         source_subscriptions._remaining(deadline)
     found = result[0] if result else None
@@ -1306,7 +1317,7 @@ def _fetch_page_html(url: str, http_open=None, redirect_allowed=None, policy=Non
     except Exception as exc:
         if isinstance(exc, source_subscriptions.ServiceError) and exc.code in ("page_redirect", "host_blocked"):
             return None, {}, {"code": exc.code, "error": str(exc), **exc.details}
-        if _deadline_passed(deadline):
+        if isinstance(exc, _InterfaceDeadline) or _deadline_passed(deadline):
             # The deadline timer shuts the socket, so the error can take many shapes.
             if isinstance(exc, urllib.error.HTTPError):
                 exc.close()

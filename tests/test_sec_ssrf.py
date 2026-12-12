@@ -287,7 +287,8 @@ def consumers(network, monkeypatch, tmp_path, request):
     # agents opted in to public pages, the rule these renderer cases were written for.
     page.update({name: getattr(real_page_extractor, name) for name in (
         "_agent_fetch_slot", "busy_result", "_page_deadline", "_PAGE_TOTAL_SEC",
-        "_read_limited", "_deadline_passed", "_timeout_result", "page_state", "PAGE_STATE_COPY")})
+        "_read_limited", "_deadline_passed", "_InterfaceDeadline", "_timeout_result",
+        "page_state", "PAGE_STATE_COPY")})
     monkeypatch.setattr(real_page_extractor, "_settings_reader", lambda: {"agent_page_capture": "public"})
     page.update(article_extractor=article_extractor, ENGINE_READABILITY=article_extractor.ENGINE,
                 ENGINE_CRAWL4AI="crawl4ai", _X_HOSTS={"x.com"}, _engine_version=lambda engine: "test")

@@ -700,6 +700,62 @@ def test_resume_interface_probe_is_bounded_by_remaining_page_time(net, settings,
         release.set()
 
 
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("wait_for", ["slot", "probe"])
+def test_page_budget_expires_between_interface_wait_and_clock_tick(
+        wait_for, listed, clock, net, settings, idx, monkeypatch):
+    # A timed OS wait can expire just before the monotonic clock reaches the
+    # page deadline. The next page must still be able to read its own inventory.
+    if listed:
+        pages.add_allowed(idx, "example.org")
+    # DNS still runs on a real thread, so leave it an ample budget.
+    page_budget = 1.0
+    deadline = clock.now + page_budget
+
+    def timed_out(timeout):
+        assert 0 < timeout <= page_budget
+        clock.now = deadline - 0.0005
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pages, "_PAGE_TOTAL_SEC", page_budget)
+        slot = threading.BoundedSemaphore(1)
+        patch.setattr(pages, "_LOCAL_PROBE_SLOT", slot)
+        if wait_for == "slot":
+            patch.setattr(slot, "acquire", timed_out)
+        else:
+            worker = Mock()
+            worker.join.side_effect = timed_out
+            worker.is_alive.return_value = True
+            patch.setattr(pages, "threading", SimpleNamespace(Thread=Mock(return_value=worker)))
+        result = capture("https://example.org/", idx=idx)
+        assert clock.now == deadline - 0.0005
+        refused_without_network(result, net, "network")
+        assert result["network_error"] == "TimeoutError"
+
+    assert capture("https://next.example.net/next", idx=idx)["ok"]
+
+
+def test_unknown_interface_inventory_before_short_page_deadline_is_still_refused(
+        clock, net, settings, monkeypatch):
+    monkeypatch.setattr(pages, "_PAGE_TOTAL_SEC", 1.0)
+    monkeypatch.setattr(pages, "_local_address_probe", lambda: None)
+    refused_without_network(capture("https://example.org/"), net, "unsupported_source")
+
+
+def test_interface_probe_own_timeout_still_caches_an_unknown_inventory(
+        clock, net, settings, monkeypatch):
+    with monkeypatch.context() as patch:
+        worker = Mock()
+        worker.is_alive.return_value = True
+        patch.setattr(pages, "_LOCAL_PROBE_SLOT", threading.BoundedSemaphore(1))
+        patch.setattr(pages, "threading", SimpleNamespace(Thread=Mock(return_value=worker)))
+        refused_without_network(capture("https://example.org/"), net, "unsupported_source")
+        assert 0 < worker.join.call_args.args[0] <= pages._LOCAL_PROBE_TIMEOUT_SEC
+    # A fresh probe would succeed. The failed inventory is cached briefly.
+    refused_without_network(capture("https://example.org/next"), net, "unsupported_source")
+
+
 def test_resume_dashboard_host_matches_bound_port():
     import server
     headers = {"Host": "localhost", "Origin": "http://localhost"}
