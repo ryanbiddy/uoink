@@ -39,7 +39,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from uoink_core.storage import atomic_output, open_regular, _atomic_write_text
+from uoink_core.storage import atomic_output, open_regular, _atomic_write_text, valid_local_name
 
 # The taxonomy helpers (platform + source-type vocabulary) live in
 # page_extractor so every source agrees on one set of tags. An image is
@@ -64,7 +64,7 @@ DEFAULT_AUTHOR = "You"
 # out through the /file route without hitting its own cap.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MIN_IMAGE_BYTES = 8  # smaller than any real header -> not an image
-from provenance import MAX_TITLE_CHARS, clamp_title  # one shared title limit (300)
+from provenance import MAX_TITLE_CHARS, clamp_title
 MAX_CAPTION_CHARS = 20_000
 
 # The only formats we accept, keyed by the extension we write on disk. Kept in
@@ -254,14 +254,22 @@ def persist_image(idx, built: dict, image_bytes: bytes, *,
         return None
 
     video_id = built["video_id"]
-    slug = built["slug"]
+    slug = built.get("slug")
+    # Only the generated slug and a byte-derived extension form filenames.
+    # The original upload name remains searchable metadata.
+    if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9-]{1,40}-[0-9a-f]{8}", slug):
+        return None
+    if not valid_local_name(subfolder):
+        return None
+    mime = sniff_mime(image_bytes)
+    if mime is None or mime != built.get("mime") or _MIME_EXT[mime] != built.get("ext"):
+        return None
+    ext = _MIME_EXT[mime]
     title = built["title"]
     author = built["author"]
     caption = built.get("caption") or ""
     source_url = built.get("source_url")
     filename = built.get("filename")
-    mime = built["mime"]
-    ext = built["ext"]
     yoinked_at = built.get("yoinked_at") or _now_iso()
 
     # Classify a topic over the caption / title / filename so images join the
@@ -291,7 +299,11 @@ def persist_image(idx, built: dict, image_bytes: bytes, *,
 
         thumb_path = folder / "thumbnail.jpg"
         width, height = _write_thumbnail(image_path, thumb_path, root=data_root)
-        has_thumb = thumb_path.exists()
+        try:
+            with open_regular(data_root, thumb_path, binary=True) as thumb:
+                has_thumb = bool(thumb.read(1))
+        except OSError:
+            has_thumb = False
 
         corpus_path = folder / f"{slug}.md"
         sidecar_path = folder / f"{slug}.json"

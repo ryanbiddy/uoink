@@ -431,10 +431,18 @@ def compact_summary(evidence):
     }
 
 
+# 3.20: with the FxTwitter opt-in, a save also reads the author's later posts.
+THREAD_SCOPE = "shared post + same-author thread, earlier and later posts"
+THREAD_LIMITS = ["The shared post and the author's own earlier and later posts in the thread are captured.",
+                 "Other authors' replies are outside this capture."]
+
+
 def capture(posts, scope=SCOPE):
+    limits = (list(THREAD_LIMITS) if scope == THREAD_SCOPE else
+              ["Only the shared post and earlier same-author posts are captured.",
+               "Replies below the shared post and other authors' replies are outside this capture."])
     return {"schema_version": 1, "scope": scope, "posts": [sanitize_urls(p) for p in posts],
-            "limits": ["Only the shared post and earlier same-author posts are captured.",
-                       "Replies below the shared post and other authors' replies are outside this capture."]}
+            "limits": limits}
 
 
 def _is_mp4(variant):
@@ -501,8 +509,17 @@ def slim_capture(capture):
 
 
 def has_content(post):
-    return bool(post["text"] or post["media"] or post["quote"]
-                or any(post.get("attachments", {}).values()))
+    attachments = post.get("attachments")
+    return bool(post.get("text") or post.get("media") or post.get("quote")
+                or (isinstance(attachments, dict) and any(attachments.values())))
+
+
+def marker_cut_off(marker):
+    """An X video save's ``x_text`` marker says its text was cut off: X marked
+    the post long and its full text was not read, or the quote was cut."""
+    return isinstance(marker, dict) and bool(
+        (marker.get("long_post") and marker.get("text_completeness") != "complete")
+        or marker.get("quote_complete") is False)
 
 
 def _attachment_lines(value, label):

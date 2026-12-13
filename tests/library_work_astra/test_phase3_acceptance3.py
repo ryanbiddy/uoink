@@ -150,6 +150,7 @@ def _load_manual_dispatch(ns):
     # Keep server_parts' dormant Thread while using real in-memory capture state.
     ns['threading'].Lock = threading.Lock
     ns['threading'].local = threading.local
+    ns['threading'].Event = threading.Event
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), ns)
 
 

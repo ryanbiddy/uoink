@@ -31,8 +31,17 @@ uoink call read_library_resource uri="URI_RETURNED_BY_GET"
 ```
 
 Before saving a batch, call `uoink_has` with the links in `urls`, or use `uoink has` in the CLI. Use `uoink shelves counts` for shelf totals.
+To add a saved link to another shelf, pass `shelf` on the save or use `uoink capture URL --shelf Clocks`. Read `shelf` for the primary and `shelves` for all capture shelves. Each shelf counts the item once.
+Use `uoink audit --shelf "Research" --text` for words, completeness, file sizes and duplicate links.
+Use `uoink pack --shelf "Research" --output ./research-pack` for cited text parts, or `uoink export --shelf "Research" --flat --output ./research-flat` for one Markdown file per item. Both require a new destination and include an index of sources, completeness and skipped items. Partial exports exit 1; inspect `skipped_count`.
+To see whether links are real and worth a save before saving them, run `uoink check` (CLI only). It saves nothing,
+reports views, subscribers and `outlier_score`, and caps YouTube lookups with `--max` (default 50).
+Use `detail=light` for research batches of videos (`uoink capture URL --light`). This keeps the transcript and up to 20 top comments when available.
+Use `complete_only: true` on `uoink_has` or `uoink has --complete` to find links that still need content. Read each item's `missing` list to see why.
+With `UOINK_YOUTUBE_API_KEY` configured, video checks use Google’s Data API. A yt-dlp check can include `replay_peaks` from the video’s heatmap. Each range gives seconds and relative intensity.
 CLI calls print one JSON envelope. Exit 0 means success, 1 means failure, 2 means invalid usage,
-3 means a lookup found a missing link, and 4 means a save is queued or retryable.
+3 means a lookup found a missing link (with `--complete`, also a link with only partial or empty saves;
+with `--strict`, also one whose saves are `unknown`), and 4 means a save is queued or retryable.
 Exit 5 means the post text saved and the video failed. Read `video.code` for the cause.
 The [CLI reference](https://github.com/ryanbiddy/uoink/blob/main/docs/cli.md) covers save results and shell quoting.
 Diagnostics go to stderr. Use JSON

@@ -58,9 +58,12 @@ def test_linked_from_badges_and_pickers() -> None:
     card = DASHBOARD[pos("function cardHtml(row)"):pos("async function loadThumbnail")]
     require("data-hook-explain" in card and "hook-chip" in card,
             "card hook badges must open the explainer")
+    hook = DASHBOARD[pos('id="hookFilter"'):pos('id="formatFilter"')]
+    require('data-hook-explain' in hook and "What's a hook?" in hook,
+            "the Library hook filter needs an adjacent explanation")
     summary = DASHBOARD[pos('id="resultSummary"'):pos('id="libraryGrid"')]
-    require("data-hook-explain" in summary,
-            "Library needs a what's-a-hook affordance near the filters")
+    require('data-hook-explain' not in summary,
+            "the unfiltered results toolbar should not repeat the hook help")
     advanced = DASHBOARD[pos('id="generateAdvanced"'):pos('id="generateWriting"')]
     require("data-hook-explain" in advanced,
             "Generate's Hook pattern label needs the affordance")

@@ -213,8 +213,8 @@ def test_jitter_between_calls_uses_injected_clock_without_sleep(network, monkeyp
     network.clock = lambda: now[0]
     server._fetch_metadata(URL)
     assert not waits
-    server._run_subprocess([*server.YTDLP_CMD, "-f", "best", URL])
-    server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", URL])
+    server._run_subprocess([*server.YTDLP_CMD, "-f", "best", "--", URL])
+    server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", "--", URL])
     assert [call["clock"] for call in network.calls] == pytest.approx([100, 103, 106])
     assert sum(waits) == pytest.approx(6)
     assert jitter.call_count == 3
@@ -259,7 +259,7 @@ def test_failed_subprocess_releases_youtube_slot(network, failure):
         error = (subprocess.TimeoutExpired if failure == "timeout"
                  else server.PlaylistJobCancelled)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        failed = pool.submit(server._run_subprocess, [*server.YTDLP_CMD, URL],
+        failed = pool.submit(server._run_subprocess, [*server.YTDLP_CMD, "--", URL],
                              cancel_event=cancel, timeout=0 if failure == "timeout" else None)
         try:
             if failure == "cancel":
@@ -286,7 +286,21 @@ def test_failed_subprocess_releases_youtube_slot(network, failure):
 def test_non_youtube_or_offline_commands_bypass_pacing(network, monkeypatch, cmd):
     slot = Mock(side_effect=AssertionError("unexpected YouTube pacing"))
     monkeypatch.setattr(network.limiter, "slot", slot)
-    server._run_subprocess(cmd)
+    # Exercise pacing itself, including synthetic commands the media boundary rejects.
+    server._run_child(*cmd)
+    slot.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [
+    ["--version"],
+    ["--dump-single-json", "--", "https://youtube.com.example.org/watch?v=123"],
+    ["--dump-single-json", "--", "https://example.org/?url=https://youtube.com/watch?v=123"],
+])
+def test_validated_non_youtube_commands_still_launch_without_pacing(network, monkeypatch, args):
+    slot = Mock(side_effect=AssertionError("unexpected YouTube pacing"))
+    monkeypatch.setattr(network.limiter, "slot", slot)
+    server._run_subprocess([*server.YTDLP_CMD, *args])
+    assert len(network.calls) == 1
     slot.assert_not_called()
 
 
@@ -387,8 +401,8 @@ def test_concurrent_capture_steps_resume_process_ownership(network, monkeypatch)
         with server._manual_extraction_ownership(url):
             entered[url].set()
             server._fetch_metadata(url)
-            server._run_subprocess([*server.YTDLP_CMD, "-f", "best", url])
-            server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", url])
+            server._run_subprocess([*server.YTDLP_CMD, "-f", "best", "--", url])
+            server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", "--", url])
             assert server._extract_lock.locked()
 
     block(network, URL)
@@ -798,8 +812,8 @@ def mcp_capture(network, monkeypatch, tmp_path):
 
     def extract(url, _interval, folder, **_kwargs):
         assert server._manual_capture_key(url) in server._ServerCaptureBackend._local_identities
-        server._run_subprocess([*server.YTDLP_CMD, "-f", "best", url])
-        server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", url])
+        server._run_subprocess([*server.YTDLP_CMD, "-f", "best", "--", url])
+        server._run_subprocess([*server.YTDLP_CMD, "--skip-download", "--write-subs", "--", url])
         assert server._extract_lock.locked()
         return {"folder": str(folder), "yoink_md": "fixture capture"}
 

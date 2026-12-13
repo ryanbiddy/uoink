@@ -32,26 +32,19 @@ def api(monkeypatch):
               for key, name in [("901", "story"), ("903", "comment"), ("1000", "large")]}
     config = SimpleNamespace(status=200, bodies=bodies, requests=requests, starts=starts)
 
-    class Connection:
-        def __init__(self, host, timeout):
-            assert host == "hn.algolia.com" and 0 < timeout <= 10
+    def open_item(url, *, method, headers, timeout, follow_redirects, deadline, check_addresses):
+        prefix = "https://hn.algolia.com/api/v1/items/"
+        assert url.startswith(prefix) and method == "GET" and 0 < timeout <= 10
+        assert not follow_redirects and deadline > 0 and callable(check_addresses)
+        assert set(headers) == {"Accept", "User-Agent"}
+        item = url.removeprefix(prefix)
+        requests.append(item)
+        starts.append(hn.time.monotonic())
+        response = io.BytesIO(bodies[item])
+        response.status = config.status
+        return response
 
-        def request(self, method, path, headers):
-            assert method == "GET" and path.startswith("/api/v1/items/")
-            assert set(headers) == {"Accept", "User-Agent"}
-            self.item = path.removeprefix("/api/v1/items/")
-            requests.append(self.item)
-            starts.append(hn.time.monotonic())
-
-        def getresponse(self):
-            resp = io.BytesIO(bodies[self.item])
-            resp.status = config.status
-            return resp
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(hn.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(hn.source_subscriptions, "public_http_open", open_item)
     return config
 
 
@@ -150,6 +143,8 @@ def test_two_stories_keep_their_own_shelf_after_comment_recapture(api, tmp_path,
     with index.Index.open(tmp_path / "index.db") as db:
         monkeypatch.setattr(server, "_get_index", lambda: db)
 
+        server.page_extractor.add_allowed(db, "news.ycombinator.com")
+
         def capture(url, **kwargs):
             status, result = server._capture_hn_thread({"url": url, **kwargs})
             assert status == 200, result
@@ -189,7 +184,7 @@ def test_timeout_returns_an_actionable_error(api, monkeypatch):
     def timed_out(*args, **kwargs):
         raise TimeoutError
 
-    monkeypatch.setattr(hn.http.client.HTTPSConnection, "getresponse", timed_out)
+    monkeypatch.setattr(hn.source_subscriptions, "public_http_open", timed_out)
     result = hn.extract_hn_thread(STORY)
     assert not result["ok"] and "Algolia took too long" in result["error"]
 
@@ -248,7 +243,8 @@ def test_capture_routes_persist_one_searchable_readable_thread(api, tmp_path, mo
     try:
         detect = server._classify_capture_url(COMMENT + "&utm_source=test")
         assert (detect["source"], detect["endpoint"], detect["canonical"]) == ("hn_thread", "/extract/page", COMMENT)
-        handler = SimpleNamespace(_send_json=lambda status, result: result)
+        server.page_extractor.add_allowed(db, "news.ycombinator.com")
+        handler = SimpleNamespace(_send_json=lambda status, result: result, _page_capture_actor=lambda: "agent")
         saved = server.Handler._handle_extract_page(handler, {"url": STORY, "shelf": "Workshop"})
         assert saved["ok"] and db.get_yoink(saved["video_id"])["topic"] == "Workshop"
         details = server.Handler._handle_yoink_details(handler, f"/yoinks/{saved['video_id']}/details")

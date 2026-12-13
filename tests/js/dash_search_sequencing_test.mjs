@@ -290,6 +290,20 @@ function libraryIds(p) {
 
 // ---------------------------------------------------------------------------
 async function groupTyping() {
+  await scenario("a fresh search clears the prior result count and pager until it finishes", async () => {
+    const p = makePage();
+    await typeSearch(p, "ai");
+    p.searches[0].answer([row("agents1", "AI agents")]);
+    await settle();
+    check(p.els.pageSummary.textContent === "End of library", "the old page had finished");
+    await typeSearch(p, "ai agents");
+    check(p.els.pageSummary.textContent === "", "the prior end marker does not appear while loading");
+    check(p.els.libraryCount.textContent === "", "the old count does not describe the new search");
+    check(p.els.loadMore.classList.contains("hidden"), "loading a new filter does not expose pagination");
+    p.searches[1].answer([row("agents2", "AI agents with tools")]);
+    await settle();
+    check(p.els.libraryCount.textContent === "1", "the finished request restores its own count");
+  });
   await scenario("newer answer lands first", async () => {
     const p = makePage();
     check(p.els.searchInput.tagName === "INPUT", "the search box is the markup's INPUT", p.els.searchInput.tagName);
@@ -759,10 +773,14 @@ async function groupSearchQuotes() {
   p.searches[0].answer([hit]);
   await settle();
   const html = p.els.libraryGrid.innerHTML;
-  // Query words are wrapped in <mark>; the quote text itself stays escaped.
+  // A contiguous query gets one mark. Separate words still match independently.
   const unmarked = (text) => text.replace(/<\/?mark>/g, "");
   check(unmarked(html).includes('A pressurized rover keeps &lt;crew&gt; &amp; equipment safe.'), "row shows the escaped verified quote");
-  check(html.includes("A <mark>pressurized</mark> <mark>rover</mark> keeps"), "query words are highlighted in the quote");
+  check(html.includes("A <mark>pressurized rover</mark> keeps"), "the exact phrase is highlighted once in the quote");
+  p.state.filters.q = "pressurized keeps";
+  p.run("renderLibrary()");
+  check(p.els.libraryGrid.innerHTML.includes("A <mark>pressurized</mark> rover <mark>keeps</mark>"),
+    "separate query words still get separate highlights");
   p.state.filters.q = "crew";
   p.run("renderLibrary()");
   check(p.els.libraryGrid.innerHTML.includes("&lt;<mark>crew</mark>&gt;") && !p.els.libraryGrid.innerHTML.includes("<crew>"),
@@ -770,6 +788,12 @@ async function groupSearchQuotes() {
   p.state.filters.q = "pressurized rover";
   check(/<a[^>]*href="#item\/moon\?t=92\.5"[^>]*>1:32<\/a>/.test(html), "quote has a timestamp link to the saved item");
   check(html.includes('aria-label="Open Moon Base episode at 1:32"'), "timestamp link names the item and time");
+  for (const [target, expected] of [[96.7, 96.7], [74, 92.5], [99, 92.5], [null, 92.5], [NaN, 92.5]]) {
+    p.state.library = [{ ...hit, match_seconds: target, passage: { ...hit.passage, end: 99, timing: "source_cues" } }];
+    p.run("renderLibrary()");
+    check(p.els.libraryGrid.innerHTML.includes(`href="#item/moon?t=${expected}"`),
+      "a verified phrase links to its cue only inside this clip", [target, expected]);
+  }
   for (const [passage, itemTime, expected] of [
     [{ timestamp_seconds: 12.48, start: 10 }, 0, 12.48],
     [{ timestamp_seconds: "", start: 92.5 }, 0, 92.5],

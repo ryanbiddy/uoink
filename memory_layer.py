@@ -93,8 +93,9 @@ def _now_iso() -> str:
 def get_anchor(idx, section: str) -> str:
     """Return the persisted anchor body for one section, or ''."""
     key = f"taste.{section}"
-    row = idx._conn.execute(
-        "SELECT value FROM memory_layer WHERE key=?", (key,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT value FROM memory_layer WHERE key=?", (key,)).fetchone()
     return (row["value"] if row else "") or ""
 
 
@@ -134,9 +135,10 @@ def _empty_taste_anchors() -> dict:
 
 def get_taste_anchors(idx) -> dict:
     """Return the persisted taste anchors, always in the full shape."""
-    row = idx._conn.execute(
-        "SELECT value FROM memory_layer WHERE key=?",
-        (TASTE_ANCHORS_KEY,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT value FROM memory_layer WHERE key=?",
+            (TASTE_ANCHORS_KEY,)).fetchone()
     out = _empty_taste_anchors()
     if not row or not row["value"]:
         return out

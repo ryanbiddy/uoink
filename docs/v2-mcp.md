@@ -51,6 +51,8 @@ capture, writing, scripts, claims, workspaces, facets, monitored playlists,
 taste and memory, allowed sites, sources and the Library work queue.
 No registry tools are excluded from stdio.
 
+Pass `shelf` on a single-link save to add that shelf to the item. For example, saving a Research item on Clocks gives `"shelf": "Clocks"` and `"shelves": ["Clocks", "Research"]`. A complete save can gain a shelf without another fetch. A full video request can upgrade a light save. If a sidecar update fails after the index saves a shelf, `files_not_updated` lists the affected IDs. `uoink_has` matches each shelf.
+
 ### Tool-capped clients
 
 `UOINK_MCP_TOOLSET=full` is the default. Set `UOINK_MCP_TOOLSET=core` in the
@@ -244,26 +246,28 @@ All tool names are vendor-neutral, snake_case, and action-first.
 
 ### uoink_video
 
-Extract a single YouTube video into a Uoink corpus.
+Extract a single YouTube video into a Uoink corpus. Use `detail=light` for research batches. Light saves keep metadata, the full transcript and up to 20 top comments when available. Full saves include screenshots. An omitted `detail` uses `agent_default_detail`, which defaults to `full`.
 
 Parameters:
 
 ```json
 {
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-  "interval": 30
+  "url": "https://youtu.be/abcdefghijk",
+  "detail": "light"
 }
 ```
 
-Return shape:
+Fields from a light save with captions:
 
 ```json
 {
   "ok": true,
   "slug": "video-slug",
-  "folder": "C:\\Users\\Ryan\\Desktop\\Uoink\\Topic\\video-slug",
+  "detail": "light",
+  "completeness": "complete",
+  "missing": [],
   "corpus_md": "# Video title\n...",
-  "screenshots": ["C:\\Users\\Ryan\\Desktop\\Uoink\\Topic\\video-slug\\screenshots\\shot_0001.jpg"]
+  "screenshots": []
 }
 ```
 
@@ -1645,9 +1649,9 @@ Arguments: `anchor_id`, `id`. The registry schema in `tools/list` defines requir
 
 ### uoink_url
 
-Capture any http(s) URL through the helper's universal extractor. Known video platforms use the full media pipeline; other sites use the metadata and transcript fallback.
+Capture an HTTP or HTTPS URL through the helper's universal extractor. Use `detail=light` for research batches. For videos, this requests metadata, the full transcript and up to 20 top comments when available. Other sites use the metadata and transcript fallback.
 
-Arguments: `url`, `interval`, `long_video_mode`. The registry schema in `tools/list` defines required fields and bounds.
+Arguments include `url`, `interval`, `long_video_mode`, `shelf` and `detail` (`light` or `full`). The registry schema in `tools/list` defines required fields and bounds.
 
 ### uoink_note
 
@@ -1663,13 +1667,13 @@ Arguments: `image_base64`, `mime`, `filename`, `caption`, `source_url`, `author`
 
 ### uoink_x
 
-Capture an X post and the author's earlier chain as a local corpus item. Requires x_text_capture_enabled, which defaults on.
+Save an X post and its author's earlier posts. With both FxTwitter switches on, Uoink also checks for later posts. The reply includes `posts_saved`, `cut_off_reason`, `later_posts_checked` and a `notice` explaining any gap. Requires x_text_capture_enabled, which defaults on.
 
 Arguments: `url`. The registry schema in `tools/list` defines required fields and bounds.
 
 ### uoink_page
 
-Capture an allowed page as a yoink. Crawl4AI renders the page locally when available. The static fallback saves Markdown without a screenshot. The user approves additional hosts in the dashboard. The defaults are youtube.com, youtu.be, x.com and twitter.com. The saved item has `source_type='page'`.
+Capture a web page as a yoink. Agents save only from the sites listed in the dashboard by default (`host_not_allowed`, whose message names the setting). When the user sets `agent_page_capture` to `public`, any public http or https page on the usual web port saves. The user can also block sites (`host_blocked`), and agents may run at most 4 page saves at once (`busy`). A site that is not listed must use port 80 or 443 (`port_not_allowed`). Private DNS answers are refused. Unlisted hosts also face own-address checks (`unsupported_source`). The helper saves static Markdown. Use the extension on the open tab when the page needs JavaScript. The list defaults are youtube.com, youtu.be, x.com and twitter.com. The saved item has `source_type='page'`.
 
 Arguments: `url`, `render_mode`, `include_screenshot`, `follow_links_depth`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1724,7 +1728,7 @@ already-saved posts, and repeat imports leave queued posts waiting once.
 
 ### list_allowed_sites
 
-List the user's allowed hostnames. Default seeds (youtube.com, youtu.be, x.com, twitter.com) are pre-added by migration 0015 and removable like any other entry.
+List the user's listed hostnames. The user's own saves from the dashboard and extension may also come from other public sites; agents keep to this list unless the user sets `agent_page_capture` to `public`. Default seeds (youtube.com, youtu.be, x.com, twitter.com) are pre-added by migration 0015 and removable like any other entry.
 
 Arguments: `active_only`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1736,7 +1740,7 @@ Arguments: `url_pattern`. The registry schema in `tools/list` defines required f
 
 ### remove_allowed_site
 
-Remove a hostname or wildcard pattern from the allowlist.
+Returns `consent_required`. The owner removes the rule in dashboard Settings.
 
 Arguments: `url_pattern`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1749,7 +1753,16 @@ and `needs_consent`. The question is required (1–500 characters); defaults are
 Only settings can grant network consent through `research_network_sources`
 (default `[]`). Starting a run makes no network requests.
 
-Arguments: `question`, `max_sources`, `source_kinds`, `since`, `max_asr_minutes`. The registry schema in `tools/list` defines required fields and bounds.
+The arguments are `question`, `max_sources`, `source_kinds`, `since`,
+`max_asr_minutes`, `sort`, `under_subscribers` and `min_views_per_subscriber`.
+See `tools/list` for bounds. Ranking defaults to `score`. Choose `outlier`
+to sort by views relative to channel size before the shortlist limits.
+The optional YouTube filters apply a strict subscriber ceiling and an
+inclusive minimum ratio using the reported subscriber count.
+
+```json
+{"question":"Claude Code","source_kinds":["library"],"sort":"outlier","under_subscribers":250000,"min_views_per_subscriber":3}
+```
 
 ### research_discover
 
@@ -1758,6 +1771,11 @@ twice `max_sources` candidates, merged with prior discoveries by stable key.
 Each candidate includes metadata, source signals, a deterministic score with
 `why_ranked`, and an estimated capture cost. BM25 relevance, HN points, length,
 library/caption availability and HackerTube quality contribute to ranking.
+Each candidate also has `outlier_score`, views divided by the channel's
+subscribers (at least 1,000), rounded to 2 places. It is null unless the source
+gave both counts. It affects ranking only when you select `outlier`.
+With an audience filter, `filter_counts` tallies `match`, `no_match` and
+`unknown` before the limits. `matching_urls` lists the shortlisted links.
 When `since` is set, known older items are dropped and recency adds a bonus;
 unknown publication dates remain eligible. At most three candidates per named
 channel are returned; candidates without a channel are exempt. `capped_by_channel`
@@ -1787,6 +1805,20 @@ The `research` stdio toolset includes all six research tools and `uoink_url`.
 Arguments: `run_id`, `queries`, `per_query`. The registry schema in `tools/list` defines required fields and bounds.
 
 ### research_capture
+
+To build a report from existing transcripts, set `saved_only` to `true`. Uoink rechecks each pick, adds usable transcripts to `already` and returns `saved_transcript_unavailable` in `skipped` for missing ones. This option never queues a capture or reserves extra transcription time. The dashboard uses it for **Use saved**.
+
+For a mixed batch, put every pick in `keys` and list the ones that must use a saved transcript in `saved_keys`. For example, to keep the first talk local and allow a capture of the second, send this request with your run ID and candidate keys.
+
+```json
+{
+  "run_id": "rr_20261211093000_1234abcd",
+  "keys": ["yt:qyPCVqFUyDo", "yt:JoXbk2fm7jM"],
+  "saved_keys": ["yt:qyPCVqFUyDo"]
+}
+```
+
+Each entry in `saved_keys` must appear once in `keys`. Pass a nonempty list of distinct entries. You cannot use it with `top`. Setting `saved_only` to `true` protects every pick, even if `saved_keys` lists only some of them. These restrictions apply to this request. A later request can explicitly queue a missing video.
 
 Queue sources from a saved run: provide `run_id` and exactly one of `keys`
 (1–30 distinct candidate keys, in the desired order) or `top` (1–30, descending
@@ -1958,8 +1990,16 @@ limit matches to one shelf. For example, call `uoink_has` with these arguments.
 ```
 
 `results` follows input order. Each entry includes the input URL, its lookup
-key, whether it was saved, and the matching items. A missing link returns
-`saved: false`. The summary counts checked, saved and missing links, distinct
-items and matches by shelf. An unreadable index returns `library_unreadable`.
+key, whether it was saved, and the matching items. Each item reports
+`completeness` and `missing`. A link has `complete: true` when any match
+is complete, `false` when none is complete and one is `partial` or `empty`,
+and `null` only when every match is `unknown` (an older save the index can't
+judge). Pass `complete_only: true` to
+count `false` links as missing. Add `strict: true` to count `null` links as
+missing too. The link's `saved` field still records whether any item matched.
+The summary's `checked` is `saved` plus `missing`. Its `partial` counts saved
+links whose `complete` is `false`, and `unknown` counts links whose `complete`
+is `null`.
+An unreadable index returns `library_unreadable`.
 If the complete answer exceeds the stdio reply limit, the tool returns
 `result_too_large`. Check fewer links at once, narrow the shelf, or use the CLI.

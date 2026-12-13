@@ -40,9 +40,12 @@ def test_parser_recovers_and_eof_settles_without_polluted_stdout(tmp_path, moder
             assert len(client.transcript[-1]["line"].encode()) < 65536
         for ident in (None, True, [], {}, 1.5):
             client.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": ident}})
-        for name in (None, [], {}, True):
+        # The next request can arrive before the writer releases the previous ID.
+        for request_id, name in enumerate((None, [], {}, True), start=10):
             params = {"name": name, "arguments": {}}
-            reply = client.request(98, "tools/call", modern_params(params) if modern else params)
+            client.send(rpc(request_id, "tools/call", modern_params(params) if modern else params))
+            reply = client.receive()
+            assert reply["id"] == request_id
             assert reply["error"]["code"] == -32602
         assert "result" in client.request(99, "tools/list", modern_params() if modern else {})
         client.assert_quiet()

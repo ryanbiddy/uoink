@@ -243,9 +243,9 @@ def test_real_runner_counts_bot_checks_from_any_youtube_step(monkeypatch):
     monkeypatch.setattr(server, "_youtube_network_slot", lambda _cancel: nullcontext())
     monkeypatch.setattr(server, "SUBPROCESS_KW", {})  # plain Popen on every platform
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc(BOT_CHECK.encode(), 1))
-    for step in ("--dump-single-json", "--skip-download", "-f"):  # details, captions, audio
+    for step in (("--dump-single-json",), ("--skip-download",), ("-f", "best")):  # details, captions, audio
         with pytest.raises(subprocess.CalledProcessError):
-            server._run_subprocess([*server.YTDLP_CMD, step, URL],
+            server._run_subprocess([*server.YTDLP_CMD, *step, "--", URL],
                                    check=True, stderr=subprocess.PIPE)
     assert status()["active"] is True
 
@@ -256,12 +256,12 @@ def test_real_runner_ignores_other_failures_and_other_programs(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc(OTHER.encode(), 1))
     for _ in range(4):
         with pytest.raises(subprocess.CalledProcessError):
-            server._run_subprocess([*server.YTDLP_CMD, URL],
+            server._run_subprocess([*server.YTDLP_CMD, "--", URL],
                                    check=True, stderr=subprocess.PIPE)
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc(BOT_CHECK.encode(), 1))
     for _ in range(4):
         with pytest.raises(subprocess.CalledProcessError):
-            server._run_subprocess(["ffmpeg", "-i", "x"], check=True, stderr=subprocess.PIPE)
+            server._run_subprocess(["ffmpeg", "-version"], check=True, stderr=subprocess.PIPE)
     assert status() == {"active": False, "until": None, "hits": 0, "seconds_left": 0}
 
 
@@ -283,7 +283,7 @@ def test_non_youtube_and_superseded_warnings_never_start_cooldown(monkeypatch):
         monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc(diagnostic.encode(), 1))
         for _ in range(server.YOUTUBE_BOT_CHECK_HIT_LIMIT):
             with pytest.raises(subprocess.CalledProcessError):
-                server._run_subprocess([*server.YTDLP_CMD, url], check=True, stderr=subprocess.PIPE)
+                server._run_subprocess([*server.YTDLP_CMD, "--", url], check=True, stderr=subprocess.PIPE)
         assert not status()["active"] and status()["hits"] == 0
 
 

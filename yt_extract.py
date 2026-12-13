@@ -271,6 +271,26 @@ def _vtt_word_times(raw, row):
     return TranscriptEntry(cue_start, end, text, words)
 
 
+def _vtt_repaint(index, entries, rows):
+    """A display-only bridge between two confirmed, separately timed lines."""
+    if index == 0 or index + 1 == len(rows):
+        return False
+    start, end, text = rows[index]
+    if (end - start > .020001 or abs(rows[index - 1][1] - start) > .001
+            or abs(rows[index + 1][0] - end) > .001 or not text
+            or _INLINE_TIME.search(entries[index][2])
+            or not _INLINE_TIME.search(entries[index - 1][2])):
+        return False
+    # Require both an exact copy of the previous line and the same untimed
+    # history already removed by clean_caption_windows in a corroborated run.
+    # An utterance with a fresh clock, even a repeated lyric, is speech.
+    following = entries[index + 1][2]
+    if not _INLINE_TIME.search(following) or rows[index - 1][2].splitlines()[-1:] != [text]:
+        return False
+    lines = [line.strip() for line in _clean_caption_text(following).splitlines() if line.strip()]
+    return len(lines) == 2 and lines[0] == text and lines[1] == rows[index + 1][2]
+
+
 def parse_srt(srt_path: Path, duration: float | None = None, *, automatic=False):
     """Yield (start_sec, end_sec, text) from an SRT or WebVTT file.
 
@@ -310,8 +330,9 @@ def parse_srt(srt_path: Path, duration: float | None = None, *, automatic=False)
     if automatic:
         rows = clean_caption_windows(entries)
         if srt_path.suffix.lower() == ".vtt" and not any(protected_caption_text(r[2]) for r in rows):
-            for (_, _, raw), row in zip(entries, rows):
-                yield _vtt_word_times(raw, row)
+            for index, ((_, _, raw), row) in enumerate(zip(entries, rows)):
+                if not _vtt_repaint(index, entries, rows):
+                    yield _vtt_word_times(raw, row)
         else:
             yield from rows
     elif automatic is False:
@@ -328,7 +349,7 @@ class _CaptionWord(NamedTuple):
     break_after: bool
 
 
-def _json3_event_words(event, append):
+def _json3_event_words(event, append, *, speaker_line=False):
     base, duration = event.get("tStartMs"), event.get("dDurationMs")
     if type(base) is not int or base < 0 or type(duration) is not int or duration <= 0:
         raise ValueError("missing caption interval")
@@ -346,7 +367,10 @@ def _json3_event_words(event, append):
         text = re.sub(r"\[\s*__\s*\]", "[__]", raw).strip()
         # One clock for a phrase or an unspaced word fragment cannot supply
         # reliable word boundaries. A lone surrogate cannot be saved as UTF-8.
-        if (len(text.split()) != 1 or protected_caption_text(raw)
+        # A windowed line may bind a speaker marker and its first phrase
+        # to one clock. Such a line is retained only at cue precision.
+        speaker_prefix = speaker_line and not words and text.startswith(">> ")
+        if ((not speaker_prefix and len(text.split()) != 1) or protected_caption_text(raw)
                 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", raw)
                 or not previous_separator and not raw[0].isspace()):
             raise ValueError("invalid caption word")
@@ -432,6 +456,70 @@ def _json3_entries(words, duration):
     return rows
 
 
+def _windowed_json3_entries(events, duration):
+    """Read YouTube's single-window layout, line, newline, line format.
+
+    Each spoken event starts a new line. Its first segment uses the event
+    clock and later segments need explicit offsets. A newline clears the
+    display, often before the previous event's nominal duration has elapsed.
+    Reject the entire track on ambiguity so the caller can ask for text.
+    """
+    from uoink_reliability import TranscriptEntry
+
+    layout = events[0]
+    window = layout.get("id")
+    # The layout is a style declaration. A zero duration there says nothing
+    # about the duration of the spoken events. A final clear is optional.
+    required = {"id", "wpWinPosId", "wsWinStyleId", "tStartMs", "dDurationMs"}
+    if (len(events) < 2 or not required <= layout.keys()
+            or layout.keys() - required - {"wWinId", "pPenId"}
+            or any(type(n) is not int or n < 0 for n in layout.values())
+            or layout.get("wWinId", window) != window):
+        raise ValueError("ambiguous caption layout")
+    previous = layout["tStartMs"] - 1
+    limit = duration * 1000 if duration and duration > 0 else None
+    rows = []
+    for i, event in enumerate(events[1:], 1):
+        if (not isinstance(event, dict) or type(event.get("wWinId")) is not int
+                or event["wWinId"] != window or type(event.get("tStartMs")) is not int
+                or event["tStartMs"] <= previous):
+            raise ValueError("ambiguous window clock")
+        previous = start = event["tStartMs"]
+        parts = event.get("segs")
+        if i % 2 == 0:
+            if (type(event.get("aAppend")) is not int or event["aAppend"] != 1
+                    or parts != [{"utf8": "\n"}]):
+                raise ValueError("ambiguous window break")
+            continue
+        append = event.get("aAppend", 0)
+        if (type(append) is not int or append != 0 or not isinstance(parts, list) or not parts
+                or not isinstance(parts[0], dict) or not isinstance(parts[0].get("utf8"), str)
+                or type(event.get("dDurationMs")) is not int or event["dDurationMs"] <= 0):
+            raise ValueError("ambiguous caption line")
+        end = start + event["dDurationMs"]
+        if i + 1 < len(events):
+            boundary = events[i + 1]
+            if not isinstance(boundary, dict) or type(boundary.get("tStartMs")) is not int:
+                raise ValueError("missing window break")
+            end = min(end, boundary["tStartMs"])
+        first = {"tOffsetMs": 0, **parts[0]}
+        speaker = first.get("isSpeakerChange") == 1 and first["utf8"].startswith(">> ")
+        line = {**event, "dDurationMs": end - start, "segs": [first, *parts[1:]]}
+        words = _json3_event_words(line, False, speaker_line=speaker)
+        if limit is not None:
+            words = [word for word in words if word.start < limit]
+            end = min(end, limit)
+        if not words:
+            continue
+        timed = None if speaker else [
+            {"word": w.text, "start": w.start / 1000,
+             "end": (words[j + 1].start if j + 1 < len(words) else end) / 1000}
+            for j, w in enumerate(words)]
+        text = " ".join(w.text for w in words)
+        rows.append(TranscriptEntry(words[0].start / 1000, end / 1000, text, timed))
+    return rows
+
+
 def parse_json3(path: Path, duration: float | None = None):
     """Read a known auto track. An empty result asks the caller for VTT/SRT."""
     try:
@@ -441,7 +529,10 @@ def parse_json3(path: Path, duration: float | None = None):
         data = json.loads(content)
         if not isinstance(data, dict) or not isinstance(data.get("events"), list):
             return []
-        return _json3_entries(_json3_words(data["events"]), duration)
+        events = data["events"]
+        if events and isinstance(events[0], dict) and "wpWinPosId" in events[0]:
+            return _windowed_json3_entries(events, duration)
+        return _json3_entries(_json3_words(events), duration)
     except (OSError, ValueError, OverflowError, RecursionError):
         return []
 

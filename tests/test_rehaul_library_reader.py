@@ -147,9 +147,15 @@ def test_saved_rows_hold_a_thumbnail_title_source_line_and_one_state_line():
     assert re.search(r'<button class="card-title"[^\n]+>\$\{title\}</button>', card)
     detail = _between(SCRIPT, "function savedRowDetail(row)", "function savedStateLine(row)")
     assert "captions`" in detail and '"transcript by Whisper"' in detail
-    # The state is a word; the dot only repeats it.
-    line = _between(SCRIPT, "function savedStateLine(row)", "function cardHtml(row)")
-    assert '<i class="state-dot" aria-hidden="true"></i>Ready</span>' in line
+    # Check the rendered state so a templated label still has to speak
+    # the original full-save word and keep its redundant dot decorative.
+    from test_dashboard_runthrough_fixes import run_js
+    states = run_js("""({
+      full: savedStateLine({source_type: "video", health: {transcript: "ok", screenshots: "ok"}}),
+      light: savedStateLine({source_type: "video", health: {transcript: "ok", screenshots: "skipped"}})
+    })""")
+    assert '<i class="state-dot" aria-hidden="true"></i>Ready</span>' in states["full"]
+    assert '<i class="state-dot" aria-hidden="true"></i>Transcript ready</span>' in states["light"]
     thumb = _between(SCRIPT, "async function loadThumbnail(row)", "function revokeThumbs()")
     assert "row.thumbnail_path" in thumb and "/file?path=" in thumb
 

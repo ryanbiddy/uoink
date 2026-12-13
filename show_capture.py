@@ -27,16 +27,18 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, scheme_chars, urlparse
 
 import list_imports
 import podcasts
 import source_subscriptions
+from uoink_core.storage import _atomic_write_text, checked_path, read_checked_json, unlink_regular
 
 JOB_DIRNAME = "show-captures"
 SCHEMA = 1
@@ -95,8 +97,6 @@ REASON_HOST_DOWN = ("The show's host failed {n} episodes in a row, so Uoink stop
 _LIVE_STATUSES = ("is_live", "is_upcoming")
 
 _YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
-# "name:" at the start, not followed by a port number ("example.com:8080").
-_SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:(?!\d)")
 _CHANNEL_PATH = re.compile(
     r"^/(?P<base>@[A-Za-z0-9._-]{1,100}|channel/UC[A-Za-z0-9_-]{10,40}|c/[^/]{1,100}|user/[^/]{1,100})"
     r"(?:/(?P<tab>[A-Za-z]+))?/?$")
@@ -167,6 +167,14 @@ def _parse_iso(value) -> datetime | None:
 # Classify what the user pasted
 # ---------------------------------------------------------------------------
 
+def _has_scheme(raw: str) -> bool:
+    """Treat a host followed by a numeric port as a bare address."""
+    prefix, colon, tail = raw.partition(":")
+    return bool(colon and prefix and not tail[:1].isdecimal()
+                and prefix[0].isascii() and prefix[0].isalpha()
+                and all(ch in scheme_chars for ch in prefix))
+
+
 def classify(text: str) -> dict:
     """Pasted text -> {kind, url, ...}, or raise ShowCaptureError."""
     raw = (text or "").strip()
@@ -184,7 +192,7 @@ def classify(text: str) -> dict:
     # Anything with a scheme (file:, javascript:, ftp://) is read as written
     # and refused below unless it is http(s).
     try:
-        u = urlparse(raw if _SCHEME_PREFIX.match(raw) else "https://" + raw)
+        u = urlparse(raw if _has_scheme(raw) else "https://" + raw)
     except ValueError:
         raise ShowCaptureError("That doesn't look like a link.", "invalid_url") from None
     if u.scheme.lower() not in ("http", "https") or not u.hostname:
@@ -226,35 +234,35 @@ def classify(text: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _dir(data_root: Path) -> Path:
-    return Path(data_root) / JOB_DIRNAME
+    return Path(data_root).absolute() / JOB_DIRNAME
 
 
 def _path(data_root: Path, job_id: str) -> Path:
-    if not re.fullmatch(r"show_[0-9a-f]{12}", job_id or ""):
+    if not isinstance(job_id, str) or not re.fullmatch(r"show_[0-9a-f]{12}", job_id):
         raise ShowCaptureError("That run doesn't exist.", "not_found")
-    return _dir(data_root) / f"{job_id}.json"
+    root = os.path.normpath(_dir(data_root))
+    full = os.path.normpath(os.path.join(root, job_id + ".json"))
+    if not full.startswith(root + os.sep):
+        raise ShowCaptureError("That run doesn't exist.", "not_found")
+    return Path(full)
 
 
 def _write(data_root: Path, job: dict) -> None:
-    folder = _dir(data_root)
-    folder.mkdir(parents=True, exist_ok=True)
+    target = _path(data_root, job.get("id"))
     job["counts"] = counts(job)
     job["updated_at"] = _iso(_utcnow())
-    target = folder / f"{job['id']}.json"
-    tmp = folder / f".{job['id']}.{uuid.uuid4().hex[:8]}.tmp"
-    tmp.write_text(json.dumps(job, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, target)
+    _atomic_write_text(target, json.dumps(job, ensure_ascii=False, indent=1), root=data_root)
 
 
 def load(data_root: Path, job_id: str) -> dict:
     path = _path(data_root, job_id)
     try:
-        job = json.loads(path.read_text(encoding="utf-8"))
+        job = read_checked_json(data_root, path)
     except FileNotFoundError:
         raise ShowCaptureError("That run doesn't exist.", "not_found") from None
     except (OSError, ValueError):
         raise ShowCaptureError("That run's record can't be read.", "unreadable") from None
-    if not isinstance(job, dict) or job.get("schema") != SCHEMA:
+    if not isinstance(job, dict) or job.get("schema") != SCHEMA or job.get("id") != job_id:
         raise ShowCaptureError("That run's record can't be read.", "unreadable")
     return job
 
@@ -267,27 +275,33 @@ _parsed: dict[str, tuple[tuple[int, int, int], dict]] = {}
 
 def list_jobs(data_root: Path) -> list[dict]:
     """Every readable run, oldest first. Read-only: change a run with update()."""
-    folder = _dir(data_root)
+    try:
+        folder = checked_path(data_root, _dir(data_root))
+    except OSError:
+        return []
     jobs = []
     seen = set()
     for path in sorted(folder.glob("show_*.json")) if folder.is_dir() else []:
         key = str(path)
         seen.add(key)
         try:
-            stat = path.stat()
+            if path.name != _path(data_root, path.stem).name:
+                continue
+            entry = path.lstat()
+            if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+                continue
             # Every write replaces the file, so its file id changes too
             # (a coarse clock can give two writes the same mtime).
-            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            stamp = (entry.st_ino, entry.st_mtime_ns, entry.st_size)
             cached = _parsed.get(key)
             if cached is not None and cached[0] == stamp:
                 job = cached[1]
             else:
-                job = json.loads(path.read_text(encoding="utf-8"))
+                job = load(data_root, path.stem)
                 _parsed[key] = (stamp, job)
         except (OSError, ValueError):
             continue
-        if isinstance(job, dict) and job.get("schema") == SCHEMA:
-            jobs.append(job)
+        jobs.append(job)
     for key in [k for k in _parsed if k.startswith(str(folder)) and k not in seen]:
         _parsed.pop(key, None)
     jobs.sort(key=lambda j: (j.get("created_at") or "", j.get("id") or ""))
@@ -299,6 +313,8 @@ def update(data_root: Path, job_id: str, change: Callable[[dict], Any]) -> dict:
     with _lock:
         job = load(data_root, job_id)
         change(job)
+        if job.get("id") != job_id:
+            raise ShowCaptureError("That run's id cannot change.", "invalid")
         _write(data_root, job)
         return job
 
@@ -307,7 +323,7 @@ def _prune(data_root: Path) -> None:
     finished = [j for j in list_jobs(data_root) if j.get("state") in FINAL_STATES]
     for job in finished[:max(0, len(finished) - MAX_JOBS_KEPT)]:
         try:
-            _path(data_root, job["id"]).unlink()
+            unlink_regular(data_root, _path(data_root, job["id"]))
         except OSError:
             pass
 
@@ -678,7 +694,10 @@ def dismiss(data_root: Path, job_id: str) -> None:
         job = load(data_root, job_id)
         if job.get("state") not in FINAL_STATES + (READY,):
             raise ShowCaptureError("Pause or cancel the run first.", "invalid_state")
-        _path(data_root, job_id).unlink(missing_ok=True)
+        try:
+            unlink_regular(data_root, _path(data_root, job_id))
+        except FileNotFoundError:
+            pass
 
 
 # ---------------------------------------------------------------------------

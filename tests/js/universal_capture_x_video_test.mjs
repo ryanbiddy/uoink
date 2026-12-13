@@ -21,7 +21,7 @@ function refusal(code) {
 }
 
 async function run({ source: kind = "x_video", endpoint = "/extract/x", replies, during = null }) {
-  const calls = [], toasts = [];
+  const calls = [], toasts = [], refreshed = [];
   const button = { disabled: false, textContent: "Uoink it", setAttribute() {}, removeAttribute() {} };
   const context = vm.createContext({
     universalState: { source: kind, endpoint, payloadKey: "url", canonical: URL_X, label: "X post",
@@ -29,7 +29,7 @@ async function run({ source: kind = "x_video", endpoint = "/extract/x", replies,
     els: { universalCaptureInput: { value: URL_X }, universalCaptureButton: button, universalCaptureNote: {} },
     authFetch: async (path, opts) => {
       calls.push({ path, body: JSON.parse(opts.body) });
-      if (during) during(context.universalState);
+      if (during) during(context.universalState, context.els.universalCaptureInput);
       const reply = replies[path];
       if (reply instanceof Error) throw reply;
       return reply;
@@ -39,12 +39,14 @@ async function run({ source: kind = "x_video", endpoint = "/extract/x", replies,
     translateMachineMessage: (text) => `translated: ${text}`,
     PODCAST_FEED_SAVED_COPY: "feed saved", loadStandingSubscriptions: async () => {},
     resetUniversalCapture() {}, loadResume() {}, refreshActivity() {},
+    async loadLibrary(opts) { refreshed.push(["library", opts.reset]); },
+    async loadLibraryFacets() { refreshed.push(["filters"]); },
     urlHostname: () => "x.com", setUniversalAllowHost() {}, allowlistWallCopy: () => "",
   });
   vm.runInContext(copySource + source, context);
   await context.runUniversalCapture();
   assert.equal(context.universalState.busy, false);
-  return { calls, toasts, note: context.els.universalCaptureNote.textContent };
+  return { calls, toasts, refreshed, input: context.els.universalCaptureInput.value, note: context.els.universalCaptureNote.textContent };
 }
 
 const video = { path: "/extract", body: { url: URL_X, interval: 30 } };
@@ -100,7 +102,36 @@ got = await run({ replies: { "/extract/x": refusal("not_found") } });
 assert.deepEqual(got.calls, [text]);
 assert.deepEqual(got.toasts, ["translated: refused"]);
 
-// Other sources keep one request and the old message.
+// A finished save must appear when going straight back to Library.
+// No background job is left to refresh the count.
+for (const [kind, endpoint] of [["web_page", "/extract/page"], ["reddit_thread", "/extract/reddit"], ["x_video", "/extract/x"],
+  ["x_article", "/extract/page"], ["hn_thread", "/extract/page"]]) {
+  for (const idField of ["video_id", "item_id"]) {
+    got = await run({ source: kind, endpoint,
+      replies: { [endpoint]: { ok: true, [idField]: "item-1", title: "Moon Formation", metadata: {} } } });
+    assert.deepEqual(got.refreshed, [["library", true], ["filters"]], kind);
+    assert.equal(got.calls.length, 1);
+    assert.match(got.toasts[0], /^Saved /);
+    if (kind === "hn_thread") assert.match(got.toasts[0], /Saved the thread/);
+    assert.doesNotMatch(got.toasts[0], /Track it in Activity/);
+  }
+}
+got = await run({ source: "web_page", endpoint: "/extract/page", replies: {
+  "/extract/page": { ok: true, queued: true, pending_id: 14, video_id: "page-waiting" } } });
+assert.deepEqual(got.refreshed, []);
+assert.match(got.toasts[0], /Track it in Activity/);
+got = await run({ source: "web_page", endpoint: "/extract/page", replies: {
+  "/extract/page": refusal("page_redirect") } });
+assert.deepEqual(got.refreshed, []);
+
+// A slow article can finish while the user has already pasted the next link.
+got = await run({ source: "web_page", endpoint: "/extract/page",
+  replies: { "/extract/page": { ok: true, item_id: "item-2" } },
+  during: (_state, input) => { input.value = "https://example.org/next"; } });
+assert.equal(got.input, "https://example.org/next");
+assert.deepEqual(got.refreshed, [["library", true], ["filters"]]);
+
+// A response with no saved item keeps one request and the old message.
 got = await run({ source: "web_page", endpoint: "/extract/page",
   replies: { "/extract/page": { ok: true, metadata: { has_video: true } } } });
 assert.deepEqual(got.calls, [{ path: "/extract/page", body: { url: URL_X } }]);

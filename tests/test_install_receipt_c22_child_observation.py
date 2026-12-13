@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -51,7 +52,12 @@ def guarded_child(tmp_path, monkeypatch):
         def poll(self):
             return self.returncode
 
+    # _run_subprocess imports capture_queue on first use. Keep its production
+    # lock dependency available even when this test runs alone in a fresh process.
+    from source_subscriptions import CaptureLock
+
     sources = SimpleNamespace(
+        CaptureLock=CaptureLock,
         current_capture_context=lambda: {"start_id": "start-1", "instance": "instance-1"},
         record_child_launch_intent=Mock(), resolve_child_launch_intent=Mock(),
         record_child_start=Mock(), record_child_end=Mock(),
@@ -82,12 +88,19 @@ def test_survivor_injection_exercises_product_registration_and_failed_cleanup(gu
         "source_subscriptions": fixture.sources, "DATA_ROOT": fixture.profile,
         "SUBPROCESS_KW": {}, "threading": threading, "time": time,
         "log": logging.getLogger(__name__),
+        "re": re, "YTDLP_CMD": [sys.executable, "-m", "yt_dlp", "--ignore-config"],
     }
     _load_functions((ROOT / "server.py").read_text(encoding="utf-8"),
-                    {"_run_subprocess", "_terminate_process", "_raise_if_cancelled"}, scope)
+                    {"_run_subprocess", "_run_child", "_terminate_process",
+                     "_is_youtube_ytdlp_call", "_raise_if_cancelled"}, scope)
+    # Drive the exact helper command the installed receipt will use.
+    inject = {"sys": SimpleNamespace(executable=sys.executable,
+                                     modules={"__main__": SimpleNamespace(**scope)})}
+    _load_functions(SITECUSTOMIZE_SOURCE, {"_drive_original_run_subprocess"}, inject)
     with pytest.raises(OSError, match="declared registration failure"):
-        scope["_run_subprocess"](["synthetic-child"])
+        inject["_drive_original_run_subprocess"]()
     spawn.assert_called_once()
+    assert spawn.call_args.args[0] == [*scope["YTDLP_CMD"], "--version"]
     fixture.sources.record_child_launch_intent.assert_called_once()
     fixture.sources.resolve_child_launch_intent.assert_not_called()
     fixture.sources.record_child_end.assert_not_called()

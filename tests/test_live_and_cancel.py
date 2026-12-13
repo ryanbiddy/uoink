@@ -430,7 +430,7 @@ def test_cancel_during_metadata_stops_before_capture_folder(retry):
 
 def test_cancel_during_metadata_terminates_child_and_never_restarts(retry, monkeypatch):
     pending_id = _enqueue(retry)
-    _load(ROOT / "server.py", {"_fetch_metadata", "_run_subprocess", "_terminate_process"},
+    _load(ROOT / "server.py", {"_fetch_metadata", "_run_subprocess", "_run_child", "_terminate_process"},
           retry.scope, constants={"COMMENTS_TIMEOUT_SEC"})
     retry.scope["SUBPROCESS_KW"] = {}
     proc = Mock(returncode=0)
@@ -608,7 +608,7 @@ def test_cancelled_retry_refresh_preserves_capture(retry, monkeypatch, phase):
     retry.scope["_run_extraction"] = retry.real_extract
     if phase in {"media", "screenshots"}:
         run = retry.scope["_run_subprocess"]
-        _load(ROOT / "server.py", {"_run_subprocess", "_terminate_process"}, retry.scope)
+        _load(ROOT / "server.py", {"_run_subprocess", "_run_child", "_terminate_process"}, retry.scope)
         retry.scope["SUBPROCESS_KW"] = {}
         children = []
 
@@ -739,7 +739,12 @@ def test_failed_queue_commit_rolls_back_before_signalling(retry, monkeypatch, op
         assert retry.idx.mark_pending_publishing(pending_id)
     before = _row(retry)
     connection = retry.idx._conn
-    failing = SimpleNamespace(
+    class FailingCommit(SimpleNamespace):
+        @property
+        def in_transaction(self):
+            return connection.in_transaction
+
+    failing = FailingCommit(
         execute=connection.execute, rollback=Mock(wraps=connection.rollback),
         commit=Mock(side_effect=sqlite3.OperationalError("injected commit failure")))
     with monkeypatch.context() as patch:

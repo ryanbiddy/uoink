@@ -217,11 +217,11 @@ def test_quoted_post_is_completed_with_the_opt_in(monkeypatch):
 
 
 # ---- post gone -------------------------------------------------------------------
-def test_deleted_post_is_gone_on_syndication(monkeypatch):
+def test_404_on_syndication_is_ambiguous(monkeypatch):
     route(monkeypatch, syndication=_http_error(x_extractor.SYNDICATION_URL, 404))
     with pytest.raises(x_extractor.XFetchError) as caught:
         x_extractor.post_text_record("1900000000000000008")
-    assert caught.value.kind == "gone" and "404" in str(caught.value)
+    assert caught.value.kind == "unavailable" and "404" in str(caught.value)
 
 
 def test_post_gone_on_fxtwitter_keeps_the_syndication_copy(monkeypatch):

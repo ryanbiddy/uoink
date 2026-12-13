@@ -674,9 +674,9 @@ def test_local_save_retry_cannot_replace_a_file_created_during_retry(rig, monkey
     destination = rig.service._run_path(result["run_id"])
     original = b"a receipt from another writer"
     link = sc.os.link
-    def race(source, target):
+    def race(source, target, **kwargs):
         destination.write_bytes(original)
-        return link(source, target)
+        return link(source, target, **kwargs)
     monkeypatch.setattr(sc.os, "link", race)
     retry = rig.service.retry_save({"run_id": result["run_id"]})
     assert retry["save_failed"] is True and retry["candidates"] == result["candidates"]
@@ -949,6 +949,9 @@ def settings_route(tmp_path, monkeypatch):
     # The OS credential store path, through a fake keyring. An isolated
     # profile uses its credentials.json by default instead.
     monkeypatch.setattr(server, "_credential_store_mode", lambda: "keyring")
+    # Windows platform.machine() can run a child process on a cold cache.
+    # Keep the settings disclosure independent of previous test order.
+    monkeypatch.setattr(server.uoink_usage.platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(server, "_autostart_enabled", lambda: False)
     monkeypatch.setattr(server, "_load_topics", lambda: {})
     monkeypatch.setattr(server, "_reliability_model_status", lambda *args: {})

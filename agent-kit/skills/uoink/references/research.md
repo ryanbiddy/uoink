@@ -7,6 +7,9 @@ resume it with `research_status`. Do not start a duplicate run.
    Only Settings grants network consent. Relay `needs_consent`; never change settings for the user.
 2. Plan focused queries and call `research_discover(run_id, queries)`. A run allows
    8 queries and a source budget up to 30. Inspect ranking reasons and diversity.
+   With YouTube consent and `UOINK_YOUTUBE_API_KEY` configured, discovery can add views and
+   subscribers from Google. Read `signals.metadata_source` for their origin. An unknown
+   count leaves `outlier_score` null.
 3. Call `research_capture` with selected `keys` or `top` after the user chooses
    sources. Poll `research_status`. Queued does not mean captured. Direct podcast
    capture is deferred; saved podcast transcripts can be used.

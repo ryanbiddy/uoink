@@ -219,7 +219,7 @@ def test_capture_entry_points_refresh_the_legacy_item(legacy, entry):
     _load(ROOT / "server.py", {"_handle_extract", "_validate_url_interval"}, scope, class_name="Handler")
     _load(ROOT / "server.py", {"_classify_capture_url", "_normalize_short_video_url",
                                "_is_short_video_url", "_is_youtube_short_url",
-                               "_normalize_playlist_url", "_retry_pending_one"}, scope,
+                               "_normalize_playlist_url", "_retry_pending_one", "_research_library_transcript"}, scope,
           constants={"_CAPTURE_SOURCES", "_PLAYLIST_ID_RE"})
     handler_class = type("Handler", (), {
         name: scope[name] for name in ("_handle_extract", "_handle_extract_any", "_validate_url_interval")})

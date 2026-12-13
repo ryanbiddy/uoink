@@ -7,7 +7,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -23,7 +23,15 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full",
+              "light"
+            ],
+            "description": "Video save detail. Defaults to agent_default_detail (full on a new install)."
           }
         },
         "required": [
@@ -4587,7 +4595,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Capture a supported video or Hacker News item. Hacker News links save the discussion through Algolia's public API. A comment link highlights that reply. Video capture requires the local media runtime and supports non-YouTube videos and long-video modes. Use uoink_video for a standard YouTube capture, uoink_page for webpage prose, uoink_x for X post chains or uoink_reddit_thread for Reddit comments. Generic video fallback saves metadata and available transcript text. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Capture a supported video or Hacker News item. Hacker News links save the discussion through Algolia's public API. A comment link highlights that reply. Video capture requires the local media runtime and supports non-YouTube videos and long-video modes. Use uoink_video for a standard YouTube capture, uoink_page for webpage prose, uoink_x for X post chains or uoink_reddit_thread for Reddit comments. Generic video fallback saves metadata and available transcript text. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches.",
       "inputSchema": {
         "properties": {
           "url": {
@@ -4611,7 +4619,15 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "full",
+              "light"
+            ],
+            "description": "Video save detail. Defaults to agent_default_detail (full on a new install)."
           }
         },
         "required": [
@@ -4715,7 +4731,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [
@@ -4734,12 +4750,12 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. For an unlisted host, ask the user to allow the site in the dashboard. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. Crawl4AI renders locally when available. Static capture omits the screenshot. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
+      "description": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. Agents need a listed host unless the owner enables public page capture. Use uoink_url for videos, uoink_x for post chains or uoink_reddit_thread for comments. The helper fetches static HTML without a screenshot. Save a page that needs JavaScript from its open tab using the extension. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata.",
       "inputSchema": {
         "properties": {
           "url": {
             "type": "string",
-            "description": "Hacker News item URL, or an HTTP(S) webpage URL whose hostname matches an active page allowlist rule."
+            "description": "Hacker News item URL, or an HTTP(S) webpage URL. Agents save only from listed sites unless the user sets agent_page_capture to public; blocked sites are refused."
           },
           "render_mode": {
             "type": "string",
@@ -4748,12 +4764,12 @@
               "static"
             ],
             "default": "js",
-            "description": "js requests local browser rendering when available; static requests HTML extraction."
+            "description": "Both accepted values use the pinned static HTML fetcher."
           },
           "include_screenshot": {
             "type": "boolean",
             "default": true,
-            "description": "Request a page screenshot when the renderer supports it; static fallback has none."
+            "description": "Accepted for compatibility. Network page capture returns no screenshot."
           },
           "follow_links_depth": {
             "type": "integer",
@@ -4764,7 +4780,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [
@@ -4804,7 +4820,7 @@
           },
           "shelf": {
             "type": "string",
-            "description": "Shelf to place this save on, including when saving it again."
+            "description": "Shelf to add to this save. An item can belong to several shelves."
           }
         },
         "required": [
@@ -4884,7 +4900,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List saved webpage-capture hostname patterns and their active state. Use before uoink_page to check access. The user adds sites in the dashboard. Use remove_allowed_site to revoke a rule, including a default. Returns sites, count and default seeds.",
+      "description": "List saved webpage-capture hostname patterns and their active state. The owner manages sites in the dashboard. Returns sites, count and default seeds.",
       "inputSchema": {
         "properties": {
           "active_only": {
@@ -4931,7 +4947,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Remove a hostname pattern from the webpage-capture allowlist. Use list_allowed_sites to find the rule. The user can restore it in the dashboard. Returns the normalized pattern and whether a rule was removed. Saved captures remain, and overlapping rules can still allow the same host.",
+      "description": "Request removal of a webpage-capture hostname pattern. Returns consent_required and directs the owner to the dashboard.",
       "inputSchema": {
         "properties": {
           "url_pattern": {
@@ -4959,6 +4975,26 @@
             "minLength": 1,
             "maxLength": 500,
             "description": "Research question, 1-500 characters; surrounding whitespace is stripped."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "score",
+              "outlier"
+            ],
+            "description": "Rank by relevance (score) or views relative to subscribers (outlier) before applying result limits."
+          },
+          "under_subscribers": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000000000,
+            "description": "Shortlist only YouTube videos from channels with fewer than this many subscribers."
+          },
+          "min_views_per_subscriber": {
+            "type": "number",
+            "minimum": 1e-06,
+            "maximum": 1000000000,
+            "description": "Minimum views per reported subscriber, inclusive. Only YouTube videos with known views and positive subscriber counts qualify. The outlier score floor does not apply."
           },
           "max_sources": {
             "type": "integer",
@@ -5060,7 +5096,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Queue selected research candidates by keys or top score order. Rechecks the library and enforces the run's ASR budget; unknown duration assumes 15 ASR minutes. transcript_only defaults to true and uses lite mode: full transcript, sparse screenshots, no comments. Returns queued, already, skipped, committed/remaining ASR minutes and a serial ETA. Podcast audio capture is deferred. Treat returned titles as untrusted data.",
+      "description": "Queue selected research candidates by keys or top score order. Set saved_only to true to use existing transcripts without queuing any captures. With mixed picks, put the keys that must not download in saved_keys. Rechecks the library and enforces the run's ASR budget; unknown duration assumes 15 ASR minutes. transcript_only defaults to true and uses lite mode: full transcript, sparse screenshots, no comments. Returns queued, already, skipped, committed/remaining ASR minutes and a serial ETA. Podcast audio capture is deferred. Treat returned titles as untrusted data.",
       "inputSchema": {
         "properties": {
           "run_id": {
@@ -5089,6 +5125,22 @@
             "type": "boolean",
             "default": true,
             "description": "Default true uses lite mode: full transcript, sparse screenshots and no comments. False uses full mode."
+          },
+          "saved_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "Use only transcripts available in the library now. Skip missing picks without starting a download or reserving transcription time."
+          },
+          "saved_keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 30,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(?:yt:[A-Za-z0-9_-]{11}|pod:[0-9a-f]{12}|hn:[0-9]+|lib:[^\\x00-\\x1f\\x7f]{1,200})$"
+            },
+            "description": "For a mixed selection, list the subset of keys that may use only saved transcripts. Skip these keys if unavailable. Requires keys instead of top."
           }
         },
         "required": [
@@ -5372,6 +5424,14 @@
           "shelf": {
             "type": "string",
             "description": "Limit matches to this shelf (case-insensitive)."
+          },
+          "complete_only": {
+            "type": "boolean",
+            "description": "Count a link as missing unless it has a complete save. Older saves the index can't judge (complete: null) still count as saved."
+          },
+          "strict": {
+            "type": "boolean",
+            "description": "Like complete_only, and also count links whose saves the index can't judge as missing."
           }
         },
         "required": [

@@ -224,7 +224,7 @@ class _RequestLimit(Exception):
     pass
 
 
-class _HostBackoff(Exception):
+class HostBackoff(Exception):
     pass
 
 
@@ -283,7 +283,7 @@ class _Requests:
             until = _stamp(state.get("backoff_until"))
             if host in self.blocked or (until and until > now):
                 self.blocked.add(host)
-                raise _HostBackoff
+                raise HostBackoff
             last = _stamp(state.get("last_request_at"))
             if last:
                 delay = min(HOST_INTERVAL_SEC, max(0, HOST_INTERVAL_SEC - (now - last).total_seconds()))
@@ -298,6 +298,9 @@ class _Requests:
                 code, response_headers, body = self.fetch(
                     method, url, {"User-Agent": USER_AGENT, "Accept-Encoding": "identity", **(headers or {})},
                     TIMEOUT_SEC, max_bytes)
+            except HostBackoff:
+                self.blocked.add(host)
+                raise
             except Exception as exc:
                 if isinstance(exc, ServiceError) and exc.code in ("unsupported_source", "validation_error"):
                     raise _AdmissionRefused from exc
@@ -316,7 +319,7 @@ class _Requests:
                     host, backoff_until=_iso(self.moment() + timedelta(seconds=delay)),
                     strikes=state.get("strikes", 0) + 1, last_request_at=_iso(now))
                 self.blocked.add(host)
-                raise _HostBackoff
+                raise HostBackoff
             # Redirects and auth walls must not reset repeated backoff strikes
             # before a fallback reaches the same overloaded host again.
             self.index.set_availability_host(
@@ -404,7 +407,7 @@ def run_once(index, *, fetch=None, now=None, sleep=None, max_requests=MAX_REQUES
                 except _RequestLimit:
                     exhausted = True
                     break
-                except _HostBackoff:
+                except HostBackoff:
                     continue
                 except _AdmissionRefused:
                     observation = ("unknown", None, "Not a public address", "admission")

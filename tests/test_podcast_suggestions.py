@@ -56,6 +56,42 @@ def _seed_library(index, root):
     return titles
 
 
+@pytest.mark.parametrize("screen", [
+    "dashboard", "feed", "episodes", "episode", "episode_with_feed", "daily_starts", "artwork",
+])
+def test_podcast_reads_share_the_activity_snapshot_lock(idx, tmp_path, screen):
+    """The dashboard requests Activity and podcast suggestions concurrently.
+
+    Check actual SQL ownership instead of trying to make two sqlite threads
+    deadlock. A Python progress callback runs on the Activity connection.
+    """
+    if screen == "dashboard":
+        _seed_library(idx, tmp_path)
+    reads = []
+    idx._conn.set_trace_callback(lambda sql: reads.append((sql, idx._lock._is_owned())))
+    try:
+        if screen == "dashboard":
+            assert suggestions.readiness(idx)["library_size"] == 6
+        elif screen == "feed":
+            assert podcasts.get_feed(idx, 1) is None
+        elif screen == "episodes":
+            assert podcasts.list_episodes(idx) == []
+        elif screen == "episode":
+            assert podcasts.get_episode(idx, 1) is None
+        elif screen == "episode_with_feed":
+            assert podcasts.get_episode_with_feed(idx, 1) is None
+        elif screen == "artwork":
+            assert podcasts.episode_artwork_url(idx, 1) is None
+        elif screen == "daily_starts":
+            assert podcasts.count_daily_ingest_starts(idx, 1) == 0
+    finally:
+        idx._conn.set_trace_callback(None)
+    if screen == "dashboard":
+        assert any("memory_layer" in sql for sql, _ in reads)
+    assert any(("source_items" if screen == "artwork" else "podcast_") in sql for sql, _ in reads)
+    assert [sql for sql, locked in reads if not locked] == []
+
+
 APPLE_ART = "https://is1-ssl.mzstatic.com/image/thumb/Podcasts/a/160x160bb.jpg"
 
 

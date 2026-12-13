@@ -87,6 +87,15 @@ def test_classifier_video_wins_over_playlist():
     print("ok  watch?v=...&list=... is a single video, not a playlist")
 
 
+def test_page_detection_describes_the_save_before_site_permissions_are_checked():
+    result = server._classify_capture_url("https://science.nasa.gov/moon/formation/")
+    assert result["source"] == "web_page" and result["endpoint"] == "/extract/page"
+    # The URL alone does not say whether the owner requires a site list.
+    note = result["note"].lower()
+    assert "allowed sites" not in note and "allow this site" not in note
+    assert "article" in note and "source link" in note
+
+
 def test_classifier_x_routes_to_text_capture_and_is_honest():
     # M-3: X text/thread capture shipped this release, so the dashboard box
     # must route an X link to /extract/x (the same path the extension uses)
@@ -176,6 +185,8 @@ def test_detect_reports_page_permission_without_capturing(tmp_path, monkeypatch)
 
     idx = index_mod.Index.open(tmp_path / "index.db")
     monkeypatch.setattr(server, "_get_index", lambda: idx)
+    # 3.20: the listed-sites rule is now a setting (default: public pages).
+    monkeypatch.setattr(page_extractor, "_settings_reader", lambda: {"page_capture_sites": "listed"})
     def forbidden(*_args, **_kwargs):
         raise AssertionError("detection must not capture")
     monkeypatch.setattr(page_extractor, "extract_page", forbidden)
@@ -220,10 +231,12 @@ def test_dashboard_detects_and_routes_by_endpoint():
     _assert("runUniversalCapture" in DASHBOARD
             and "universalState.endpoint" in DASHBOARD,
             "dashboard must route the capture off the detected endpoint")
-    # It posts to the endpoint the server handed back, not a hardcoded route,
-    # so it can never drift from detection.
-    _assert("authFetch(universalState.endpoint" in DASHBOARD,
-            "capture must POST to the detected endpoint")
+    # A second paste may change the detector while the first POST is in flight.
+    handler = DASHBOARD.split("async function runUniversalCapture() {", 1)[1].split("\n    }", 1)[0]
+    snapshot = handler.index("const endpoint = universalState.endpoint;")
+    submit = handler.index("data = await authFetch(endpoint, {")
+    _assert(snapshot < submit and 'method: "POST"' in handler[submit:submit + 120],
+            "capture must POST to the detected endpoint saved at submission")
     _assert("feed_url" in DASHBOARD,
             "podcast feed uses the feed_url payload key")
     print("ok  dashboard routes each source to its detected endpoint")
@@ -236,6 +249,22 @@ def test_dashboard_x_video_only_copy_is_honest():
             and "result.note" in DASHBOARD,
             "dashboard must render the server detection note verbatim")
     print("ok  dashboard renders the honest per-source note")
+
+
+def test_sources_and_settings_open_with_one_heading_and_visible_actions():
+    for tab in ("sources", "settings"):
+        start = DASHBOARD.split(f'id="tab-{tab}"', 1)[1]
+        heading = start.split('<div class="page-head">', 1)[1].split("</div>", 1)[0]
+        assert f"<h1>{tab.title()}</h1>" in heading
+        assert 'class="eyebrow"' not in heading
+    sources = DASHBOARD.split('id="tab-sources"', 1)[1].split('id="tab-settings"', 1)[0]
+    assert "capture surfaces" not in sources
+    capture = sources.split('id="universalCapture"', 1)[1].split("</div>", 1)[0]
+    assert 'placeholder="https://…"' in capture
+    assert "YouTube" in capture and "Reddit" in capture and "public web pages" in capture
+    assert "Nothing gets captured until you click Uoink it." in sources
+    assert "25" in sources and "10 starts per UTC day" in sources
+    assert "off by default" in sources
 
 
 def test_new_copy_has_no_em_dashes():

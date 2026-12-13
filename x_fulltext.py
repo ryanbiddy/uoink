@@ -21,7 +21,8 @@ anything that touches a network beyond the source is opt-in):
 3. FxTwitter API v2, a free community service, only when the person turns
    on ``fxtwitter_enrichment_enabled``. It sees the post's ID and the
    computer's IP address. Owned by x_extractor (switch, cache, back-off,
-   named User-Agent).
+   named User-Agent). 3.20: with the switch on, an X post save asks its
+   thread lookup once, which also gives the author's later posts.
 
 Nothing here forges X client headers or uses X's internal web API.
 
@@ -95,13 +96,26 @@ CUT_OFF_MAX_WEIGHT = 300
 _LEADING_MENTIONS_RE = re.compile(r"^(?:@\w{1,15}\s+)+")
 
 
-def looks_cut_off(text: str) -> bool:
+def post_weight(text: str, *, reply: bool = True) -> int:
+    """X's length of a post's own words: entities unescaped (X serves
+    ``&amp;`` for ``&``), the links X appends dropped, and a reply's leading
+    @handles left out, since X does not count those."""
+    body = strip_trailing_links(html.unescape(text or "")).lstrip()
+    if reply:
+        body = _LEADING_MENTIONS_RE.sub("", body)
+    return weighted_length(body) if body else 0
+
+
+def looks_cut_off(text: str, *, reply: bool = True) -> bool:
     """Cheap offline screen for a save that may hold X's cut-off copy. A
     hit is only a reason to ask X (the note_tweet marker decides), so this
     errs on the side of asking. A reply's leading @handles don't count
-    toward X's limit, so they are left out of the length. Text longer than
-    X's cut-off copy is whole, even when it ends in an ellipsis."""
-    body = _LEADING_MENTIONS_RE.sub("", strip_trailing_links(text).lstrip())
+    toward X's limit, so they are left out of the length (``reply=False``
+    counts them, for a post that is not a reply). Text longer than X's
+    cut-off copy is whole, even when it ends in an ellipsis."""
+    body = strip_trailing_links(html.unescape(text or "")).lstrip()
+    if reply:
+        body = _LEADING_MENTIONS_RE.sub("", body)
     if not body:
         return False
     weight = weighted_length(body)

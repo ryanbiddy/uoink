@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from html import unescape
 import re
+from urllib.parse import scheme_chars
 
 import article_extractor
 import page_extractor
@@ -69,7 +70,7 @@ def _http(url: str) -> bool:
 # Each line is read once, left to right; nothing backtracks.
 _TOP_FENCE = re.compile(r"(`{3,}|~{3,})(.*)")
 _CLOSE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*$")
-_ANY_FENCE = re.compile(r"((?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*)(`{3}|~{3})")
+_LIST_MARKER = re.compile(r"(?:[-*+]|\d{1,9}[.)])[ \t]")
 _INFO = re.compile(r"[\w+#.-]{0,30}")
 _TICKS = re.compile(r"`+")
 _BRACKET = re.compile(r"[\[\]]")
@@ -142,13 +143,28 @@ def _has_scheme(token: str) -> bool:
     # newlines dropped, leading spaces and controls stripped.
     value = unescape(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", token))
     value = re.sub(r"[\t\n\r]", "", value).lstrip("".join(map(chr, range(33))))
-    return re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", value) is not None
+    prefix, colon, _ = value.partition(":")
+    return bool(colon and prefix and prefix[0].isascii() and prefix[0].isalpha()
+                and all(ch in scheme_chars for ch in prefix))
+
+
+def _fence_start(line: str) -> int | None:
+    """Consume each quote or list marker once, stopping at the first other token."""
+    pos = 0
+    while pos < len(line):
+        if line[pos] in " \t>":
+            pos += 1
+        elif marker := _LIST_MARKER.match(line, pos):
+            pos = marker.end()
+        else:
+            return pos if line.startswith(("```", "~~~"), pos) else None
+    return None
 
 
 def _sanitize_line(line: str) -> str:
-    fence = _ANY_FENCE.match(line)
-    if fence:
-        line = line[:fence.end(1)] + "\\" + line[fence.end(1):]
+    fence = _fence_start(line)
+    if fence is not None:
+        line = line[:fence] + "\\" + line[fence:]
     spans, loose = _code_spans(line)
     code = [] if "|" in line else spans
     # Edits are (start, text to insert, end of text to drop there).

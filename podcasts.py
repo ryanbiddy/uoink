@@ -178,8 +178,9 @@ def add_feed(idx, feed_url: str, *, poll_interval_min: int = 60,
 
 
 def get_feed(idx, feed_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM podcast_feeds WHERE id=?", (feed_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM podcast_feeds WHERE id=?", (feed_id,)).fetchone()
     return dict(row) if row else None
 
 
@@ -192,6 +193,13 @@ def _episode_date_sql(idx, prefix="") -> str:
 
 
 def list_feeds(idx, *, enabled_only: bool = False) -> list[dict]:
+    # Dashboard suggestions run alongside Activity, which installs a Python
+    # progress handler on this same SQLite connection. Serialize all reads.
+    with idx._lock:
+        return _list_feeds_locked(idx, enabled_only=enabled_only)
+
+
+def _list_feeds_locked(idx, *, enabled_only: bool) -> list[dict]:
     managed = _subscriptions().tables_present(idx._conn)
     sql = (
         "SELECT f.*, e.title AS last_episode_title, e.published_at AS latest_episode_published_at, "
@@ -833,10 +841,11 @@ def list_episodes(idx, *, feed_id: int | None = None,
         params.append(status)
     where_sql = (" WHERE " + " AND ".join(wheres)) if wheres else ""
     params.append(max(1, min(int(limit), 1000)))
-    rows = idx._conn.execute(
-        "SELECT * FROM podcast_episodes" + where_sql +
-        f" ORDER BY {_episode_date_sql(idx)} DESC, id DESC LIMIT ?",
-        params).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT * FROM podcast_episodes" + where_sql +
+            f" ORDER BY {_episode_date_sql(idx)} DESC, id DESC LIMIT ?",
+            params).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -884,15 +893,16 @@ def list_auto_ingest_candidates(
         wheres.append("e.feed_id = ?")
         params.append(int(feed_id))
     requested_limit = max(1, min(int(limit), 50))
-    rows = idx._conn.execute(
-        "SELECT e.*, f.title AS podcast_title, f.feed_url "
-        "FROM podcast_episodes e "
-        "JOIN podcast_feeds f ON f.id=e.feed_id "
-        "WHERE " + " AND ".join(wheres) + " "
-        "ORDER BY CASE WHEN e.status='new' THEN 1 ELSE 0 END, "
-        f"{_episode_date_sql(idx, 'e.')} DESC, e.id DESC",
-        params,
-    ).fetchall()
+    with idx._lock:
+        rows = idx._conn.execute(
+            "SELECT e.*, f.title AS podcast_title, f.feed_url "
+            "FROM podcast_episodes e "
+            "JOIN podcast_feeds f ON f.id=e.feed_id "
+            "WHERE " + " AND ".join(wheres) + " "
+            "ORDER BY CASE WHEN e.status='new' THEN 1 ELSE 0 END, "
+            f"{_episode_date_sql(idx, 'e.')} DESC, e.id DESC",
+            params,
+        ).fetchall()
     shaped = [dict(row) for row in rows]
     selected: list[dict] = []
     starts_by_feed: dict[int, int] = {}
@@ -920,22 +930,23 @@ def count_daily_ingest_starts(
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     day = current.astimezone(timezone.utc).date().isoformat()
-    row = idx._conn.execute(
-        "SELECT COUNT(DISTINCT e.id) "
-        "FROM podcast_episodes e "
-        "WHERE e.feed_id=? AND ("
-        "  substr(coalesce(e.audio_downloaded_at, ''), 1, 10)=? "
-        "  OR substr(coalesce(e.transcript_finished_at, ''), 1, 10)=? "
-        "  OR EXISTS ("
-        "    SELECT 1 FROM jobs j "
-        "    WHERE j.kind='podcast_transcribe' "
-        "      AND substr(j.updated_at, 1, 10)=? "
-        "      AND json_valid(j.metadata_json) "
-        "      AND CAST(json_extract(j.metadata_json, '$.episode_id') AS INTEGER)=e.id"
-        "  )"
-        ")",
-        (int(feed_id), day, day, day),
-    ).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT COUNT(DISTINCT e.id) "
+            "FROM podcast_episodes e "
+            "WHERE e.feed_id=? AND ("
+            "  substr(coalesce(e.audio_downloaded_at, ''), 1, 10)=? "
+            "  OR substr(coalesce(e.transcript_finished_at, ''), 1, 10)=? "
+            "  OR EXISTS ("
+            "    SELECT 1 FROM jobs j "
+            "    WHERE j.kind='podcast_transcribe' "
+            "      AND substr(j.updated_at, 1, 10)=? "
+            "      AND json_valid(j.metadata_json) "
+            "      AND CAST(json_extract(j.metadata_json, '$.episode_id') AS INTEGER)=e.id"
+            "  )"
+            ")",
+            (int(feed_id), day, day, day),
+        ).fetchone()
     return int(row[0]) if row else 0
 
 
@@ -955,7 +966,11 @@ def repair_stranded_auto_ingest(
     enlarge or replace it, so ``dry_run`` is forced on.
     """
     with idx._lock:
-        managed = _subscriptions().tables_present(idx._conn)
+        return _repair_stranded_locked(idx, feed_id=feed_id, dry_run=dry_run, now=now)
+
+
+def _repair_stranded_locked(idx, *, feed_id, dry_run, now):
+    managed = _subscriptions().tables_present(idx._conn)
     if managed:
         dry_run = True
     params: list[Any] = []
@@ -1048,9 +1063,10 @@ def repair_stranded_auto_ingest(
 
 
 def get_episode(idx, episode_id: int) -> dict | None:
-    row = idx._conn.execute(
-        "SELECT * FROM podcast_episodes WHERE id=?",
-        (episode_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT * FROM podcast_episodes WHERE id=?",
+            (episode_id,)).fetchone()
     return dict(row) if row else None
 
 
@@ -1149,11 +1165,12 @@ def find_feed_episode(idx, feed_id: int, *, audio_url=None, title=None,
 
 def get_episode_with_feed(idx, episode_id: int) -> dict | None:
     """Return one episode together with the feed fields needed to publish it."""
-    row = idx._conn.execute(
-        "SELECT e.*, f.feed_url, f.title AS podcast_title, "
-        "f.homepage AS podcast_homepage "
-        "FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id "
-        "WHERE e.id=?", (episode_id,)).fetchone()
+    with idx._lock:
+        row = idx._conn.execute(
+            "SELECT e.*, f.feed_url, f.title AS podcast_title, "
+            "f.homepage AS podcast_homepage "
+            "FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id "
+            "WHERE e.id=?", (episode_id,)).fetchone()
     return dict(row) if row else None
 
 
@@ -1277,11 +1294,12 @@ def repair_feed_titles(idx, *, data_root: Path | None = None) -> None:
 
 def episode_artwork_url(idx, episode_id: int) -> str | None:
     """Reuse artwork from the feed snapshot; no extra feed fetch per episode."""
-    if not _subscriptions().tables_present(idx._conn):
-        return None
-    row = idx._conn.execute(
-        "SELECT metadata_json FROM source_items WHERE legacy_episode_id=? LIMIT 1",
-        (episode_id,)).fetchone()
+    with idx._lock:
+        if not _subscriptions().tables_present(idx._conn):
+            return None
+        row = idx._conn.execute(
+            "SELECT metadata_json FROM source_items WHERE legacy_episode_id=? LIMIT 1",
+            (episode_id,)).fetchone()
     try:
         metadata = json.loads(row[0] or "{}") if row else {}
         return _subscriptions()._http_link(metadata.get("artwork_url"))
@@ -1453,9 +1471,10 @@ def _check_corpus_identity(idx, existing: dict | None, row: dict, video_id: str)
         return
     feed_key, guid, capture_key = _episode_full_identity(row)
     episode_id = row.get("id")
-    reason = _subscriptions().podcast_identity_conflict(
-        idx._conn, dict(existing), feed_key, guid, capture_key,
-        episode_id=int(episode_id) if isinstance(episode_id, int) else None)
+    with idx._lock:
+        reason = _subscriptions().podcast_identity_conflict(
+            idx._conn, dict(existing), feed_key, guid, capture_key,
+            episode_id=int(episode_id) if isinstance(episode_id, int) else None)
     if reason:
         raise CorpusIdentityConflict(
             f"corpus id {video_id}: {reason}; refusing to overwrite or link")
@@ -1812,10 +1831,12 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
     # those exact bytes on the ticket, and recheck them under the fence
     # before building or replacing files and again inside publication.
     import library_media as _media_fence  # noqa: WPS433 -- lazy: keeps module import graph unchanged
+    with idx._lock:
+        media_ready = _media_fence.schema_ready(idx._conn)
     ticket = (idx.begin_media_publication(
                   video_id, folder=folder, root=root,
                   input_files={transcript_path: transcript_bytes})
-              if _media_fence.schema_ready(idx._conn) else None)
+              if media_ready else None)
     if ticket is not None:
         with _media_fence.publication_storage(root):
             _media_fence.require_unchanged_input_bytes(transcript_path, transcript_bytes)
@@ -1868,6 +1889,7 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
         "metadata_json": json.dumps({
             "url": source_url, "platform": "podcast",
             "content_type": "episode",
+            "has_transcript_words": bool(segments),
             "duration_seconds": row.get("duration_seconds"),
             "upload_date": row.get("published_at"),
             "podcast_title": podcast_title,
@@ -1969,7 +1991,7 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
         "media_depth": media_block,
     }
     sidecar_bytes = (json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    if _media_mod.schema_ready(idx._conn):
+    if media_ready:
         # BC-2/BD-04/BC-3d: one complete publication operation. The
         # ownership ticket was minted after the transcript bytes were
         # consumed; those exact bytes are rechecked here so a newer owner
@@ -1989,9 +2011,10 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
         idx.upsert_yoink(record, content=markdown)
         materialized = None
         try:
-            materialized = idx._conn.execute(
-                "SELECT 1 FROM media_depth WHERE video_id=?", (video_id,)
-            ).fetchone()
+            with idx._lock:
+                materialized = idx._conn.execute(
+                    "SELECT 1 FROM media_depth WHERE video_id=?", (video_id,)
+                ).fetchone()
         except sqlite3.Error:
             materialized = None
         if materialized is None:
@@ -2034,19 +2057,20 @@ def reconcile_episode_corpus_links(
     after corpus upsert but before ``yoink_video_id`` is stored. With ``repair``
     enabled, the normal idempotent bridge is run again for every loadable item.
     """
-    corpus_ids = {
-        str(row["video_id"])
-        for row in idx._conn.execute(
-            "SELECT video_id FROM yoinks "
-            "WHERE platform='podcast' AND source_type='episode'"
+    with idx._lock:
+        corpus_ids = {
+            str(row["video_id"])
+            for row in idx._conn.execute(
+                "SELECT video_id FROM yoinks "
+                "WHERE platform='podcast' AND source_type='episode'"
+            ).fetchall()
+        }
+        episode_rows = idx._conn.execute(
+            "SELECT e.*, f.feed_url, f.title AS podcast_title, "
+            "f.homepage AS podcast_homepage "
+            "FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id "
+            "WHERE e.yoink_video_id IS NULL ORDER BY e.id"
         ).fetchall()
-    }
-    episode_rows = idx._conn.execute(
-        "SELECT e.*, f.feed_url, f.title AS podcast_title, "
-        "f.homepage AS podcast_homepage "
-        "FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id "
-        "WHERE e.yoink_video_id IS NULL ORDER BY e.id"
-    ).fetchall()
     items: list[dict] = []
     repaired = 0
     for raw in episode_rows:

@@ -130,6 +130,8 @@ def helper(surface_code):
             latest_schema_version=lambda: 3,
             schema_migration_status=Mock(return_value={"pending": False})),
         "_helper_health_status": Mock(return_value={"ok": True}),
+        "_get_youtube_pacer": lambda: SimpleNamespace(status=lambda: {
+            "gap_seconds": 60, "reason": "pace", "next_allowed_at": 0, "until": None, "hits": 0}),
         "_youtube_bot_check_status": lambda: {"active": False, "until": None, "hits": 0, "seconds_left": 0},
         "_doctor_heartbeat": Mock(return_value={"stale": False}),
         "_mcp_stdio_selfcheck": Mock(return_value={"ok": True}),
@@ -545,6 +547,7 @@ def test_health_preserves_counts_and_readiness_without_paths_or_key_flags(
     assert payload["output_root_fallback"] is True
     assert payload["whisperx_available"] is True
     assert payload["whisperx_model_loaded"] is False
+    assert payload["youtube_pacer"]["gap_seconds"] == 60
     assert payload["heartbeat"]["counts"]["polls_ok"] == 2
     assert payload["heartbeat"]["freshness"]["state"] == "fresh"
     assert payload["library"]["apply_enabled"] is True

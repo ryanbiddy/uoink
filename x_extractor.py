@@ -15,9 +15,13 @@ a yoink with source_type='x_thread'.
 Honest scope, stated rather than papered over: the syndication endpoint
 serves one post at a time and only links UPWARD (each post names its
 parent). Starting from the shared URL we walk the author's own chain to
-the root; posts BELOW the shared one are not reachable without
-authenticated GraphQL, so a thread captured from its first post yields
-that post only. The markdown says what was captured.
+the root; posts BELOW the shared one are not reachable from X's public
+endpoint. 3.20: with the additional whole-thread opt-in, one request to FxTwitter's
+thread lookup (/2/thread/<id>) returns the author's own thread around the
+shared post, so a thread saved from its first post also gets the later
+posts, and every post's full text. With the switch off, a thread captured
+from its first post yields that post only, and the save says so
+(``later_posts_checked`` false). The markdown says what was captured.
 
 fetch is separated from parse/walk/render so everything below the network
 is unit-testable against fixtures. Transport (HTTP route + flag gate) is
@@ -43,6 +47,11 @@ from uoink_core import x_evidence
 SOURCE_TYPE = "x_thread"
 SYNDICATION_URL = "https://cdn.syndication.twimg.com/tweet-result"
 FXTWITTER_STATUS_URL = "https://api.fxtwitter.com/2/status/{tweet_id}"
+# These X page aliases must never fall through to the generic page probe.
+X_PAGE_HOSTS = ("x.com", "twitter.com", "fixupx.com", "fxtwitter.com", "vxtwitter.com")
+# FxEmbed API v2 "Get unrolled thread": the post plus the author's own
+# thread around it, each entry shaped like a /2/status answer.
+FXTWITTER_THREAD_URL = "https://api.fxtwitter.com/2/thread/{tweet_id}"
 # The endpoint answers this UA reliably; same choice yt-dlp ships.
 USER_AGENT = "Googlebot"
 DOM_PROVIDER = "X page"  # text the extension read from the person's open X tab
@@ -59,6 +68,8 @@ def _app_version() -> str:
 # FxTwitter's docs ask callers to name themselves.
 FXTWITTER_USER_AGENT = f"Uoink/{_app_version()} (+https://uoink.app)"
 MAX_THREAD_HOPS = 25  # ancestor cap so a hostile chain can't loop us
+MAX_LATER_POSTS = 100  # later posts kept from one FxTwitter thread answer
+MAX_THREAD_ENTRIES = 250  # entries read from one FxTwitter thread answer
 # The whole walk up a chain gets this long. Each request also has its own
 # timeout, but 25 slow hops could otherwise hold a save for many minutes.
 CHAIN_TIME_BUDGET_SEC = 60
@@ -207,12 +218,13 @@ def fetch_syndication_json(tweet_id: str, *, timeout: int = 20) -> dict:
             raise XFetchError(
                 "X returned 404 for this post. That can mean deleted, "
                 "protected account, or X refusing the public endpoint "
-                "right now. Nothing was saved.", "gone")
+                "right now. Nothing was saved.", "unavailable")
         if e.code == 429:
             raise XFetchError("X is rate-limiting (429). Wait a minute and "
                               "try again.", "rate_limited",
                               x_fulltext._retry_after(e.headers))
-        raise XFetchError(f"X returned HTTP {e.code}.", "unavailable")
+        kind = {408: "network", 500: "busy", 502: "busy", 503: "busy", 504: "busy"}.get(e.code, "unavailable")
+        raise XFetchError(f"X returned HTTP {e.code}.", kind)
     except urllib.error.URLError as e:
         raise XFetchError(f"Couldn't reach X: {e.reason}", "network")
     except (TimeoutError, OSError) as e:
@@ -263,6 +275,8 @@ def complete_payload(data: dict, tweet_id: str, *, timeout: int = 20,
         except XFetchError as exc:
             data = _merge_full_text(data, None, "FxTwitter", failure=_fxtwitter_failure(exc))
         else:
+            if not _same_account(status, *_x_author(data)):
+                status = None
             data = _merge_full_text(data, status, "FxTwitter")
     return data
 
@@ -362,15 +376,16 @@ _fx_clock = time.monotonic  # tests move it forward instead of waiting
 # registers a reader of fxtwitter_enrichment_enabled at import. Unset (or a
 # reader that fails) means off, so nothing reaches FxTwitter by accident.
 _fxtwitter_gate = None
+_fxtwitter_thread_gate = None
 
 
-def set_fxtwitter_gate(gate) -> None:
-    global _fxtwitter_gate
-    _fxtwitter_gate = gate
+def set_fxtwitter_gate(gate, thread_gate=None) -> None:
+    global _fxtwitter_gate, _fxtwitter_thread_gate
+    _fxtwitter_gate, _fxtwitter_thread_gate = gate, thread_gate
 
 
-def fxtwitter_allowed() -> bool:
-    gate = _fxtwitter_gate
+def fxtwitter_allowed(*, thread=False) -> bool:
+    gate = _fxtwitter_thread_gate if thread else _fxtwitter_gate
     if gate is None:
         return False
     try:
@@ -400,26 +415,31 @@ def _fx_backoff(retry_after: float | None = None) -> float:
         return wait
 
 
-def fetch_fxtwitter_status(tweet_id: str, *, timeout: int = 20) -> dict:
+def fetch_fxtwitter_status(tweet_id: str, *, timeout: int = 20, thread: bool = False):
     """The FxTwitter v2 ``status`` object for one post. The one place Uoink
     contacts FxTwitter: it reads the user's switch first, every time, so a
     caller that passed ``fxtwitter=True`` a while ago still stops the moment
     the switch goes off. Raises XFetchError: disabled (switch off),
-    rate_limited (also while cooling down), gone, unavailable, network."""
-    if not fxtwitter_allowed():
+    rate_limited (also while cooling down), gone, unavailable, network.
+
+    ``thread`` (3.20, use fetch_fxtwitter_thread) asks FxTwitter's thread
+    lookup instead and answers with the list of status records it gives."""
+    if not fxtwitter_allowed() or (thread and not fxtwitter_allowed(thread=True)):
         raise XFetchError(FXTWITTER_SWITCHED_OFF, "disabled")
     if not is_post_id(tweet_id):
         raise XFetchError("That isn't an X post id.", "unavailable")
     tweet_id = str(int(tweet_id))
+    key = f"thread:{tweet_id}" if thread else tweet_id
     now = _fx_clock()
     with _fx_lock:
-        cached = _fx_state["cache"].get(tweet_id)
+        cached = _fx_state["cache"].get(key)
         if cached and now - cached[0] < FXTWITTER_CACHE_SEC:
             return copy.deepcopy(cached[1])
         if now < _fx_state["cooldown_until"]:
             raise XFetchError("FxTwitter asked Uoink to slow down. Try again in a few minutes.",
                               "rate_limited", _fx_state["cooldown_until"] - now)
-    req = urllib.request.Request(FXTWITTER_STATUS_URL.format(tweet_id=tweet_id), headers={
+    template = FXTWITTER_THREAD_URL if thread else FXTWITTER_STATUS_URL
+    req = urllib.request.Request(template.format(tweet_id=tweet_id), headers={
         "User-Agent": FXTWITTER_USER_AGENT, "Accept": "application/json"})
     try:
         with _urlopen(req, timeout) as resp:
@@ -447,13 +467,277 @@ def fetch_fxtwitter_status(tweet_id: str, *, timeout: int = 20) -> dict:
                           "gone" if code in (401, 404) else "unavailable")
     if status.get("type") == "tombstone":
         raise XFetchError("FxTwitter says this post is unavailable.", "gone")
+    if thread:
+        # 3.20 review: a thread answer is someone else's data. Only entries
+        # with a clean shape are kept, and the list is cached only under its
+        # own key. A post joins the shared status cache only after
+        # collect_thread checked it against X's own copy (_seed_status_cache).
+        posts = _thread_posts(payload, tweet_id)
+        if not posts:  # nothing usable: not cached, so a later save asks again
+            raise XFetchError("FxTwitter has no readable copy of this thread.", "unavailable")
+        with _fx_lock:
+            _fx_state["strikes"] = 0
+            _fx_cache_put(key, posts)
+        return copy.deepcopy(posts)
+    clean = _clean_thread_entry(status)
+    if clean is None or clean["id"] != tweet_id:
+        raise XFetchError("FxTwitter has no readable copy of this post.", "unavailable")
     with _fx_lock:
         _fx_state["strikes"] = 0
-        cache = _fx_state["cache"]
-        cache[tweet_id] = (_fx_clock(), copy.deepcopy(status))
-        while len(cache) > FXTWITTER_CACHE_MAX:
-            cache.pop(next(iter(cache)))
-    return status
+        _fx_cache_put(tweet_id, clean)
+    return clean
+
+
+def _fx_cache_put(key: str, value) -> None:
+    """Call with _fx_lock held."""
+    cache = _fx_state["cache"]
+    cache[key] = (_fx_clock(), copy.deepcopy(value))
+    while len(cache) > FXTWITTER_CACHE_MAX:
+        cache.pop(next(iter(cache)))
+
+
+def _seed_status_cache(posts: list[dict]) -> None:
+    """Cache thread posts collect_thread checked against X's own copy, so
+    completing those posts needs no second request."""
+    with _fx_lock:
+        for post in posts:
+            _fx_cache_put(post["id"], post)
+
+
+MAX_POST_TEXT_CHARS = 30000  # X's longest posts are 25,000 characters
+_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+
+
+def _clean_post_id(value) -> str | None:
+    text = str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    return str(int(text)) if is_post_id(text) and 1 <= len(str(int(text))) <= 20 else None
+
+
+_BODY_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
+
+
+def _thread_body(value):
+    if isinstance(value, str) and len(value) <= MAX_POST_TEXT_CHARS:
+        return _BODY_CONTROLS.sub("", value)
+    return None
+
+
+def _thread_label(value, limit):
+    if not isinstance(value, str):
+        return ""
+    return _BODY_CONTROLS.sub("", x_evidence._one_line(value[:limit]))
+
+
+def _thread_url(value):
+    url = x_evidence.safe_url(value)
+    return url if url and not _BODY_CONTROLS.search(url) else None
+
+
+def _thread_media(media):
+    """Keep the bounded descriptors used to render photos and select videos."""
+    clean = {}
+    for group in ("photos", "videos", "all"):
+        values = media.get(group)
+        if not isinstance(values, list):
+            continue
+        items = []
+        for item in values[:16]:
+            if not isinstance(item, dict):
+                continue
+            out = {}
+            if item.get("type") in ("photo", "video", "gif", "animated_gif"):
+                out["type"] = item["type"]
+            for key in ("url", "thumbnail_url", "poster", "media_url_https"):
+                url = _thread_url(item.get(key))
+                if url:
+                    out[key] = url
+            for key in ("alt_text", "altText", "alt"):
+                if isinstance(item.get(key), str):
+                    out["alt_text"] = _thread_label(item[key], 1000)
+                    break
+            variants = item.get("variants") or item.get("formats")
+            if isinstance(variants, list):
+                out["variants"] = [{"url": url} for v in variants[:32] if isinstance(v, dict)
+                                   and (url := _thread_url(v.get("url") or v.get("src")))]
+            if out:
+                items.append(out)
+        if items:
+            clean[group] = items
+    return clean
+
+
+def _thread_article(article):
+    """Keep just the Draft.js fields used by the Article renderer."""
+    if not isinstance(article, dict) or not isinstance(article.get("content"), dict):
+        return None
+    content = article["content"]
+    blocks = content.get("blocks")
+    if not isinstance(blocks, list) or len(blocks) > 4096:
+        return None
+    clean_blocks = []
+    for block in blocks:
+        if not isinstance(block, dict) or (text := _thread_body(block.get("text"))) is None:
+            return None  # an incomplete Article must not be saved as whole
+        ranges = block.get("entityRanges")
+        clean_ranges = []
+        if isinstance(ranges, list):
+            for span in ranges[:256]:
+                if not isinstance(span, dict) or _clean_post_id(span.get("key")) is None:
+                    continue
+                if all(type(span.get(k)) is int and 0 <= span[k] <= 65536 for k in ("offset", "length")):
+                    clean_ranges.append({"key": _clean_post_id(span["key"]), "offset": span["offset"],
+                                         "length": span["length"]})
+        clean_blocks.append({"type": _thread_label(block.get("type"), 32), "text": text, "entityRanges": clean_ranges})
+    entities = {}
+    raw = content.get("entityMap")
+    if isinstance(raw, list):
+        raw = {str(e["key"]): e.get("value") for e in raw if isinstance(e, dict)
+               and _clean_post_id(e.get("key")) is not None}
+    for key, value in raw.items() if isinstance(raw, dict) else ():
+        key = _clean_post_id(key)
+        if key is None or not isinstance(value, dict):
+            continue
+        kind = value.get("type")
+        data = value.get("data")
+        data = data if isinstance(data, dict) else {}
+        if kind == "LINK" and (url := _thread_url(data.get("url"))):
+            fields = {"url": url}
+        elif kind == "TWEET" and (post_id := _clean_post_id(data.get("tweetId"))):
+            fields = {"tweetId": post_id}
+        elif kind == "MEDIA" and isinstance(data.get("mediaItems"), list):
+            fields = {"mediaItems": [{"mediaId": ident} for item in data["mediaItems"][:32]
+                                     if isinstance(item, dict) and (ident := _clean_post_id(item.get("mediaId")))]}
+        elif kind == "DIVIDER":
+            fields = {}
+        else:
+            continue
+        entities[key] = {"type": kind, "data": fields}
+    media = []
+    source = article.get("media_entities")
+    for item in source[:256] if isinstance(source, list) else ():
+        if not isinstance(item, dict) or not (ident := _clean_post_id(item.get("media_id"))):
+            continue
+        info = item.get("media_info")
+        if not isinstance(info, dict):
+            continue
+        photo = _thread_url(info.get("original_img_url"))
+        preview = info.get("preview_image")
+        if not photo and isinstance(preview, dict):
+            photo = _thread_url(preview.get("original_img_url"))
+        descriptor = {"__typename": "ApiVideo" if info.get("__typename") == "ApiVideo" else "ApiImage",
+                      "original_img_url": photo}
+        variants = info.get("variants")
+        if isinstance(variants, list):
+            descriptor["variants"] = []
+            for variant in variants[:32]:
+                if not isinstance(variant, dict) or variant.get("content_type") != "video/mp4":
+                    continue
+                url = _thread_url(variant.get("url"))
+                if url:
+                    rate = variant.get("bit_rate") or variant.get("bitrate")
+                    descriptor["variants"].append({"url": url, "content_type": "video/mp4",
+                                                   "bit_rate": rate if type(rate) is int and 0 <= rate < 2**63 else 0})
+        media.append({"media_id": ident, "media_info": descriptor})
+    return {"rest_id": _clean_post_id(article.get("rest_id") or article.get("id")),
+            "title": _thread_label(article.get("title"), 200), "created_at": _thread_label(article.get("created_at"), 64),
+            "preview_text": _thread_label(article.get("preview_text"), 1000),
+            "content": {"blocks": clean_blocks, "entityMap": entities}, "media_entities": media}
+
+
+def _clean_thread_entry(entry, *, include_quote=True) -> dict | None:
+    """Build one status from validated fields. Nested records never pass through."""
+    if not isinstance(entry, dict) or entry.get("type") not in (None, "status"):
+        return None
+    post_id = _clean_post_id(entry.get("id"))
+    if post_id is None or ("id_str" in entry and _clean_post_id(entry["id_str"]) != post_id):
+        return None
+    author = entry.get("author")
+    if not isinstance(author, dict):
+        return None
+    handle = author.get("screen_name")
+    if not isinstance(handle, str) or not _HANDLE_RE.fullmatch(handle):
+        return None
+    identity = {"screen_name": handle, "name": _thread_label(author.get("name"), 200)}
+    if author.get("id") is not None:
+        account_id = _clean_post_id(author["id"])
+        if account_id is None:
+            return None
+        identity["id"] = account_id
+    text = _thread_body(entry.get("text"))
+    if text is None:
+        return None
+    clean = {"id": post_id, "id_str": post_id, "text": text, "author": identity,
+             "url": f"https://x.com/{handle}/status/{post_id}", "replying_to": None}
+    replying = entry.get("replying_to")
+    if replying is not None:
+        if not isinstance(replying, dict):
+            return None
+        parent = _clean_post_id(replying.get("status"))
+        parent_handle = replying.get("screen_name", "")
+        if parent is None or not isinstance(parent_handle, str) or (parent_handle and not _HANDLE_RE.fullmatch(parent_handle)):
+            return None
+        clean["replying_to"] = {"status": parent, "screen_name": parent_handle}
+    for key in ("raw_text", "note_tweet"):
+        value = entry.get(key)
+        body = _thread_body(value.get("text")) if isinstance(value, dict) else None
+        if body is not None:
+            clean[key] = {"text": body}
+        elif key == "raw_text" and value is not None:
+            return None
+    raw = entry.get("raw_text") or {}
+    if isinstance(raw.get("facets"), list):
+        facets = []
+        for facet in raw["facets"][:100]:
+            if not isinstance(facet, dict):
+                continue
+            original = _thread_url(facet.get("original"))
+            replacement = _thread_url(facet.get("replacement"))
+            if original and replacement:
+                facets.append({"original": original, "replacement": replacement})
+        if facets:
+            clean["raw_text"]["facets"] = facets
+    if entry.get("truncated") is True:
+        clean["truncated"] = True
+    if created := _thread_label(entry.get("created_at"), 64):
+        clean["created_at"] = created
+    for key in x_evidence.METRICS:
+        count = entry.get(key)
+        if type(count) is int and 0 <= count < 2**63:
+            clean[key] = count
+    if isinstance(entry.get("media"), dict):
+        clean["media"] = _thread_media(entry["media"])
+    if article := _thread_article(entry.get("article")):
+        clean["article"] = article
+    if include_quote:
+        quote = _clean_thread_entry(entry.get("quote") or entry.get("quoted_tweet"), include_quote=False)
+        if quote:
+            clean["quote"] = quote
+    return clean
+
+
+def _thread_posts(payload: dict, tweet_id: str) -> list[dict]:
+    """The clean X status records of a thread answer, each once, the
+    answer's own status first (so no entry can stand in for it)."""
+    entries = payload.get("thread") if isinstance(payload.get("thread"), list) else []
+    focal = _clean_thread_entry(payload.get("status"))
+    if not focal or focal["id"] != tweet_id:
+        return []
+    posts, seen = [focal], {tweet_id}
+    for entry in entries[:MAX_THREAD_ENTRIES]:
+        clean = _clean_thread_entry(entry)
+        if clean is None or clean["id"] in seen:
+            continue
+        seen.add(clean["id"])
+        posts.append(clean)
+    return posts
+
+
+def fetch_fxtwitter_thread(tweet_id: str, *, timeout: int = 20) -> list[dict]:
+    """The author's own thread around one post, from FxTwitter's thread
+    lookup (FxEmbed API v2 /2/thread): the X status records it lists, the
+    post itself included. One request through fetch_fxtwitter_status, so
+    the same switch, cache and cool-down apply. Raises XFetchError."""
+    return fetch_fxtwitter_status(tweet_id, timeout=timeout, thread=True)
 
 
 def fetch_fxtwitter_status_json(tweet_id: str, *, timeout: int = 20) -> dict | None:
@@ -503,39 +787,133 @@ def _merge_full_text(syndication: dict, status: dict | None, provider: str, *,
     return enriched
 
 
-def _shape_tweet(payload: dict) -> dict:
-    if not isinstance(payload, dict):
-        raise ValueError("Unexpected X response shape.")
-    evidence = x_evidence.sanitize_urls(payload.get("_uoink_x_evidence")) or x_evidence.shape(payload)
+def _tweet_from_evidence(evidence: dict, *, full_text_source=None, parent_payload=None) -> dict:
     return {
         "id": evidence["id"],
         "author_name": evidence["author"]["name"] or "Unknown",
         "author_handle": evidence["author"]["handle"] or "",
         "text": evidence["text"],
-        "created_at": payload.get("created_at") or "",
+        "created_at": evidence.get("created_at") or "",
         "in_reply_to_id": evidence["in_reply_to_id"],
-        "in_reply_to_handle": evidence["in_reply_to_handle"].strip(),
+        "in_reply_to_handle": (evidence["in_reply_to_handle"] or "").strip(),
         "photo_count": sum(m["type"] == "photo" for m in evidence["media"]),
         "has_video": any(m["type"] in {"video", "gif"} for m in evidence["media"]),
         "evidence": evidence,
-        "full_text_source": payload.get("_uoink_full_text_source"),
-        "parent_payload": payload.get("parent") if isinstance(payload.get("parent"), dict) else None,
+        "full_text_source": full_text_source,
+        "parent_payload": parent_payload,
     }
 
 
+def _shape_tweet(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected X response shape.")
+    evidence = x_evidence.sanitize_urls(payload.get("_uoink_x_evidence")) or x_evidence.shape(payload)
+    tweet = _tweet_from_evidence(
+        evidence, full_text_source=payload.get("_uoink_full_text_source"),
+        parent_payload=payload.get("parent") if isinstance(payload.get("parent"), dict) else None)
+    tweet["created_at"] = payload.get("created_at") or ""
+    return tweet
+
+
+def _thread_tweet(status: dict) -> dict:
+    """A post from FxTwitter's thread answer, shaped like a walked post."""
+    return _shape_tweet(dict(status, _uoink_x_evidence=x_evidence.shape(status, "FxTwitter"),
+                             _uoink_full_text_source=_FULL_TEXT_SOURCE["FxTwitter"]))
+
+
+# Why an upward walk stopped that the thread answer can make up for.
+_THREAD_FILLS = frozenset({CHAIN_TIME_LIMIT_REASON, "unavailable or request failed",
+                           "unavailable or invalid response"})
+# With whole-thread consent, callers can still restrict lookup to cut posts and Articles.
+THREAD_LOOKUP_ON_EVERY_SAVE = True
+# X cuts a long post near 275 weighted characters (real cut copies measured
+# 276 and 278). A parent X embeds without its long-post marker is asked for
+# by id only inside this narrow band, so most finished posts cost nothing.
+EMBEDDED_CUT_MIN_WEIGHT = 268
+
+
+def _x_author(payload: dict) -> tuple[str, str]:
+    """(handle, account id) exactly as X's own copy names the author."""
+    user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+    return str(user.get("screen_name") or ""), str(user.get("id_str") or user.get("id") or "")
+
+
+def _same_account(post: dict, handle: str, account_id: str) -> bool:
+    """A thread entry is by the author X named: the same handle, spelled the
+    same way, and the same account id when X gives one."""
+    author = post.get("author") if isinstance(post, dict) else None
+    if not isinstance(author, dict) or not handle or author.get("screen_name") != handle:
+        return False
+    other = _clean_post_id(author.get("id")) if author.get("id") is not None else None
+    return not account_id or (other is not None and other == _clean_post_id(account_id))
+
+
+def _embedded_parent_may_be_cut(payload: dict) -> bool:
+    """X embeds a parent without its long-post marker. True when it or the
+    post it quotes may still be X's cut copy, so it is worth asking for."""
+    quote = payload.get("quoted_tweet") if isinstance(payload.get("quoted_tweet"), dict) else None
+    if quote and (quote.get("note_tweet") or x_fulltext.looks_cut_off(str(quote.get("text") or ""), reply=False)):
+        return True
+    text = str(payload.get("text") or "")
+    reply = bool(payload.get("in_reply_to_status_id_str"))
+    return (x_fulltext.looks_cut_off(text, reply=reply)
+            and x_fulltext.post_weight(text, reply=reply) >= EMBEDDED_CUT_MIN_WEIGHT)
+
+
 def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement=None,
-                   fxtwitter: bool = False, dom_post: dict | None = None) -> list[dict]:
+                   fxtwitter: bool = False, dom_post: dict | None = None,
+                   report: dict | None = None) -> list[dict]:
     """Fetch the shared post, then walk the author's own reply chain upward
     to the root (or MAX_THREAD_HOPS). Returns tweets in reading order,
     root first. Uses the embedded `parent` payload when the endpoint
     includes it, refetching by id otherwise. A missing ancestor stops the
     walk without failing the capture: you still get everything below it.
-    ``dom_post`` (the open tab's text) only ever applies to the shared post."""
+    ``dom_post`` (the open tab's text) only ever applies to the shared post.
+
+    With enrichment and whole-thread lookup on, one FxTwitter thread lookup for
+    the shared post adds the author's later posts in the thread, fills in
+    earlier posts X would not serve in time, and gives the full text of
+    every post. Only entries by the account X names are used.
+    ``report`` (a dict) receives ``later_posts_checked``, ``later_posts_left_out``,
+    ``fxtwitter_thread`` (what the thread lookup did) and ``time_left``."""
     deadline = _chain_clock() + CHAIN_TIME_BUDGET_SEC
+    thread = {"posts": None, "status": None}
 
     def left(cap=timeout):
         """Seconds the next request may take: never past the chain budget."""
         return min(cap, max(1, int(deadline - _chain_clock())))
+
+    def read_thread(data):
+        """One FxTwitter thread lookup, after X answered for the shared post.
+        Entries not by the account X names are dropped; the rest are cached."""
+        if thread["status"] is not None:
+            return
+        shared = x_evidence.shape(data)
+        if not fxtwitter_allowed(thread=True) or (
+                not THREAD_LOOKUP_ON_EVERY_SAVE and not (_needs_full_text(shared) or linked_article(shared))):
+            thread["status"] = "not needed"
+            return
+        if deadline - _chain_clock() < 1:
+            thread["status"] = "time limit reached"
+            return
+        try:
+            posts = fetch_fxtwitter_thread(tweet_id, timeout=left())
+        except XFetchError as exc:
+            thread["status"] = _fxtwitter_failure(exc)
+            return
+        except (ValueError, OSError, TypeError, KeyError):
+            thread["status"] = "request failed"
+            return
+        handle, account_id = _x_author(data)
+        mine = [post for post in posts if _same_account(post, handle, account_id)]
+        if not any(post["id"] == str(tweet_id) for post in mine):
+            thread["status"] = "unavailable or invalid response"
+            return
+        # A text-only focal record must not shadow a separate Article lookup.
+        needs_article = linked_article(shared)
+        _seed_status_cache([post for post in mine if post.get("article") or
+                            not (needs_article and post["id"] == str(tweet_id))])
+        thread["posts"], thread["status"] = mine, "captured"
 
     if _fetch is None:
         def fetcher(post_id, **kwargs):
@@ -543,6 +921,8 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
             # so one hop never takes twice its share.
             page = dom_post if str(post_id) == str(tweet_id) else None
             data = fetch_syndication_json(post_id, timeout=kwargs.get("timeout", timeout))
+            if fxtwitter and str(post_id) == str(tweet_id):
+                read_thread(data)
             return complete_payload(data, post_id, timeout=left(), dom_post=page,
                                     fxtwitter=fxtwitter and deadline - _chain_clock() >= 1)
 
@@ -570,10 +950,11 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
     hops = 0
     current = start
     seen = {start["id"]}
+    in_thread = {post["id"] for post in thread["posts"] or []}
     while current["in_reply_to_id"]:
         parent_id = current["in_reply_to_id"]
-        def missing(reason):
-            current["evidence"]["missing_parent"] = {"id": parent_id, "reason": reason}
+        def missing(reason, gone=False):
+            current["evidence"]["missing_parent"] = {"id": parent_id, "reason": reason, **({"gone": True} if gone else {})}
         if not current["in_reply_to_handle"]:
             missing("author unknown")
             break
@@ -589,18 +970,33 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         hop_timeout = left()
         hops += 1
         parent_payload = current["parent_payload"]
+        embedded = None
+        if (_fetch is None and parent_payload and not parent_payload.get("_uoink_x_evidence")
+                and not parent_payload.get("note_tweet") and parent_id not in in_thread
+                and _embedded_parent_may_be_cut(parent_payload)):
+            # 3.20: X embeds a parent without its long-post marker, so a cut
+            # copy would pass as whole. Ask for that post by its id, and keep
+            # the embedded copy in case X does not answer.
+            embedded, parent_payload = parent_payload, None
         try:
             if parent_payload and str(parent_payload.get("id_str") or "") == current["in_reply_to_id"]:
                 if complete_parent and not parent_payload.get("_uoink_x_evidence"):
                     parent_payload = complete_parent(parent_payload, parent_id)
                 parent = _shape_tweet(parent_payload)
             else:
-                parent = _shape_tweet(fetcher(current["in_reply_to_id"],
-                                              timeout=hop_timeout))
-        except (ValueError, OSError):
+                try:
+                    parent = _shape_tweet(fetcher(current["in_reply_to_id"], timeout=hop_timeout))
+                except (ValueError, OSError) as exc:
+                    if isinstance(exc, XFetchError) and exc.kind == "gone":
+                        raise
+                    if not (embedded and str(embedded.get("id_str") or "") == parent_id):
+                        raise
+                    parent = _shape_tweet(complete_parent(embedded, parent_id) if complete_parent else embedded)
+        except (ValueError, OSError) as exc:
             # A request cut off by the chain budget is a time limit, not a gone post.
-            missing(CHAIN_TIME_LIMIT_REASON if deadline - _chain_clock() < 1
-                    else "unavailable or request failed")
+            gone = isinstance(exc, XFetchError) and exc.kind == "gone"
+            missing(CHAIN_TIME_LIMIT_REASON if deadline - _chain_clock() < 1 and not gone
+                    else "unavailable or request failed", gone=gone)
             break  # ancestor gone; keep what we have
         if parent["id"] != parent_id or not x_evidence.has_content(parent["evidence"]):
             missing("unavailable or invalid response")
@@ -611,8 +1007,107 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
         chain.append(parent)
         seen.add(parent["id"])
         current = parent
+    fill = {"left_out": False}
+    later = _thread_fill(chain, seen, thread["posts"] or [], start["author_handle"], fill)
     chain.reverse()
+    chain.extend(later)
+    if report is not None:
+        report["shared_author"] = _x_author(first)
+        report["later_posts_checked"] = thread["status"] == "captured"
+        report["later_posts_left_out"] = fill["left_out"]
+        report["fxtwitter_thread"] = thread["status"]
+        report["time_left"] = max(1, int(deadline - _chain_clock()))
     return chain
+
+
+def _thread_fill(chain: list[dict], seen: set, posts: list[dict], handle: str,
+                 fill: dict | None = None) -> list[dict]:
+    """Use the FxTwitter thread answer (entries already checked to be by
+    the author X names): the full text of walked posts it continues,
+    earlier posts the walk above could not get from X (appended to
+    ``chain``, which runs newest first), then the author's later posts
+    below the shared one, returned in reading order. Only posts that reply
+    to the post before them count. The same boundaries as the walk apply:
+    another author's post, a cycle and the hop cap stop it and are named.
+    ``fill["left_out"]`` turns true when later posts were left out (a
+    second reply to one post, or the cap)."""
+    fill = fill if fill is not None else {}
+    handle_key = (handle or "").lower()
+    by_id = {post["id"]: post for post in posts}
+
+    def shaped(status):
+        try:
+            return _thread_tweet(status)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    for tweet in chain:
+        # A post X served whole-looking but shorter than the thread's copy
+        # (an embedded parent carries no long-post marker) gets the full text.
+        status = by_id.get(tweet["id"])
+        fuller = shaped(status) if status is not None else None
+        if fuller and x_fulltext.extends(tweet["evidence"]["text"], fuller["evidence"]["text"]):
+            merged = _merge_full_text(dict(tweet["evidence"], id_str=tweet["id"],
+                                           _uoink_x_evidence=tweet["evidence"]), status, "FxTwitter")
+            if merged["_uoink_x_evidence"]["capture_provider"] == "FxTwitter":
+                tweet["evidence"] = merged["_uoink_x_evidence"]
+                tweet["text"] = tweet["evidence"]["text"]
+                tweet["full_text_source"] = _FULL_TEXT_SOURCE["FxTwitter"]
+    current = chain[-1]
+    stop = (current["evidence"].get("missing_parent") or {}).get("reason")
+    while (by_id and stop in _THREAD_FILLS and current["in_reply_to_id"]
+           and not (current["evidence"].get("missing_parent") or {}).get("gone")):
+        parent_id = current["in_reply_to_id"]
+
+        def boundary(reason):
+            current["evidence"]["missing_parent"] = {"id": parent_id, "reason": reason}
+        if not current["in_reply_to_handle"]:
+            boundary("author unknown")
+            break
+        if current["in_reply_to_handle"].lower() != handle_key:
+            boundary("outside same-author scope")
+            break
+        if parent_id in seen:
+            boundary("cycle detected")
+            break
+        if len(chain) - 1 >= MAX_THREAD_HOPS:
+            boundary("ancestor limit reached")
+            break
+        parent = shaped(by_id[parent_id]) if parent_id in by_id else None
+        if (parent is None or parent["id"] != parent_id
+                or parent["author_handle"].lower() != handle_key
+                or not x_evidence.has_content(parent["evidence"])):
+            boundary(stop)  # the answer has no copy of it: the gap stays as it was
+            break
+        current["evidence"]["missing_parent"] = None
+        chain.append(parent)
+        seen.add(parent["id"])
+        current = parent
+    replies: dict = {}
+    for post in posts:
+        replying = post.get("replying_to") if isinstance(post.get("replying_to"), dict) else {}
+        if replying.get("status"):
+            replies.setdefault(replying["status"], []).append(post)
+    later, current_id = [], chain[0]["id"]
+    while handle_key:
+        options = []
+        for status in replies.get(current_id, []):
+            post = shaped(status)
+            if (post and is_post_id(post["id"]) and post["id"] == status["id"] and post["id"] not in seen
+                    and post["author_handle"].lower() == handle_key and x_evidence.has_content(post["evidence"])):
+                options.append(post)
+        if not options:
+            break
+        if len(later) >= MAX_LATER_POSTS:
+            fill["left_out"] = True
+            break
+        if len(options) > 1:
+            fill["left_out"] = True  # the author answered one post twice: one branch is kept
+        post = min(options, key=lambda item: int(item["id"]))
+        later.append(post)
+        seen.add(post["id"])
+        current_id = post["id"]
+    return later
 
 
 _VIDEO_POST_URL_RE = re.compile(r"^https://(?:x|twitter)\.com/[A-Za-z0-9_]+/status/\d+$")
@@ -621,8 +1116,9 @@ _VIDEO_POST_URL_RE = re.compile(r"^https://(?:x|twitter)\.com/[A-Za-z0-9_]+/stat
 def video_post_url(metadata: dict, url: str) -> str:
     """The post to capture as a video after its text is saved: the pasted
     post when it has the video, else the latest earlier post in the chain
-    that does. "" when nothing captured has a video. Same rule as the
-    dashboard paste box (xPostVideoUrl)."""
+    that does. Later posts in a saved thread never count. "" when nothing
+    captured has a video. Same rule as the dashboard paste box
+    (xPostVideoUrl) and the extension (UoinkUI.xVideoPostUrl)."""
     metadata = metadata if isinstance(metadata, dict) else {}
     capture = metadata.get("x_capture") if isinstance(metadata.get("x_capture"), dict) else {}
     posts = capture.get("posts") if isinstance(capture.get("posts"), list) else []
@@ -630,13 +1126,26 @@ def video_post_url(metadata: dict, url: str) -> str:
     def has_video(post):
         return (isinstance(post, dict) and isinstance(post.get("media"), list)
                 and any(isinstance(m, dict) and m.get("type") in ("video", "gif") for m in post["media"]))
-    if not metadata.get("has_video"):
+    pasted = tweet_id_from_url(url) or ""
+    # 3.20: a thread save can hold the author's later posts too. Only the
+    # pasted post and the posts before it decide the video, as before.
+    at = next((i for i, post in enumerate(posts)
+               if isinstance(post, dict) and str(post.get("id")) == pasted), None)
+    if pasted and posts and at is None:
+        if not is_post_id(pasted):
+            return ""
+        posts = [post for post in posts if isinstance(post, dict) and is_post_id(post.get("id"))
+                 and int(post["id"]) < int(pasted)]
+        if not posts:
+            return ""
+    if at is not None:
+        posts = posts[:at + 1]
+    with_video = [post for post in posts if has_video(post)]
+    if not metadata.get("has_video") or (posts and not with_video):
         # A video in the post it quotes: the video pipeline (yt-dlp) saves it
         # from the pasted link, as /extract/any always did.
         shared = posts[-1] if posts else {}
         return url if isinstance(shared, dict) and has_video(shared.get("quote")) else ""
-    with_video = [post for post in posts if has_video(post)]
-    pasted = tweet_id_from_url(url) or ""
     if not with_video or any(str(post.get("id")) == pasted for post in with_video):
         return url
     holder = with_video[-1]
@@ -651,7 +1160,8 @@ def _snippet(text: str, limit: int = 60) -> str:
     return flat if len(flat) <= limit else flat[:limit - 1].rstrip() + "…"
 
 
-def render_markdown(tweets: list[dict], source_url: str) -> str:
+def render_markdown(tweets: list[dict], source_url: str, *, later_posts_checked: bool = False,
+                    later_posts: int = 0) -> str:
     root = tweets[0]
     handle = f"@{root['author_handle']}" if root["author_handle"] else "unknown account"
     title = f"{root['author_name']} ({handle}) on X"
@@ -659,9 +1169,18 @@ def render_markdown(tweets: list[dict], source_url: str) -> str:
     count = len(tweets)
     lines.append(f"**Source:** {source_url}")
     lines.append("")
-    scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
-             "post and the earlier posts in the author's own chain. Replies "
-             "below the shared post aren't served by X's public endpoint.")
+    if later_posts_checked and later_posts:
+        scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
+                 "post and the author's own earlier and later posts in this "
+                 "thread. Other people's replies are not included.")
+    elif later_posts_checked:
+        scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
+                 "post and the earlier posts in the author's own chain. Uoink "
+                 "checked for the author's later posts and found no later posts.")
+    else:
+        scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
+                 "post and the earlier posts in the author's own chain. Replies "
+                 "below the shared post aren't served by X's public endpoint.")
     lines += [f"*{scope}*", ""]
     if (root["evidence"].get("missing_parent") or {}).get("reason") == CHAIN_TIME_LIMIT_REASON:
         lines += [f"*Earlier posts in this chain were cut short: X took longer than "
@@ -706,7 +1225,7 @@ def linked_article(post: dict) -> dict | None:
             "preview": str(attachment.get("preview_text") or "").strip()}
 
 
-def _article_from_fxtwitter(post: dict, article: dict, fetch) -> dict | None:
+def _article_from_fxtwitter(post: dict, article: dict, fetch, identity) -> dict | None:
     """FxTwitter (opt-in) returns the Article's Draft.js body; shape it as
     an x_article extract_result. None when it has no body to offer."""
     try:
@@ -714,6 +1233,8 @@ def _article_from_fxtwitter(post: dict, article: dict, fetch) -> dict | None:
     except (ValueError, OSError):
         payload = None
     status = payload.get("status") if isinstance(payload, dict) else None
+    if not _same_account(status, *identity):
+        return None
     return article_from_status(post, article, status)
 
 
@@ -739,7 +1260,10 @@ def article_from_status(post: dict, article: dict, status) -> dict | None:
 
 def cut_off_help(tweets: list[dict], article: dict | None, canonical: str) -> dict | None:
     """What the dashboard needs to offer the two fixes for a save that
-    holds X's cut-off copy: {reason, open_url, title?}. None when whole."""
+    holds X's cut-off copy: {reason, open_url, title?}. None when whole.
+    Only cut text and Article links: the reader's and the extension's fixes
+    (FxTwitter, the open tab) are for those. Posts left out of a chain are
+    named in ``cut_off_reason`` instead (see save_gap)."""
     if article:
         return {"reason": "article", "open_url": article["url"], "title": article.get("title") or ""}
     for tweet in tweets:
@@ -748,6 +1272,63 @@ def cut_off_help(tweets: list[dict], article: dict | None, canonical: str) -> di
         if evidence.get("text_completeness") == "truncated" or quote.get("text_completeness") == "truncated":
             return {"reason": "long_post", "open_url": canonical}
     return None
+
+
+def save_gap(tweets: list[dict], help_: dict | None, *, later_posts_left_out: bool = False) -> str | None:
+    """The one ``cut_off_reason`` of a save: long_post or article (cut text,
+    as text_cut_off says), time_limit (X answered too slowly for some
+    earlier posts), later_posts (some of the author's later posts were left
+    out: a second reply to one post, or the cap), or None."""
+    if help_:
+        return help_["reason"]
+    if tweets and (tweets[0]["evidence"].get("missing_parent") or {}).get("reason") == CHAIN_TIME_LIMIT_REASON:
+        return "time_limit"
+    return "later_posts" if later_posts_left_out else None
+
+
+SWITCH_NAME = "Get full long posts and Articles through FxTwitter in Settings, Capture"
+
+
+def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: bool,
+                   fxtwitter_thread: str | None = None, may_have_later: bool = True) -> str | None:
+    """One plain sentence or two for the answer of a save that is not the
+    whole thread, saying what is missing and how to get it. None when the
+    save holds everything the sources offer."""
+    if reason == "article":
+        text = ("This post links to an X Article, so only the link and its preview were saved. "
+                "Open the Article on X and click Uoink this article in the extension to save its text.")
+        return text if fxtwitter else text + f" Or turn on {SWITCH_NAME}."
+    if reason == "long_post":
+        text = "X sent a shortened copy of a post, so only the start of its text was saved."
+        if fxtwitter:
+            return (text + " FxTwitter could not fill it in this time. Save it again later, or open "
+                    "the post on X and click Uoink this post in the extension.")
+        return (text + f" To save all of it, turn on {SWITCH_NAME}, or open the post on X and click "
+                "Uoink this post in the extension.")
+    if reason == "time_limit":
+        text = (f"X took longer than {CHAIN_TIME_BUDGET_SEC} seconds, so some earlier posts in this "
+                "thread were not saved. Save the link again later to add them.")
+        return text
+    if reason == "later_posts":
+        return ("Some of the author's later posts were left out: they answered one post more than once, "
+                "or the thread is longer than Uoink keeps in one save. Save the link to a later post "
+                "to keep its part of the thread.")
+    if later_posts_checked or not may_have_later:
+        return None
+    if fxtwitter and fxtwitter_thread is None:
+        return None  # the thread lookup was not part of this save
+    if fxtwitter and fxtwitter_thread == "not needed":
+        return ("If the author continued the thread below this post, those posts were not saved, "
+                "because whole-thread lookup is off. Save the link to the "
+                "thread's last post, which brings the earlier posts with it.")
+    if fxtwitter and fxtwitter_thread != "switched off":
+        why = f" ({fxtwitter_thread})" if fxtwitter_thread and fxtwitter_thread != "captured" else ""
+        return (f"FxTwitter could not list the author's later posts this time{why}. If the author "
+                "continued the thread below this post, those posts were not saved. Save it again "
+                "later, or save the link to the thread's last post, which brings the earlier posts with it.")
+    return ("X's public copy does not list later posts. If the author continued the thread below this "
+            "post, those posts were not saved. To save them too, turn on both FxTwitter settings "
+            "in Settings, Capture, or save the link to the thread's last post, which brings the earlier posts with it.")
 
 
 def article_capture(tweet_id: str, *, timeout: int = 15) -> dict | None:
@@ -762,6 +1343,8 @@ def article_capture(tweet_id: str, *, timeout: int = 15) -> dict | None:
     if not article:
         raise XFetchError("The post no longer links only to an X Article.", "not_article")
     status = fetch_fxtwitter_status(tweet_id, timeout=timeout)
+    if not _same_account(status, *_x_author(data)):
+        return None
     return article_from_status(evidence, article, status)
 
 
@@ -775,14 +1358,27 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
     A post whose only content is a link to an X Article is the Article:
     with ``fxtwitter`` on, its body comes back as an x_article result
     (``source_type`` key set). Otherwise the post is saved with what X gave
-    and ``metadata.text_cut_off`` names the fix (cut_off_help)."""
+    and ``metadata.text_cut_off`` names the fix (cut_off_help).
+
+    3.20: every answer also says how complete it is, for people and agents
+    alike: ``posts_saved``, ``cut_off_reason`` (null, long_post, article,
+    time_limit or later_posts), ``later_posts_checked`` and a plain
+    ``notice`` when something is missing. A refusal X may lift soon
+    answers ``rate_limited`` or ``network`` so a caller can retry."""
     tweet_id = tweet_id_from_url(url)
     if not tweet_id:
         return {"ok": False, "code": "bad_url",
                 "error": "Not an X post URL (expected x.com/<user>/status/<id>)."}
+    report: dict = {}
     try:
         tweets = collect_thread(tweet_id, timeout=timeout, _fetch=_fetch, _supplement=_supplement,
-                                fxtwitter=fxtwitter, dom_post=dom_post)
+                                fxtwitter=fxtwitter, dom_post=dom_post, report=report)
+    except XFetchError as e:
+        code = e.kind if e.kind in ("rate_limited", "network", "busy") else "fetch_failed"
+        out = {"ok": False, "code": code, "error": str(e)}
+        if code == "rate_limited" and e.retry_after:
+            out["retry_after_seconds"] = max(1, int(math.ceil(e.retry_after)))
+        return out
     except ValueError as e:
         return {"ok": False, "code": "fetch_failed", "error": str(e)}
     except Exception as e:  # defensive: malformed payloads
@@ -791,26 +1387,54 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
     if not tweets:
         return {"ok": False, "code": "parse_failed",
                 "error": "X answered but no post came back."}
-    article = linked_article(tweets[-1]["evidence"])
+    shared = _shared_tweet(tweets, tweet_id)
+    article = linked_article(shared["evidence"])
     if article and (fxtwitter or _fx_article):
-        fetch = _fx_article or (lambda post_id: fetch_fxtwitter_status_json(post_id, timeout=timeout))
-        found = _article_from_fxtwitter(tweets[-1]["evidence"], article, fetch)
+        left = max(1, min(timeout, report.get("time_left", timeout)))  # never past the 60 second budget
+        fetch = _fx_article or (lambda post_id: fetch_fxtwitter_status_json(post_id, timeout=left))
+        found = _article_from_fxtwitter(shared["evidence"], article, fetch, report["shared_author"])
         if found:
             return found
     if len(tweets) == 1 and not x_evidence.has_content(tweets[0]["evidence"]):
         return {"ok": False, "code": "empty",
                 "error": "That post has no text to capture. For a video "
                          "post, use the regular Uoink button."}
+    return _thread_result(tweets, tweet_id, later_posts_checked=report.get("later_posts_checked", False),
+                          fxtwitter_thread=report.get("fxtwitter_thread"), fxtwitter=bool(fxtwitter),
+                          later_posts_left_out=report.get("later_posts_left_out", False))
 
+
+def _shared_tweet(tweets: list[dict], tweet_id: str) -> dict:
+    return next((t for t in tweets if t["id"] == str(tweet_id)), tweets[-1])
+
+
+def _thread_result(tweets: list[dict], tweet_id: str, *, later_posts_checked: bool,
+                   fxtwitter_thread: str | None, fxtwitter: bool,
+                   later_posts_left_out: bool = False) -> dict:
+    """The extract_result for posts in reading order (see extract_x_thread)."""
     root = tweets[0]
+    shared = _shared_tweet(tweets, tweet_id)
+    article = linked_article(shared["evidence"])
     full_text_sources = sorted({tweet["full_text_source"] for tweet in tweets
                                 if tweet.get("full_text_source")})
     full_text_posts = sum(1 for tweet in tweets if tweet.get("full_text_source"))
-    canonical = (f"https://x.com/{root['author_handle']}/status/{tweet_id}"
-                 if root["author_handle"] else f"https://x.com/i/status/{tweet_id}")
-    markdown = render_markdown(tweets, canonical)
+    # The shared post's handle comes from X itself, so the item id (a hash
+    # of this link) never moves with an earlier post's source.
+    handle_text = shared["author_handle"] or root["author_handle"]
+    canonical = (f"https://x.com/{handle_text}/status/{tweet_id}"
+                 if handle_text else f"https://x.com/i/status/{tweet_id}")
+    later_count = sum(1 for t in tweets if is_post_id(t["id"]) and is_post_id(tweet_id)
+                      and int(t["id"]) > int(tweet_id))
+    markdown = render_markdown(tweets, canonical, later_posts_checked=later_posts_checked,
+                               later_posts=later_count)
     handle = f"@{root['author_handle']}" if root["author_handle"] else "X post"
-    help_ = cut_off_help(tweets, article, f"https://x.com/{tweets[-1]['author_handle'] or 'i'}/status/{tweet_id}")
+    help_ = cut_off_help(tweets, article, f"https://x.com/{shared['author_handle'] or 'i'}/status/{tweet_id}")
+    reason = save_gap(tweets, help_, later_posts_left_out=later_posts_left_out)
+    replies = (shared["evidence"].get("engagement") or {}).get("replies")
+    notice = cut_off_notice(reason, fxtwitter=fxtwitter, later_posts_checked=later_posts_checked,
+                            fxtwitter_thread=fxtwitter_thread,
+                            may_have_later=shared is tweets[-1] and replies != 0)
+    scope = x_evidence.THREAD_SCOPE if later_posts_checked else x_evidence.SCOPE
     return {
         "ok": True,
         "url": canonical,
@@ -821,12 +1445,16 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
             "author_name": root["author_name"],
             "author_handle": root["author_handle"],
             "tweets_captured": len(tweets),
-            "capture_scope": "shared post + earlier same-author chain",
+            "capture_scope": scope,
             "photo_count": sum(t["photo_count"] for t in tweets),
             "has_video": any(t["has_video"] for t in tweets),
             "full_text_posts": full_text_posts,
             "text_cut_off": help_,
-            "x_capture": x_evidence.capture([t["evidence"] for t in tweets]),
+            "posts_saved": len(tweets),
+            "cut_off_reason": reason,
+            "later_posts_checked": bool(later_posts_checked),
+            "fxtwitter_thread": fxtwitter_thread,
+            "x_capture": x_evidence.capture([t["evidence"] for t in tweets], scope),
         },
         "extraction_engine": "+".join(["x-syndication", *full_text_sources]),
         "extracted_at": _now_iso(),
@@ -840,4 +1468,146 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
         "screenshot_path": None,
         "tweets_captured": len(tweets),
         "text_cut_off": help_,
+        "posts_saved": len(tweets),
+        "cut_off_reason": reason,
+        "later_posts_checked": bool(later_posts_checked),
+        "notice": notice,
     }
+
+
+# ---- re-saving: never lose text a save already has (3.20) --------------------
+_TEXT_KEYS = ("text", "text_completeness", "text_completeness_reason", "capture_provider")
+# Why a fresh walk stopped above its first post that says nothing about the
+# earlier posts: a slow or failed answer. Earlier posts a save already holds
+# stay then. A gone post (deleted or protected) or another author never does.
+_KEEP_EARLIER_ON = frozenset({CHAIN_TIME_LIMIT_REASON, "unavailable or request failed",
+                              "unavailable or invalid response", "ancestor limit reached"})
+
+
+def _saved_post(post) -> dict | None:
+    """A post from an earlier save's sidecar, checked to render like a fresh
+    one (id normalized), or None for anything malformed."""
+    if not isinstance(post, dict):
+        return None
+    post_id = _clean_post_id(post.get("id"))
+    if post_id is None or not isinstance(post.get("text"), str):
+        return None
+    try:
+        post = x_evidence.sanitize_urls(dict(post, id=post_id))
+        record = post
+        while isinstance(record, dict):
+            record.setdefault("in_reply_to_id", "")
+            record.setdefault("in_reply_to_handle", "")
+            record.setdefault("provider_status", {})
+            record.setdefault("url", None)
+            record.setdefault("text_completeness_reason", "")
+            if not isinstance(record.get("expanded_links"), list):
+                record["expanded_links"] = []
+            record = record.get("quote")
+        _tweet_from_evidence(post)
+        x_evidence.render_post(post)
+        x_evidence.disclosures(post)
+    except Exception:  # an odd or hand-edited sidecar never breaks a re-save
+        return None
+    return post
+
+
+def _continues(fresh: dict, saved: dict) -> bool:
+    """A very short edit can also be the first word of a much older post."""
+    text = fresh.get("text") or ""
+    if fresh.get("text_completeness") != "truncated" and len(x_fulltext.normalize(text)) < 20:
+        return False
+    return x_fulltext.extends(text, saved.get("text") or "")
+
+
+def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
+    """``fresh`` with the saved text where the saved copy is the fuller one:
+    it continues the fresh words (a post X cut short this time), or has the
+    same words already marked complete. None when the fresh copy stands (an
+    edited post takes its new words)."""
+    out, changed = copy.deepcopy(fresh), False
+    if _continues(fresh, saved) or (
+            x_fulltext.normalize(fresh.get("text") or "") == x_fulltext.normalize(saved.get("text") or "")
+            and saved.get("text_completeness") == "complete" and fresh.get("text_completeness") != "complete"):
+        for key in _TEXT_KEYS:
+            out[key] = saved.get(key)
+        out["expanded_links"] = x_evidence.union(out.get("expanded_links") or [], saved.get("expanded_links") or [])
+        out["provider_status"] = {**(saved.get("provider_status") or {}), **(out.get("provider_status") or {})}
+        changed = True
+    old_q, new_q = saved.get("quote"), out.get("quote")
+    if (isinstance(old_q, dict) and isinstance(new_q, dict) and str(old_q.get("id")) == str(new_q.get("id"))
+            and _continues(new_q, old_q)):
+        out["quote"] = copy.deepcopy(old_q)
+        out["quote_status"] = saved.get("quote_status") or out.get("quote_status")
+        changed = True
+    return out if changed else None
+
+
+def keep_fuller(result: dict, saved: dict | None) -> dict:
+    """A fresh x_thread result for a link that was saved before, combined
+    with that save (its sidecar) so nothing it rightly holds is lost:
+    - a post keeps its saved text when that continues the fresh words (X
+      cut it short this time); when the words differ, the fresh copy wins;
+    - earlier posts stay when this walk stopped short for a slow or failed
+      answer, never when X says the post is gone;
+    - later posts stay only when this save did not check for later posts,
+      so a post the author deleted is not brought back;
+    - ``later_posts_checked`` is never lowered.
+    Same item: the caller keeps the item's link. Returns ``result``
+    unchanged when the earlier save adds nothing."""
+    if not isinstance(result, dict) or not result.get("ok") or result.get("source_type"):
+        return result
+    old_meta = (saved or {}).get("metadata") if isinstance(saved, dict) else None
+    old_meta = old_meta if isinstance(old_meta, dict) else {}
+    old_capture = old_meta.get("x_capture") if isinstance(old_meta.get("x_capture"), dict) else {}
+    old_posts = old_capture.get("posts")
+    meta = result.get("metadata") or {}
+    new_posts = (meta.get("x_capture") or {}).get("posts")
+    tweet_id = tweet_id_from_url(result.get("url") or "")
+    if not isinstance(old_posts, list) or not isinstance(new_posts, list) or not tweet_id:
+        return result
+    fresh = {}
+    for post in new_posts:
+        post_id = _clean_post_id(post.get("id")) if isinstance(post, dict) else None
+        if post_id:
+            fresh[post_id] = post
+    if not fresh:
+        return result
+    ids = sorted(fresh, key=int)
+    root = fresh[ids[0]]
+    stop = root.get("missing_parent") if isinstance(root.get("missing_parent"), dict) else {}
+    keep_earlier = stop.get("reason") in _KEEP_EARLIER_ON and not stop.get("gone")
+    checked = bool(meta.get("later_posts_checked"))
+    merged, changed = dict(fresh), False
+    for raw in old_posts:
+        old = _saved_post(raw)
+        if old is None:
+            continue
+        new = merged.get(old["id"])
+        if new is not None:
+            better = _with_saved_text(new, old)
+            if better is not None:
+                merged[old["id"]] = better
+                changed = True
+        elif (int(old["id"]) < int(ids[0]) and keep_earlier) or (int(old["id"]) > int(ids[-1]) and not checked):
+            merged[old["id"]] = old
+            changed = True
+    raise_flag = bool(old_meta.get("later_posts_checked")) and not checked
+    if not changed and not raise_flag:
+        return result
+    posts = sorted(merged.values(), key=lambda p: int(p["id"]))
+    present = {p["id"] for p in posts}
+    tweets = []
+    for post in posts:
+        if (post.get("missing_parent") or {}).get("id") in present:
+            post = dict(post, missing_parent=None)
+        provider = post.get("capture_provider")
+        source = _FULL_TEXT_SOURCE.get(provider) or ("x-page" if provider == DOM_PROVIDER else None)
+        tweets.append(_tweet_from_evidence(post, full_text_source=source))
+    rebuilt = _thread_result(
+        tweets, tweet_id, later_posts_checked=checked or bool(old_meta.get("later_posts_checked")),
+        fxtwitter_thread=meta.get("fxtwitter_thread"), fxtwitter=meta.get("fxtwitter_thread") is not None,
+        later_posts_left_out=(meta.get("cut_off_reason") == "later_posts" or
+                              (not checked and old_meta.get("cut_off_reason") == "later_posts")))
+    rebuilt["url"] = result["url"]  # same item: the link it was saved under
+    return rebuilt

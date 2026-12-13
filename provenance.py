@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 import unicodedata
 
+from uoink_core.storage import StorageSubtree, read_checked_json, valid_local_name
+
 # One title limit for every source (notes, images, YouTube, podcasts, pages,
 # X, Reddit, imports). Enforced at the single store boundary
 # (index.upsert_yoink) and by the note/image builders.
@@ -103,16 +105,48 @@ def _canonical_kind(value) -> str | None:
     return _KIND_ALIASES.get(kind)
 
 
-def _sidecar_data(path) -> dict:
-    if not path:
+def _declared_kind(source: dict) -> str | None:
+    for key in ("source_type", "kind", "type"):
+        kind = _canonical_kind(source.get(key))
+        if kind:
+            return kind
+    return None
+
+
+def index_sidecar_roots(index_path: Path) -> tuple:
+    """Only the active profile's index inherits its configured library roots."""
+    import _platform
+    import uoink_install_isolation as isolation
+
+    data_root = isolation.data_root(_platform.user_data_dir())
+    if Path(index_path).absolute() != data_root / "index.db":
+        return ()
+    from library_lookup import sidecar_roots
+
+    roots = []
+    for root in sidecar_roots(data_root):
+        if root in (data_root / "Podcasts", data_root / "output"):
+            # These are fixed children. A link here must not become a new root.
+            roots.append(StorageSubtree(data_root, root.name))
+        elif root.is_absolute() and root != data_root and root.parent != root:
+            roots.append(root)
+    return tuple(roots)
+
+
+def _sidecar_data(path, roots) -> dict:
+    if not roots or not isinstance(path, (str, Path)):
         return {}
-    try:
-        sidecar_path = Path(path)
-        if not sidecar_path.is_file():
-            return {}
-        return _as_dict(sidecar_path.read_text(encoding="utf-8"))
-    except OSError:
+    sidecar = Path(path)
+    if (not sidecar.is_absolute() or sidecar.suffix.lower() != ".json"
+            or not all(valid_local_name(part) for part in sidecar.parts[1:])):
         return {}
+    for root in roots:
+        try:
+            value = read_checked_json(root, sidecar)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        return value if isinstance(value, dict) else {}
+    return {}
 
 
 def _source_url(metadata: dict, sidecar: dict) -> str:
@@ -125,7 +159,7 @@ def _source_url(metadata: dict, sidecar: dict) -> str:
 
 
 def derive_source_type(*, platform=None, metadata_json=None,
-                       sidecar_path=None, sidecar=None) -> str:
+                       sidecar_path=None, sidecar=None, sidecar_roots=()) -> str:
     """Derive one canonical source type from stored provenance clues.
 
     Explicit metadata kinds win, followed by sidecar kinds. Platform and URL cover legacy
@@ -133,13 +167,14 @@ def derive_source_type(*, platform=None, metadata_json=None,
     which consisted only of YouTube captures.
     """
     metadata = _as_dict(metadata_json)
-    sidecar_data = _as_dict(sidecar) or _sidecar_data(sidecar_path)
+    kind = _declared_kind(metadata)
+    if kind:
+        return kind
 
-    for source in (metadata, sidecar_data):
-        for key in ("source_type", "kind", "type"):
-            kind = _canonical_kind(source.get(key))
-            if kind:
-                return kind
+    sidecar_data = _as_dict(sidecar) or _sidecar_data(sidecar_path, sidecar_roots)
+    kind = _declared_kind(sidecar_data)
+    if kind:
+        return kind
 
     source_url = _source_url(metadata, sidecar_data)
     try:
@@ -211,12 +246,20 @@ def backfill_source_types(idx, *, dry_run: bool = False) -> dict:
         ).fetchall()
     updates = []
     counts = Counter()
+    roots = index_sidecar_roots(idx._path) if rows else ()
     for raw in rows:
         row = dict(raw)
+        if not roots and row.get("sidecar_path") and not row.get("platform"):
+            # Opening a copy for inspection must not permanently label an
+            # unidentified legacy item before its real library is available.
+            meta = _as_dict(row.get("metadata_json"))
+            if not (_declared_kind(meta) or meta.get("platform")):
+                continue
         source_type = derive_source_type(
             platform=row.get("platform"),
             metadata_json=row.get("metadata_json"),
             sidecar_path=row.get("sidecar_path"),
+            sidecar_roots=roots,
         )
         updates.append((source_type, row["video_id"]))
         counts[source_type] += 1

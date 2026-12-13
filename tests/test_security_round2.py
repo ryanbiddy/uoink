@@ -24,6 +24,7 @@ def sites(tmp_path, monkeypatch):
 
 def dashboard_add(pattern):
     probe = object.__new__(server.Handler)
+    probe.headers = {"Origin": f"http://127.0.0.1:{server.PORT}", "Host": f"127.0.0.1:{server.PORT}"}
     probe._send_json = lambda status, body: (status, body)
     return probe._handle_page_allowlist_modify({"action": "add", "url_pattern": pattern})
 
@@ -165,7 +166,11 @@ def test_mcp_url_anchor_needs_an_allowed_page(sites, monkeypatch):
     assert dashboard_add("notes.example.test")[0] == 200
     assert tools.add_style_anchor(args)["anchor"]["raw_text"] == "Sample"
     assert extract.call_args.kwargs["enforce_allowlist"] is True
-    dashboard_fetch = object.__new__(server.Handler)._writing_url_fetcher()
+    handler = object.__new__(server.Handler)
+    # 3.20 review: the one-off grant is for the dashboard (its Origin) only.
+    handler.headers = {"Host": f"127.0.0.1:{server.PORT}", "Origin": f"http://127.0.0.1:{server.PORT}"}
+    handler.server = Mock(server_address=("127.0.0.1", server.PORT))
+    dashboard_fetch = handler._writing_url_fetcher()
     assert dashboard_fetch("https://other.example.test/") == "Sample"
     assert extract.call_args.kwargs["enforce_allowlist"] is False
 

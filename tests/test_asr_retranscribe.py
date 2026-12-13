@@ -445,6 +445,25 @@ def test_shorter_transcript_can_be_restored(saved, monkeypatch):
     assert saved.idx.search("old")[0]["video_id"] == VID
 
 
+@pytest.mark.parametrize("extension", ["json", "txt"])
+def test_restore_refuses_a_second_link_without_touching_the_current_save(saved, monkeypatch, extension):
+    import library_media
+    monkeypatch.setattr(server, "_resolve_video_transcript", lambda *a, **kw: ([(0, 1, "短")], "asr", {}))
+    assert server.retranscribe_item(VID, "small")["shorter"]
+    side = json.loads(saved.files["sidecar"].read_bytes())
+    digest = side["transcript_backup"][:16] if extension == "json" else side["transcript_backup_plain"]
+    folder = saved.files["sidecar"].parent / library_media.MEDIA_INPUTS_DIR
+    archive = folder / f"transcript-before-{digest}.{extension}"
+    alias = folder / ("copy." + extension)
+    alias.hardlink_to(archive)
+    current = {k: saved.files[k].read_bytes() for k in ("sidecar", "corpus", "plain")}
+    with pytest.raises(ValueError, match="unavailable"):
+        server.retranscribe_item(VID, "small", restore=side["transcript_backup"])
+    assert {k: saved.files[k].read_bytes() for k in current} == current
+    alias.unlink()
+    assert server.retranscribe_item(VID, "small", restore=side["transcript_backup"])["restored"]
+
+
 def test_existing_edit_refused_before_audio_download(saved, monkeypatch):
     saved.files["plain"].write_text("hand edited", encoding="utf-8")
     monkeypatch.setattr(server, "_download_reliability_audio", lambda *a: pytest.fail("fetched edited item"))

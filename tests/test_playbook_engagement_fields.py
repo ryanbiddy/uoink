@@ -381,3 +381,16 @@ def test_startup_runs_bounded_ticks_until_complete(capture_env, monkeypatch):
     starts[0]()
     assert cursors == ["", "v24"]
     assert waits == [30]
+
+
+def test_preserve_comment_parent_and_explicit_uploader_status_only(capture_env):
+    server, _, _ = capture_env
+    shape = server._shape_comment_for_sidecar
+    for flag in (True, False):
+        record = shape({"id": "some-reply", "parent": "Parent_123", "author_is_uploader": flag,
+                        "author_id": "unneeded channel ID"})
+        assert record["parent"] == "Parent_123" and record["author_is_uploader"] is flag
+        assert "author_id" not in record
+    for parent in ("root", "x?list", "", {}, None):
+        row = shape({"parent": parent, "author_is_uploader": "false"})
+        assert "parent" not in row and "author_is_uploader" not in row

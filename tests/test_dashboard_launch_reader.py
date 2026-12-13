@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 import zlib
 
 import pytest
@@ -69,7 +70,7 @@ def test_reader_and_generate_skip_dark_frames_but_keep_unknowns(capture):
     assert (folder / "screenshots" / "dark.png").exists()
 
 
-def test_suggestions_and_image_routes_keep_original_ids_after_filtering(capture):
+def test_suggestions_and_image_routes_keep_original_ids_after_filtering(capture, monkeypatch):
     folder, _, _, idx, handler = capture
     payload = server._screenshot_list_for_yoink(idx, "synthetic")
     assert [shot["index"] for shot in payload["screenshots"]] == [1, 2, 3]
@@ -77,9 +78,13 @@ def test_suggestions_and_image_routes_keep_original_ids_after_filtering(capture)
     status, suggested = handler._handle_yoink_screenshots_suggest("/yoinks/synthetic/screenshots/suggest")
     assert status == 200 and suggested["total_available"] == 3
     assert [shot["index"] for shot in suggested["selected"]] == [1, 2, 3]
-    handler._send_file = lambda path, mime: (path, mime)
+    image = folder / "screenshots" / "edge.png"
+    read = Mock(wraps=server.read_checked_bytes)
+    monkeypatch.setattr(server, "read_checked_bytes", read)
+    handler._send_file_bytes = lambda body, mime: (body, mime)
     assert handler._handle_yoink_screenshot_file("/yoinks/synthetic/screenshots/1.png") == (
-        folder / "screenshots" / "edge.png", "image/png")
+        image.read_bytes(), "image/png")
+    read.assert_any_call(server.DESKTOP_ROOT, image, limit=server.MAX_SERVED_FILE_BYTES)
     assert handler._handle_yoink_screenshot_file("/yoinks/synthetic/screenshots/0.png")[0] == 404
 
 

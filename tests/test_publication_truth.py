@@ -75,8 +75,8 @@ def publication(capture, tmp_path):
         "_job_text_only_corpus": lambda text: text,
     })
     _load(ROOT / "server.py", {
-        "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
-        "_capture_folder_removed", "_publication_retry_superseded",
+        "PlaylistJobCancelled", "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
+        "_research_library_transcript", "_capture_folder_removed", "_publication_retry_superseded",
         "_publication_retry_superseded_locked", "_record_single_extract_job",
         "_public_job", "_sanitize_single_job_result", "_index_job_row", "_persist_jobs_locked",
         "_add_job_record", "_supersede_terminal_single_jobs_locked", "_make_job_id",
@@ -340,7 +340,7 @@ def test_refresh_publication_retry_keeps_previous_backup(phase6_refresh, tmp_pat
     })
     _load(ROOT / "server.py", {
         "_schedule_publication_retry", "_retry_publication_one", "_finish_publication_retry",
-        "_capture_folder_removed", "_publication_retry_superseded",
+        "_research_library_transcript", "_capture_folder_removed", "_publication_retry_superseded",
         "_publication_retry_superseded_locked", "_make_job_id",
     }, scope)
     with monkeypatch.context() as patch:
@@ -672,7 +672,11 @@ def test_pending_download_hands_off_to_one_local_publication_retry(publication, 
     job = _job(state)
     assert job["state"] == "completed"
     succeeded, = state.idx.list_pending(include_terminal=True)
-    assert succeeded == dict(row, status="succeeded", last_error=None, succeeded_job_id=job["id"])
+    # 3.20 rows carry updated_at, which moves when the row settles (by a second or not).
+    assert succeeded["updated_at"] >= row["updated_at"]
+    assert ({k: v for k, v in succeeded.items() if k != "updated_at"}
+            == {k: v for k, v in dict(row, status="succeeded", last_error=None,
+                                      succeeded_job_id=job["id"]).items() if k != "updated_at"})
     assert state.idx.retry_pending_now(pending_id) is False
     assert state.scope["_retry_pending_one"]() is False
     assert state.scope["_retry_publication_one"]() is False

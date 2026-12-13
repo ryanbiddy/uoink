@@ -2524,9 +2524,15 @@ def publish_transcript(conn, video_id: str, *, cues, media_block, artifacts, tic
             if isinstance(sidecar.get("health"), dict):
                 conn.execute("UPDATE yoinks SET health_score_json=? WHERE video_id=?",
                              (_json(sidecar["health"]), video_id))
-            if sidecar.get("transcript_source"):
+            has_track = isinstance(sidecar.get("transcript"), list)
+            if has_track or sidecar.get("transcript_source"):
                 metadata = _metadata(item)
-                metadata["transcript_source"] = sidecar["transcript_source"]
+                if has_track:
+                    # Tidy/restore can replace every spoken line. Publish
+                    # the word-presence fact with its new citations.
+                    metadata["has_transcript_words"] = any(str(c.get("text") or "").strip() for c in cues)
+                if sidecar.get("transcript_source"):
+                    metadata["transcript_source"] = sidecar["transcript_source"]
                 conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
                              (json.dumps(metadata, ensure_ascii=False), video_id))
         conn.commit()

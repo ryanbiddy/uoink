@@ -1,5 +1,6 @@
 """In-process GET dispatch, with disposable data and no listening helper."""
 from io import BytesIO
+from pathlib import Path
 import json
 import socket
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ import urllib.request
 import pytest
 
 import research
-from tests.test_research_evidence import rig
+from tests.test_research_evidence import evidence, rig
 from tests.test_research_publish import prepared, publish, claim
 
 
@@ -132,8 +133,48 @@ def test_publish_adds_quote_free_dashboard_view(rig):
     view = research.run_view(rig.root, run["run_id"])
     assert view["exports"] == {"html": True, "md": True}
     assert view["report"]["claims"][0]["text"] == good["text"]
+    # The dashboard can open the precise saved cue even when the public
+    # source player starts two seconds early. It still gets no quote text.
+    assert view["report"]["claims"][0]["receipts"][0]["start"] == 27.8
     assert view["report"]["claims"][0]["receipts"][0]["deep_link"].endswith("&t=25s")
     assert view["verification"]["dropped"][0]["reasons"] == ["quote_not_found"]
     assert "fabricated quote" not in json.dumps(view)
     assert all("quote" not in ref for c in view["report"]["claims"] for ref in c["receipts"])
     assert result["verification"] == {key: view["verification"][key] for key in result["verification"]}
+
+
+def test_counter_receipt_has_its_own_cue_not_the_support_or_player_time(rig):
+    run, excerpt = prepared(rig)
+    evidence(run, stance_hint="counter")
+    other = {"excerpt_id": excerpt, "quote": "however benchmarks miss failures in real workflows"}
+    publish(run, [claim(excerpt, contested=True, counter_refs=[other])])
+    view = research.run_view(rig.root, run["run_id"])
+    refs = view["report"]["claims"][0]["receipts"]
+    assert [(ref["counter"], ref["start"]) for ref in refs] == [(False, 27.8), (True, 38)]
+    assert refs[1]["deep_link"].endswith("&t=36s")
+    assert all("quote" not in ref for ref in refs)
+
+
+def test_republishing_a_v3_report_recovers_missing_cue_starts(rig, monkeypatch):
+    run, excerpt = prepared(rig)
+    claims = [claim(excerpt)]
+    # Stamp the real payload with the old cache key. Only the dashboard view
+    # lacked cue starts. Neither the exported report nor the inputs changed.
+    def old_format(value, **opts):
+        if isinstance(value, dict) and "evidence_calls" in value and "payload" in value:
+            value = {**value, "version": 3}
+        return json.dumps(value, **opts)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(research, "json", SimpleNamespace(**{**vars(json), "dumps": old_format}))
+        output = publish(run, claims)
+    path = Path(output["verification_path"])
+    cached = json.loads(path.read_text(encoding="utf-8"))
+    cached["display"]["claims"][0]["receipts"][0].pop("start", None)
+    path.write_text(json.dumps(cached), encoding="utf-8")
+    before = research.run_view(rig.root, run["run_id"])
+    assert "start" not in before["report"]["claims"][0]["receipts"][0]
+    publish(run, claims)
+    after = research.run_view(rig.root, run["run_id"])
+    assert after["report"]["claims"][0]["receipts"][0]["start"] == 27.8
+    assert json.loads(path.read_text(encoding="utf-8"))["input_hash"] != cached["input_hash"]

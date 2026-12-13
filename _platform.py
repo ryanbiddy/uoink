@@ -18,6 +18,7 @@ import ctypes
 import errno
 import os
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,100 @@ def media_binary(name: str) -> str:
     if path.is_symlink() or helpers.is_symlink() or not path.is_file():
         raise FileNotFoundError(f"Bundled media executable missing: {path}")
     return str(path)
+
+
+_YTDLP_SWITCHES = {
+    "--dump-single-json", "--dump-json", "--no-download", "--skip-download",
+    "--no-playlist", "--flat-playlist", "--no-warnings", "--no-check-formats",
+    "--no-write-thumbnail", "--ignore-no-formats-error", "--write-comments",
+    "--write-info-json", "--no-write-info-json", "--write-subs", "--write-auto-subs",
+    "--force-overwrites",
+}
+_YTDLP_OPTIONS = {
+    "-f", "-o", "--sub-lang", "--sub-format", "--convert-subs", "--max-filesize",
+    "--playlist-end", "--playlist-items", "--extractor-retries", "--extractor-args",
+    "--print", "--download-sections", "--concurrent-fragments", "--retries",
+    "--fragment-retries", "--socket-timeout",
+}
+_FFMPEG_OPTIONS = {
+    "-loglevel", "-v", "-ss", "-i", "-t", "-map", "-ac", "-ar", "-c:a",
+    "-protocol_whitelist", "-f", "-max_pixels", "-frames:v", "-vf", "-pix_fmt", "-q:v",
+}
+
+
+def _media_options(args, switches, pairs):
+    """Only options used by the helper. Do not treat a switch as a value."""
+    from uoink_core.storage import request_path
+
+    result = []
+    it = iter(args)
+    for flag in it:
+        if flag in switches:
+            result.append(flag)
+            continue
+        if flag not in pairs:
+            raise ValueError("Unsupported media option.")
+        value = next(it, "")
+        if not value or value.startswith("-"):
+            raise ValueError("Missing media option value.")
+        if flag in {"-o", "-i"}:
+            value = str(request_path(value))
+        elif flag == "--print" and value != "%(comments)j":
+            raise ValueError("Unsupported media output format.")
+        result.extend((flag, value))
+    return result
+
+
+@dataclass(frozen=True)
+class MediaCommand:
+    executable: str
+    args: tuple[str, ...]
+
+
+def media_command(cmd: list[str], ytdlp_cmd: list[str]) -> MediaCommand:
+    """Choose the executable independently of the options and media target.
+
+    Network admission stays with the caller. Keep user data out of the switches
+    even when a caller accidentally omits the option terminator.
+    """
+    from urllib.parse import urlsplit
+    from uoink_core.storage import request_path
+
+    if (not isinstance(cmd, list) or not cmd
+            or any(not isinstance(arg, str) or any(ord(c) < 32 for c in arg) for arg in cmd)):
+        raise ValueError("Invalid media command.")
+    if ytdlp_cmd and cmd[:len(ytdlp_cmd)] == ytdlp_cmd:
+        args = cmd[len(ytdlp_cmd):]
+        if args == ["--version"]:
+            return MediaCommand(ytdlp_cmd[0], (*ytdlp_cmd[1:], "--version"))
+        if len(args) < 2 or args[-2] != "--":
+            raise ValueError("Expected a single media target after --.")
+        target = args[-1]
+        if not re.fullmatch(r"(?i:https?)://[^\s\\]+|ytsearch(?:date)?[0-9]{1,4}:.+", target):
+            raise ValueError("Expected a media link or YouTube search.")
+        if not target.startswith("ytsearch"):
+            url = urlsplit(target)
+            if (url.scheme not in ("http", "https") or not url.hostname
+                    or url.username is not None or url.password is not None):
+                raise ValueError("Expected an HTTP or HTTPS media link.")
+        options = _media_options(args[:-2], _YTDLP_SWITCHES, _YTDLP_OPTIONS)
+        return MediaCommand(ytdlp_cmd[0], (*ytdlp_cmd[1:], *options, "--", target))
+
+    for name in ("ffmpeg", "ffprobe"):
+        binary = media_binary(name)
+        if cmd[0] != binary:
+            continue
+        if cmd[1:] == ["-version"]:
+            return MediaCommand(binary, ("-version",))
+        output = request_path(cmd[-1])
+        if name == "ffmpeg":
+            options = _media_options(cmd[1:-1], {"-y", "-nostdin", "-vn"}, _FFMPEG_OPTIONS)
+            if options.count("-i") != 1:
+                raise ValueError("Expected one media input.")
+        else:
+            options = _media_options(cmd[1:-1], set(), {"-v", "-select_streams", "-show_entries", "-of"})
+        return MediaCommand(binary, (*options, str(output)))
+    raise ValueError("Unsupported media executable.")
 
 
 def ytdlp_media_args() -> list[str]:
@@ -610,7 +705,16 @@ def open_in_os(path: Path | str) -> None:
     Raises the underlying OSError on failure -- callers wrap in
     try/except for "best-effort, log-on-failure" semantics, matching the
     pre-Sprint-19.5 behaviour where each call site had its own catch."""
-    p = str(path)
+    import stat
+    from uoink_core.storage import _redirected, request_path
+
+    target = request_path(path)
+    entry = target.lstat()
+    markdown = (target.suffix.lower() == ".md" and stat.S_ISREG(entry.st_mode)
+                and entry.st_nlink == 1)
+    if _redirected(entry) or not (stat.S_ISDIR(entry.st_mode) or markdown):
+        raise ValueError("Choose a folder or a saved Markdown file.")
+    p = str(target)
     if sys.platform == "win32":
         # os.startfile is Windows-only; the type ignore mirrors the
         # comments that used to live at every call site.

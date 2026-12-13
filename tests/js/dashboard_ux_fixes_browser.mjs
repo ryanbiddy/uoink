@@ -225,8 +225,10 @@ try {
 
     await page.evaluate(() => navigateTo("#generate"));
     assert.equal(await page.locator("#voiceWarningPanel strong").textContent(), "Canned-phrase check");
+    assert.ok(await page.locator("#voiceWarningPanel").isHidden(), "no check before a generated draft");
     await page.evaluate(() => renderWritingResult({ body: "A test draft with enough content to render.", voice_warnings: [{ phrase: "canned test phrase" }], warning_copy: "Check this phrase." }));
     assert.equal(await page.locator("#voiceWarningCopy").textContent(), "Check this phrase. canned test phrase", "warning behavior is preserved");
+    assert.ok(await page.locator("#voiceWarningPanel").isVisible(), "show the result on the generated draft");
     await fit("generate");
     await page.locator("#generateAdvanced summary").click();
     await page.locator("#writingShowWarnings").uncheck();

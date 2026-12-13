@@ -6,6 +6,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 from datetime import datetime, timezone
 from html import unescape
 from urllib.parse import parse_qs, urlsplit
@@ -25,15 +26,22 @@ _request_lock = threading.Lock()
 _last_request_at = None
 
 
-def wait_for_algolia():
-    """Space Algolia requests from concurrent captures and other helper callers."""
+def wait_for_algolia(deadline=None):
+    """Space requests from research and capture. Capture also bounds time spent waiting."""
     global _last_request_at
-    with _request_lock:
+    timeout = -1 if deadline is None else source_subscriptions._remaining(deadline)
+    if not _request_lock.acquire(timeout=timeout):
+        raise TimeoutError
+    try:
         if _last_request_at is not None:
             delay = _last_request_at + REQUEST_INTERVAL - time.monotonic()
             if delay > 0:
+                if deadline is not None and delay >= source_subscriptions._remaining(deadline):
+                    raise TimeoutError
                 time.sleep(delay)
         _last_request_at = time.monotonic()
+    finally:
+        _request_lock.release()
 
 
 def _id(value):
@@ -60,35 +68,32 @@ def item_id(url):
 
 
 def _fetch_item(item):
-    # Fixed HTTPS origin, no redirect handling, cookies or story-link fetches.
-    conn = http.client.HTTPSConnection(API_HOST, timeout=TIMEOUT)
+    import page_extractor as pages
+
+    deadline = source_subscriptions._monotonic() + TIMEOUT
     try:
-        wait_for_algolia()
-        conn.request("GET", f"/api/v1/items/{item}",
-                     headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-        resp = conn.getresponse()
-        if resp.status != 200:
-            message = {404: "Algolia could not find this Hacker News item.",
-                       429: "Algolia is rate-limiting requests. Try again in a minute."}.get(
-                           resp.status, f"Algolia returned HTTP {resp.status} for this Hacker News item.")
-            raise source_subscriptions.ServiceError("fetch_failed", message, http_status=resp.status)
-        raw = bytearray()
-        deadline = time.monotonic() + TIMEOUT
-        while len(raw) <= MAX_BYTES:
-            if time.monotonic() > deadline:
-                raise TimeoutError
-            chunk = resp.read1(min(65536, MAX_BYTES + 1 - len(raw)))
-            if not chunk:
-                break
-            raw.extend(chunk)
+        wait_for_algolia(deadline)
+        try:
+            response = source_subscriptions.public_http_open(
+                f"https://{API_HOST}/api/v1/items/{item}", method="GET",
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                timeout=TIMEOUT, follow_redirects=False, deadline=deadline,
+                check_addresses=pages.PageSitePolicy(None, mode=pages.SITES_PUBLIC).check_with_deadline(deadline))
+        except urllib.error.HTTPError as error:
+            response = error
+        with response as resp:
+            if resp.status != 200:
+                message = {404: "Algolia could not find this Hacker News item.",
+                           429: "Algolia is rate-limiting requests. Try again in a minute."}.get(
+                               resp.status, f"Algolia returned HTTP {resp.status} for this Hacker News item.")
+                raise source_subscriptions.ServiceError("fetch_failed", message, http_status=resp.status)
+            raw = pages._read_limited(resp, MAX_BYTES, deadline)
         if len(raw) > MAX_BYTES:
             raise ValueError("This Hacker News thread exceeds the download limit.")
     except TimeoutError as exc:
         raise ValueError("Algolia took too long to return the Hacker News thread.") from exc
     except (OSError, http.client.HTTPException) as exc:
         raise ValueError("Could not reach the Hacker News API at hn.algolia.com.") from exc
-    finally:
-        conn.close()
     try:
         # No HN integer field needs more than the 20 digits accepted for IDs.
         # Skip oversized numbers without converting them or losing the story.

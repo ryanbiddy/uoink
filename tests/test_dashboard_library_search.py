@@ -60,6 +60,32 @@ def search(params):
     return body
 
 
+def test_dashboard_addresses_the_first_matching_cue_without_retiming_a_clip(corpus, tmp_path):
+    from types import SimpleNamespace
+    from tests.test_phase6_bc2 import _youtube_sidecar
+
+    item = _youtube_sidecar(SimpleNamespace(root=tmp_path), "seaway00001", chapters=[], transcript=[
+        (30.1, 34.0, "A lantern at the entrance."),
+        (34.1, 36.8, "The keeper has to verify the"),
+        (36.9, 39.3, "output of the new lamp.")])
+    item.corpus_path.write_text(" ".join(t for _, _, t in item.entries), encoding="utf-8")
+    item.sidecar_path.write_text(json.dumps(item.sidecar), encoding="utf-8")
+    assert server._index_yoink(item.folder, item.sidecar, item.corpus_path, item.sidecar_path)
+    result, = search({"q": "VERIFY the output", "mode": "keyword", "match": "strict"})["results"]
+    assert result["timestamp_seconds"] == result["passage"]["start"] == 30.1
+    assert result["match_seconds"] == 34.1
+    assert "speaker_spans_json" not in json.dumps(result)
+    # Separate term hits have no single matched cue. Legacy and damaged
+    # annotations must also keep the existing clip-level link.
+    other, = search({"q": "lantern output", "match": "strict"})["results"]
+    assert "match_seconds" not in other
+    with corpus.write_transaction() as db:
+        db.execute("UPDATE clips SET speaker_spans_json=? WHERE video_id=?",
+                   (json.dumps([{"start": 45, "text_start": 0, "text_end": 85}]), "seaway00001"))
+    changed, = search({"q": "verify the output", "match": "strict"})["results"]
+    assert "match_seconds" not in changed and changed["timestamp_seconds"] == 30.1
+
+
 def test_dashboard_narrows_to_all_words_and_reuses_cli_passages(corpus, dashboard_query):
     body = search(dashboard_query)
     assert body["total"] == 2

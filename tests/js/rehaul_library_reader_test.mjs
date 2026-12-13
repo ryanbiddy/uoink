@@ -417,7 +417,9 @@ async function groupPaste() {
     const enter = p.els.searchInput.dispatch("keydown", { key: "Enter" });
     check(enter.defaultPrevented, "Enter in the box is the capture, not a form submit");
     await settle();
-    const post = p.requests.find((r) => r.method === "POST");
+    const posts = p.requests.filter((r) => r.method === "POST");
+    check(posts[0]?.path.startsWith("/detect?url="), "preview sends a browser-origin POST");
+    const post = posts[1];
     check(Boolean(post) && post.path === "/playlist/start", "a playlist link goes to the playlist route /detect named", post && post.path);
     const body = post ? JSON.parse(post.body) : {};
     check(body.url === "https://www.youtube.com/playlist?list=PL123" && body.interval === 30, "the capture posts the link with the usual interval", body);
@@ -530,7 +532,8 @@ async function groupPaste() {
     check(p.els.libraryCaptureNote.textContent.includes("can't capture that link"), "the note says it can't capture it", p.els.libraryCaptureNote.textContent);
     p.els.searchInput.dispatch("keydown", { key: "Enter" });
     await settle();
-    check(!p.requests.some((r) => r.method === "POST"), "Enter posts nothing", p.requests.filter((r) => r.method === "POST"));
+    const posts = p.requests.filter((r) => r.method === "POST");
+    check(posts.length === 1 && posts[0].path.startsWith("/detect?url="), "only the preview was posted", posts);
   });
 
   await scenario("text still searches; a link replacing a search drops it", async () => {

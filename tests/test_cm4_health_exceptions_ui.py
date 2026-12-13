@@ -12,6 +12,10 @@ DASHBOARD = (ROOT / "assets" / "dashboard" / "index.html").read_text(
 
 
 def test_library_card_health_is_exception_only() -> None:
+    summary = DASHBOARD[
+        DASHBOARD.index("function healthSummary(issues)")
+        : DASHBOARD.index("function healthException(health, row = {})")
+    ]
     function = DASHBOARD[
         DASHBOARD.index("function healthException(health, row = {})")
         : DASHBOARD.index("function videoIdOf(row)")
@@ -22,8 +26,10 @@ def test_library_card_health_is_exception_only() -> None:
     ]
 
     assert 'if (!issues.length) return "";' in function
-    assert '"Needs attention"' in function
-    assert '"Still working"' in function
+    assert "const { tone, kind, shown } = healthSummary(issues)" in function
+    assert 'tone: "fail", kind: "Needs attention"' in summary
+    assert 'tone: "warn", kind: "Still working"' in summary
+    assert 'tone: "info", kind: "Capture details"' in summary
     assert "${healthException(row.health, row)}" in card
     assert "healthDots(row.health)" not in card
 

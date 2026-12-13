@@ -77,9 +77,9 @@ def child(tmp_path):
         "source_subscriptions": sources, "log": logging.getLogger(__name__),
     }
     _load_cancelled(scope)
-    _load(ROOT / "server.py", {"_run_subprocess", "_terminate_process", "_raise_if_cancelled"}, scope)
+    _load(ROOT / "server.py", {"_run_child", "_terminate_process", "_raise_if_cancelled"}, scope)
     return SimpleNamespace(proc=proc, sources=sources, spawn=spawn, scope=scope,
-                           run=lambda **kw: scope["_run_subprocess"](["mock-yt-dlp"], **kw))
+                           run=lambda **kw: scope["_run_child"]("mock-yt-dlp", **kw))
 
 
 def test_supervised_child_records_the_owner_until_cleanup(child):

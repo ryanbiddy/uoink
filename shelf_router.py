@@ -229,6 +229,47 @@ def shelf_key(name: Any) -> str:
     return unicodedata.normalize("NFC", str(name or "")).strip().casefold()
 
 
+def display_shelf_sql(column, fallback="?"):
+    """The primary shelf shown by the Library, including old blank topics."""
+    whitespace = ("char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,"
+                  "8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)")
+    return f"COALESCE(NULLIF(TRIM({column}, {whitespace}), ''), {fallback})"
+
+
+# Count and route shelves without returning every item's transcript metadata.
+CAPTURE_MEMBERSHIP_METADATA = """CASE WHEN instr(metadata_json, '"capture_other_shelves"') > 0
+    THEN metadata_json END AS metadata_json"""
+
+
+def shelf_names(primary, others=()):
+    """Primary first, with a single display spelling for each capture shelf."""
+    names = {}
+    for raw in (primary, *(others if isinstance(others, (tuple, list)) else ())):
+        # Old display topics may predate folder-name validation. Memberships
+        # are labels and are never used to construct a filesystem path.
+        name = _tidy_name_text(raw) if isinstance(raw, str) else None
+        if name:
+            names.setdefault(shelf_key(name), name)
+    return list(names.values())
+
+
+def capture_shelves(primary, metadata):
+    if isinstance(metadata, str):
+        if '"capture_other_shelves"' not in metadata:
+            return shelf_names(primary)
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = None
+    others = metadata.get("capture_other_shelves") if isinstance(metadata, dict) else None
+    return shelf_names(primary, others)
+
+
+def has_capture_shelf(primary, metadata, wanted):
+    key = shelf_key(_tidy_name_text(wanted)) if isinstance(wanted, str) else ""
+    return any(shelf_key(name) == key for name in capture_shelves(primary, metadata))
+
+
 def canonical_shelf(name: str, known: Iterable[str]) -> str:
     """The spelling of an existing shelf that matches name (any case, any
     Unicode form), else name itself."""
@@ -950,7 +991,7 @@ def _proposal_item(row: dict, reason: str, source: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def sync_files(sidecar_path: Any, corpus_path: Any, shelf: str, *,
-               by_hand: bool | None = None, root=None) -> list[str]:
+               by_hand: bool | None = None, root=None, shelves=None, video_id=None, has_body=None) -> list[str]:
     """Write the new shelf into the save's sidecar (when it records one) and
     the corpus note's Topic line (when it has one). Folders stay where they
     are. by_hand=True also records in the sidecar that the user placed it
@@ -971,8 +1012,18 @@ def sync_files(sidecar_path: Any, corpus_path: Any, shelf: str, *,
                     data = json.load(source)
             except ValueError:
                 data = None
+        if shelves is not None and not isinstance(data, dict):
+            raise OSError("The saved sidecar is missing or unreadable.")
         if isinstance(data, dict):
             before = dict(data)
+            if video_id:
+                if data.get("video_id", video_id) != video_id:
+                    raise OSError("The saved sidecar belongs to another item.")
+                data["video_id"] = video_id
+            if isinstance(has_body, bool):
+                data["has_body"] = has_body
+            if shelves is not None:
+                data["shelves"] = shelf_names(shelf, shelves)
             if "topic" in data or by_hand:
                 data["topic"] = shelf
             if by_hand:
@@ -988,6 +1039,8 @@ def sync_files(sidecar_path: Any, corpus_path: Any, shelf: str, *,
         if path.is_file():
             with open_regular(root or Path(path.anchor), path) as source:
                 text = source.read()
+        if text is None and shelves is not None:
+            raise OSError("The saved corpus is missing.")
         if text is not None:
             line = f"**Topic:** {shelf}"
             match = _TOPIC_LINE_RE.search(text)
@@ -1348,7 +1401,8 @@ def _pending_shelf_keys(data_root):
         uri = path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if idle else "")
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
             return {url_key(row[0]) for row in db.execute(
-                "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing')")}
+                "SELECT url FROM pending_yoinks WHERE status IN ('pending','running','publishing',"
+                "'queue:pending','queue:running','queue:publishing')")}
     except (sqlite3.Error, OSError):
         return None
 
@@ -1359,13 +1413,24 @@ def capture_hints(data_root, url):
     nested handler. A hint that was already there may belong to another
     capture that is still running, so it is never touched here."""
     previous = getattr(_held, "capture", None)
+    previous_owner = getattr(_held, "capture_owner", None)
+    owner = _held.capture_owner = uuid.uuid4().hex
     written = _held.capture = {}
     try:
         yield
     finally:
         _held.capture = previous
+        _held.capture_owner = previous_owner
         for root, entries in written.items():
-            _forget_hint_keys(root, entries, finished_only=True, expected=entries)
+            _forget_hint_keys(root, entries, finished_only=True, owner=owner)
+
+
+def current_capture_shelf(url):
+    key = url_key(url)
+    for entries in (getattr(_held, "capture", None) or {}).values():
+        if key in entries:
+            return entries[key]["shelf"]
+    return None
 
 
 def remember_hints(data_root: Path, pairs: Iterable[tuple[str, str]], *, by_hand: bool = False) -> int:
@@ -1400,7 +1465,16 @@ def remember_hints(data_root: Path, pairs: Iterable[tuple[str, str]], *, by_hand
         for key, name in clean:
             if key in pending and not by_hand:
                 continue
-            hints[key] = {"shelf": name, "at": now, **({"hand": True} if by_hand else {})}
+            old = hints.get(key) or {}
+            owners = {k: v for k, v in (old.get("owners") or {}).items() if _hint_fresh(v, now)}
+            if owners and not by_hand:
+                continue
+            hint = {"shelf": name, "at": now, **({"hand": True} if by_hand else {})}
+            if capture is not None:
+                owners[_held.capture_owner] = dict(hint)
+            if owners:
+                hint["owners"] = owners
+            hints[key] = hint
         if len(hints) > HINT_CAP:
             newest = sorted(hints, key=lambda k: (k in pending, hints[k].get("at") or 0), reverse=True)
             hints = {k: hints[k] for k in newest[:HINT_CAP]}
@@ -1416,7 +1490,7 @@ def forget_hints(data_root: Path, urls: Iterable[Any], *, finished_only=False) -
     return _forget_hint_keys(data_root, {k for k in (url_key(u) for u in urls) if k}, finished_only)
 
 
-def _forget_hint_keys(data_root, keys, finished_only, expected=None):
+def _forget_hint_keys(data_root, keys, finished_only, owner=None):
     path = hints_path(data_root)
     if not keys or not path.exists():
         return 0
@@ -1424,14 +1498,25 @@ def _forget_hint_keys(data_root, keys, finished_only, expected=None):
         with locked(data_root):
             hints = _read_hints(path)
             gone = set(keys).intersection(hints)
+            queued = set()
             if finished_only:
                 gone = {k for k in gone if isinstance(hints[k], dict) and hints[k].get("hand")
-                        and (expected is None or hints[k] == expected[k])}
+                        and (owner is None or owner in (hints[k].get("owners") or {}))}
                 if gone:
                     queued = _pending_shelf_keys(data_root)
-                    gone = set() if queued is None else gone - queued
+                    if queued is None:
+                        return 0
+                    if owner is None:
+                        gone -= queued
             for key in gone:
-                hints.pop(key)
+                others = {k: v for k, v in (hints[key].get("owners") or {}).items()
+                          if finished_only and k != owner and _hint_fresh(v, time.time())}
+                if others:
+                    hints[key] = dict(max(others.values(), key=lambda v: v["at"]), owners=others)
+                elif key in queued:
+                    hints[key].pop("owners", None)
+                else:
+                    hints.pop(key)
             if gone:
                 _write_json(path, {"version": 1, "hints": hints})
             return len(gone)
@@ -1453,6 +1538,8 @@ def hint_entry(data_root: Path, *urls: Any) -> dict | None:
     now = time.time()
     for key in keys:
         value = hints.get(key)
+        if isinstance(value, dict):
+            value = (value.get("owners") or {}).get(getattr(_held, "capture_owner", None), value)
         if _hint_fresh(value, now) or (isinstance(value, dict) and value.get("hand")
                                        and key in (_pending_shelf_keys(data_root) or ())):
             name = clean_shelf_name(value.get("shelf"))

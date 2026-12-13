@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "tests" / "js" / "dash_draft_safety_test.mjs"
 
 GROUPS = [
+    "manual_preview",
     "source_switch",
     "recovered_draft",
     "generate_run",

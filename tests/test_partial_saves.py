@@ -426,7 +426,10 @@ def test_missing_launcher_path_is_never_copied_into_the_error(monkeypatch):
         raise FileNotFoundError(2, "The system cannot find the file specified")
     monkeypatch.setattr(subprocess, "Popen", missing)
     monkeypatch.setattr(server, "SUBPROCESS_KW", {})
-    for cmd, expected in ((["C:/Users/fixture-user/python.exe", "-m", "yt_dlp"], None),
+    launcher = ["C:/Users/fixture-user/python.exe", "-m", "yt_dlp"]
+    monkeypatch.setattr(server, "YTDLP_CMD", launcher)
+    monkeypatch.setattr(server._platform, "media_binary", lambda name: f"C:/tools/{name}.exe")
+    for cmd, expected in (([*launcher, "--version"], None),
                           (["C:/tools/ffmpeg.exe", "-version"], "ffmpeg")):
         with pytest.raises(FileNotFoundError) as caught:
             server._run_subprocess(cmd, check=True, stderr=subprocess.PIPE)

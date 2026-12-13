@@ -62,6 +62,7 @@
           "text": "Spent the week rebuilding a small notes app from scratch. The first version kept everything in one giant file, and every save rewrote the whole thing. That was fine at fifty notes and painful at five thousand.\n\nThe fix was boring: one file per note, an index on the side, and a lock around writes. Search went from four seconds to forty milliseconds.\n\nThe part nobody warns you about is migration. Old notes had three date formats and a few had none. I wrote a tiny checker that lists the odd ones instead of guessing.\n\nFull write-up with the checker script: https://example.com/notes-checker FULL-TEXT-END",
           "created_at": "Sun Nov 01 10:00:00 +0000 2026",
           "author": {
+            "id": "4400000000000000001",
             "name": "Example Writer",
             "screen_name": "example_writer"
           },
@@ -143,6 +144,7 @@
           "text": "Three things I changed in the studio this month, with the photo of the new desk below. First, the lights moved behind the camera so the glasses glare is gone. Second, the microphone arm is clamped to the wall, not the desk, so typing no longer thumps into every take. Third, cables run through one tray.\n\nTotal cost was under a hundred dollars and an afternoon. MEDIA-TEXT-END",
           "created_at": "Sun Nov 01 10:00:00 +0000 2026",
           "author": {
+            "id": "4400000000000000001",
             "name": "Example Maker",
             "screen_name": "example_maker"
           },
@@ -197,6 +199,7 @@
           "text": "The best short guide on naming I have read this year.",
           "created_at": "Sun Nov 01 10:00:00 +0000 2026",
           "author": {
+            "id": "4400000000000000001",
             "name": "Example Reader",
             "screen_name": "example_reader"
           },
@@ -258,6 +261,7 @@
           "text": "",
           "created_at": "Sun Nov 01 10:00:00 +0000 2026",
           "author": {
+            "id": "4400000000000000001",
             "name": "Example Author",
             "screen_name": "example_author"
           },

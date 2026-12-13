@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+from contextlib import nullcontext
 import threading
 import time
 import uuid
@@ -199,8 +200,7 @@ def _video_candidate(row: dict) -> dict | None:
     marker = metadata.get("x_text") if isinstance(metadata, dict) else None
     if isinstance(marker, dict):
         # Captured or repaired by 3.18.0 or later: X said whether it is long.
-        main_cut = bool(marker.get("long_post")) and marker.get("text_completeness") != "complete"
-        if not main_cut and marker.get("quote_complete") is not False:
+        if not x_evidence.marker_cut_off(marker):
             return None
     else:
         try:
@@ -340,8 +340,15 @@ def rewrite_video(row: dict, record: dict, *, index=None, lock=None) -> dict:
         if verdict == "longer":
             text = text[:start] + new_body + text[end:]
             write_text_atomic(corpus, text, newline)
+        marker = text_marker(record)
         if index is not None:
             index.update_corpus_text(row["video_id"], content=text)
+            with index.write_transaction() as conn:
+                # The sidecar's marker ends this repair on restart. Update the
+                # indexed copy first, without replacing concurrent metadata.
+                conn.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json, '$.x_text', json(?)) "
+                             "WHERE video_id=? AND deleted_at IS NULL AND json_valid(metadata_json)",
+                             (json.dumps(marker), row["video_id"]))
         meta_path = Path(row.get("sidecar_path") or corpus).parent / "metadata.json"
         metadata = _read_json(meta_path)
         if isinstance(metadata, dict):
@@ -356,13 +363,13 @@ def rewrite_video(row: dict, record: dict, *, index=None, lock=None) -> dict:
                 metadata["description"] = new_body
                 outcome = "fixed"
             # Any other description (longer, or edited by hand) stays as it is.
-            metadata["x_text"] = text_marker(record)
+            metadata["x_text"] = marker
             _write_json(meta_path, metadata)
         sidecar_path = Path(row.get("sidecar_path") or meta_path)
         if sidecar_path != meta_path:  # the reader's copy of the marker
             sidecar = _read_json(sidecar_path)
             if isinstance(sidecar, dict):
-                sidecar["x_text"] = text_marker(record)
+                sidecar["x_text"] = marker
                 _write_json(sidecar_path, sidecar)
     if index is not None:
         _heal_bindings(index, row["video_id"])
@@ -411,12 +418,21 @@ def _repaired_post(old: dict, fresh: dict) -> dict:
     return merged
 
 
+def _repair_longer(post: dict, full: str) -> bool:
+    # A resumed journal can predate the latest save. Apply the same short-edit
+    # rule as thread re-saves, unless X explicitly marked this copy truncated.
+    saved = post.get("text") or ""
+    if post.get("text_completeness") != "truncated" and len(x_fulltext.normalize(saved)) < 20:
+        return False
+    return _longer(saved, full)
+
+
 def _quote_longer(old: dict, record: dict) -> bool:
     old_quote = old.get("quote") if isinstance(old.get("quote"), dict) else {}
     new_quote = (record.get("evidence") or {}).get("quote") or {}
     return bool(old_quote.get("text") and new_quote.get("text") and record.get("quote_complete")
                 and str(old_quote.get("id") or "") == str(new_quote.get("id") or "")
-                and _longer(old_quote["text"], new_quote["text"]))
+                and _repair_longer(old_quote, new_quote["text"]))
 
 
 def rewrite_thread(row: dict, records: dict, *, index=None, lock=None) -> dict:
@@ -439,11 +455,24 @@ def rewrite_thread(row: dict, records: dict, *, index=None, lock=None) -> dict:
             record = records.get(str(post.get("id") or "")) if isinstance(post, dict) else None
             if not record:
                 continue
-            main = _longer(post.get("text") or "", record["text"])
+            main = _repair_longer(post, record["text"])
             quoted = _quote_longer(post, record)
             if not (main or quoted):
                 continue
             fresh = _repaired_post(post, record["evidence"])
+            # A quote-only repair must not merge stale main text into the
+            # sidecar, nor may a main repair replace a newer complete quote.
+            if not main:
+                for key in ("text", "raw_text", "text_completeness", "text_completeness_reason",
+                            "capture_provider", "expanded_links", "entities"):
+                    if key in post:
+                        fresh[key] = post[key]
+                    else:
+                        fresh.pop(key, None)
+            if not quoted:
+                fresh["quote"] = post.get("quote")
+                fresh["quote_status"] = post.get("quote_status", "unknown")
+                fresh["text_repair"].pop("original_quote_text", None)
             if main:
                 text = _swap_body(text, x_evidence.expanded_text(post), x_evidence.expanded_text(fresh),
                                   fresh["text_completeness"], fresh["capture_provider"])
@@ -539,12 +568,13 @@ class RepairJob:
     injectable so tests run offline and fast."""
 
     def __init__(self, *, data_root: Path, index_getter, fxtwitter_getter=lambda: False,
-                 corpus_lock=None, fetch=None, fetch_article=None, persist_article=None,
+                 corpus_lock=None, identity_lock=None, fetch=None, fetch_article=None, persist_article=None,
                  sleep=None, clock=time.time, pace=PACE_SEC):
         self.state_path = Path(data_root) / STATE_NAME
         self._index_getter = index_getter
         self._fxtwitter = fxtwitter_getter
         self._corpus_lock = corpus_lock or threading.Lock()
+        self._identity_lock = identity_lock
         self._fetch = fetch
         self._fetch_article = fetch_article
         self._persist_article = persist_article
@@ -1001,11 +1031,15 @@ class RepairJob:
         if row is None:
             return {"outcome": "skipped", "note": "The save was removed."}
         try:
-            if journal.get("kind") == "article":
-                return finish_article(row, journal["saved_as"], index=self._index_getter(), lock=self._corpus_lock)
             if journal.get("kind") == "video":
                 return rewrite_video(row, journal["record"], index=self._index_getter(), lock=self._corpus_lock)
-            return rewrite_thread(row, journal["records"], index=self._index_getter(), lock=self._corpus_lock)
+            with self._identity_lock(row) if self._identity_lock else nullcontext():
+                row = self._row(item["video_id"])
+                if row is None:
+                    return {"outcome": "skipped", "note": "The save was removed."}
+                if journal.get("kind") == "article":
+                    return finish_article(row, journal["saved_as"], index=self._index_getter(), lock=self._corpus_lock)
+                return rewrite_thread(row, journal["records"], index=self._index_getter(), lock=self._corpus_lock)
         except RewriteSkipped as skipped:
             return {"outcome": skipped.outcome, "note": skipped.note}
         except Exception as exc:  # disk, index or an odd file: this save only

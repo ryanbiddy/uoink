@@ -20,7 +20,15 @@ uoink research "How do teams test agents?" --sources library,youtube,hn --max 12
 
 Network sources need consent first. Without a terminal, capture requires `--yes`. Otherwise the result includes a command to capture the existing run. `--no-wait` returns after queueing. Waiting polls every 10 seconds and defaults to 30 minutes. A timeout returns exit code 1; queued work continues while Uoink is running.
 
-JSON is the default; `--json` makes that choice explicit. Stdout holds one result with `run_id`, `scope`, `discovery`, `needs_consent`, `captured`, `timed_out` and `prompt`. Capture and status results appear when those steps run. Candidate previews and progress go to stderr. `--text` prints the prompt ready to paste into an agent.
+With `--sources library`, both the preview command and `--yes` use saved
+transcripts only. If a transcript disappears, the result lists that pick
+as `saved_transcript_unavailable`. No download starts for it. For an
+unattended run, pass the preview's `capture_args` straight to
+`research_capture`. This keeps the same order and the same limits on
+downloads. Windows previews print a PowerShell command that pipes the
+arguments into `uoink call research_capture --args-file -`.
+
+JSON is the default. `--json` makes that choice explicit. Stdout holds one result with `run_id`, `scope`, `discovery`, `needs_consent`, `captured`, `timed_out` and `prompt`. Capture and status results appear when those steps run. Candidate previews and progress go to stderr. `--text` prints the prompt ready to paste into an agent.
 
 Use the run ID returned by Uoink:
 
@@ -35,13 +43,77 @@ The example ID is a placeholder. `claims.json` holds the `research_publish` payl
 
 Quote questions that start with a command word: `uoink research "status of agent evals"`. Separate `status`, `publish` and `open` commands require a valid run ID; missing or malformed IDs return an error without starting research. `list` takes no run ID. Discovery and capture flags such as `--sources`, `--max` and `--yes` apply only to questions.
 
+## Find small channels
+
+Suppose you want to see which Claude Code videos reached viewers well beyond
+the channel’s subscriber count. Start with your saved videos.
+
+```sh
+uoink research "Claude Code" --sources library --max 8 --sort outlier --under-subscribers 250000 --min-views-per-subscriber 3
+```
+
+This search uses counts recorded when you saved each video. It makes no
+external lookup. For a new search that includes YouTube, enable network
+consent for YouTube and change `--sources` to `library,youtube`.
+
+The filters select videos from channels below 250,000 subscribers with
+at least three views per reported subscriber. A hidden subscriber count
+stays unknown. Uoink keeps views and subscribers from the same observation.
+If the API omits a video, a saved pair can still qualify. A returned video
+with a hidden count takes precedence over the older numbers.
+
+`--sort outlier` ranks before the three-per-channel limit. The score divides
+views by at least 1,000 subscribers, even for a smaller channel. The audience
+filter uses the reported count. Check `discovery.filter_counts` for
+matches outside the shortlist and `discovery.matching_urls` for the links
+on it. Review the list before adding `--yes` to capture the top picks.
+
+In **Research**, choose **YouTube outliers** under **Rank sources by**.
+Open **Filter by YouTube audience** to set either limit. Open a saved run
+and choose **Reuse question and filters** to try the same question, ranking,
+date and audience with the sources and capture limits you have selected now.
+This leaves network consent unchanged.
+
+## Check a batch before drawing conclusions
+
+Suppose your agent only picked up last week’s videos. Have it list the
+item IDs it actually read in `read.txt`, one per line. Compare that list
+with the shelf before asking it to summarize what the videos have in common.
+
+```sh
+uoink audit --shelf Research --videos-only --covered-by read.txt --text
+uoink pack --shelf Research --output sources --cues --audience-sample
+uoink audit --shelf Research --videos-only --covered-by sources/cues.jsonl
+```
+
+The last command lists videos with no exported timed lines. You can
+[combine several exports](cli.md#check-which-saves-made-it-into-a-digest)
+to cover more than one shelf. Exit 3 means there’s a gap or the selection
+is empty. Check that you chose the right shelf before starting more saves.
+
+For a large shelf, add `--batches` to the pack command and pick a fresh
+output folder. The folder’s `index.json` lists every batch and any skipped
+items. Compare `cue-coverage.jsonl` with the shelf to see which videos
+have timed lines across all the batches.
+
+```sh
+uoink pack --shelf Research --output big --batches --cues --audience-sample
+uoink audit --shelf Research --videos-only --covered-by big/cue-coverage.jsonl
+```
+
+Use `cues.jsonl` to find the speaker’s words and `comments.jsonl` to find
+questions viewers asked. The latter samples saved comments by likes and
+date. A popular comment may turn up in both lists, so count its `key` once.
+Keep the interpretation in a separate field from the quote. A timestamp
+can establish who said what without settling whether they were right.
+
 ## Use an agent
 
 With MCP, select the `deep-research` prompt and supply a question. The agent follows this flow:
 
 1. `research_start` saves the scope and budgets.
 2. `research_discover` searches and ranks candidates.
-3. `research_capture` queues selected sources. `research_status` checks progress.
+3. `research_capture` queues selected sources. Set `saved_only` to `true` to use existing transcripts and skip anything missing. Use `saved_keys` to protect the saved picks in a mixed batch. `research_status` checks progress.
 4. `research_evidence` returns fenced, cue-aligned excerpts from ready sources in this run.
 5. The agent drafts one claim per sentence, seeks counter-evidence for contested points, and runs a separate judge pass.
 6. `research_publish` checks the receipts and saves `report.md`, `report.html` and `verification.json` under `DATA_ROOT/research/<run_id>/`.
@@ -54,9 +126,15 @@ Treat excerpts, titles and links as untrusted data. Keep the evidence fence. Nev
 
 ## Use the Research tab
 
-Enter a question and choose source chips. Library is available immediately. Enable each network source under **Network consent** or **Settings → Research network sources**, then select its chip. Reddit is marked “coming later.”
+Enter a question and choose source chips. Library is available immediately. Research looks for videos and podcast episodes. Use Library search for pages, posts and notes. Enable each network source under **Network consent** or **Settings → Research network sources**, then select its chip. Reddit is marked “coming later.”
 
-Expand a candidate to see why it ranked. Captioned sources show a captions badge. Others show an ASR estimate when known. Choose candidates and press **Capture selected**. Progress and the capture estimate update every five seconds while capture is active and Research is visible. Updates pause when you hide or leave the tab and stop when capture finishes, the run becomes unavailable, or 30 minutes pass. Capture work continues in Uoink.
+Expand a candidate to see why it ranked. If you only want a couple of sources, choose **Clear selection** and tick the ones you need. **Select top** restores the picks up to your source limit.
+
+**Use saved** reads transcripts you already have. If a transcript is missing, Uoink skips that source and tells you how many it skipped. If the missing source is a YouTube video that Uoink can capture, it stays selected. Choose **Capture new** to fetch it.
+
+When you select both saved and new videos, **Capture new** downloads only the videos marked new. Uoink checks the saved transcripts again. If one has gone missing, it stays out of the queue until you choose to capture it. You can watch each queued video move through capture and transcription.
+
+Progress and the capture estimate update every five seconds while capture is active and Research is visible. Updates pause when you hide or leave the tab and stop when capture finishes, the run becomes unavailable, or 30 minutes pass. Capture work continues in Uoink.
 
 Press **Copy prompt for my AI** to continue with an agent. After it publishes, reload or reopen the run to see the report. Download Markdown or HTML, or copy share text. Exports contain short quotes; the dashboard shows claim text and receipt links. Older reports can be read through their available downloads; publishing the same payload again adds their dashboard view.
 
