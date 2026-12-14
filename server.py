@@ -3397,6 +3397,7 @@ def _get_existing_index(timeout_s: float | None = None) -> "index.Index":
             if not INDEX_PATH.is_file():
                 raise FileNotFoundError(str(INDEX_PATH))
             _index_singleton = index.Index.open_existing(INDEX_PATH)
+            _index_singleton.corpus_root = DESKTOP_ROOT
         return _index_singleton
     finally:
         _index_open_lock.release()

@@ -529,3 +529,122 @@ def test_initial_empty_search_creates_a_library(tool, tmp_path, monkeypatch, pro
     finally:
         if server._index_singleton is not None:
             server._index_singleton.close()
+
+
+@pytest.fixture
+def saved_reader(tmp_path, monkeypatch, product):
+    """Keep the live output binding distinct from paths discovered on disk."""
+    _, lookup, server, runtime = product
+    root = tmp_path / "profile"
+    root.mkdir()
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path / "custom-output")
+    monkeypatch.setattr(server, "INDEX_PATH", root / "index.db")
+    monkeypatch.setattr(server, "_index_singleton", None)
+    monkeypatch.setattr(lookup, "sidecar_roots", lambda _: [root / "output", root / "Podcasts"])
+    monkeypatch.setattr(lookup.isolation, "data_root", lambda _=None: root)
+    monkeypatch.setattr(runtime.registry, "_backend", server)
+    try:
+        yield server, runtime.registry.call_tool
+    finally:
+        if server._index_singleton is not None:
+            server._index_singleton.close()
+
+
+@pytest.mark.parametrize(("tool", "full"), [
+    ("get_uoink_corpus", False), ("get_uoink_corpus", True),
+    ("get_citation_map", False), ("get_citation_map", True),
+    ("get_uoink_health", False),
+])
+def test_saved_episode_reads_use_the_same_320_handle(
+        tool, full, tmp_path, monkeypatch, product, saved_reader):
+    import podcasts
+    from test_podcast_corpus_bridge import _seed_episode
+
+    index = product[0]
+    server, call = saved_reader
+    with monkeypatch.context() as old:
+        old.setattr(index, "_MIGRATIONS_DIR", _old_migrations(tmp_path, index._MIGRATIONS_DIR))
+        resident, episode_id, _, _ = _seed_episode(server.DATA_ROOT)
+    with resident:
+        path = Path(podcasts.get_episode_with_feed(resident, episode_id)["transcript_local_path"])
+        transcript = json.loads(path.read_bytes())
+        transcript["segments"].extend(
+            {"start": 71 + i * 5, "end": 76 + i * 5, "speaker": "HOST",
+             "text": f"Harbor fog. The view from buoy {i} stays clear until the afternoon tide."}
+            for i in range(750))
+        path.write_text(json.dumps(transcript), encoding="utf-8")
+        item = podcasts.episode_to_corpus(resident, episode_id, data_root=server.DATA_ROOT)
+        with resident.write_transaction() as db:
+            db.execute("UPDATE yoinks SET health_score_json=? WHERE video_id=?",
+                       (json.dumps({"check": "indexed"}), item["video_id"]))
+        assert resident.schema_version() == OLD_SCHEMA
+        before = dump(server.INDEX_PATH)
+        result = call(tool, {"slug": item["slug"], **({"full": True} if full else {})})
+        if tool == "get_uoink_health":
+            assert result["ok"] and result["health"] == {"check": "indexed"}
+        elif full:
+            assert result["ok"] and "Harbor fog" in str(result)
+            assert "https://show.example/episodes/42#t=62" in str(result)
+        else:
+            assert not result["ok"] and result["code"] == "full_required"
+            assert result["size_bytes"] > 49152 and "Harbor fog" not in str(result)
+        assert resident.schema_version() == OLD_SCHEMA
+        assert dump(server.INDEX_PATH) == before
+
+
+def test_saved_reads_share_the_bound_320_output_and_evidence(
+        tmp_path, monkeypatch, product, saved_reader):
+    import moments
+
+    index = product[0]
+    server, call = saved_reader
+    with monkeypatch.context() as old:
+        old.setattr(index, "_MIGRATIONS_DIR", _old_migrations(tmp_path, index._MIGRATIONS_DIR))
+        resident = index.Index.open(server.INDEX_PATH)
+    with resident:
+        url = "https://www.youtube.com/watch?v=" + VIDEO
+        ad, clean = "Harbor voucher.", "Harbor fog lifts."
+        cues = [{"start": 0, "end": 5, "text": ad}, {"start": 5, "end": 10, "text": clean}]
+        _save(resident, server.DESKTOP_ROOT, VIDEO, title="At the shore", url=url, shelf="Research",
+              words=ad + " " + clean, sidecar={"video_id": VIDEO, "url": url, "transcript": cues,
+                  "source_chapters": [{"title": "Sponsor", "start_time": 0, "end_time": 5}]})
+        resident.insert_citations(VIDEO, [
+            {"kind": "transcript_chunk", "seq": i, "timestamp_start": c["start"],
+             "timestamp_end": c["end"], "text": c["text"]} for i, c in enumerate(cues)])
+        assert resident.record_entities(VIDEO, [{"name": "Harbor", "type": "other",
+                "mentions": [{"timestamp": 5, "context": clean}]}]) == 1
+        assert moments.add(resident, VIDEO, 5) == {"pinned_seconds": 5}
+        before = dump(server.INDEX_PATH)
+        card = call("get_evidence_card", {"slug": VIDEO})
+        assert card["ok"] and [pin["seconds"] for pin in card["pins"]] == [5]
+        assert any(clean in clip["text"] for clip in card["clips"])
+        hit, = call("find_mentions", {"entity": "Harbor"})["mentions"]
+        assert hit["video_id"] == VIDEO and hit["context"] == clean and hit["completeness"] == "complete"
+        row, = call("query_by_facets", {"topic": "Research"})["yoinks"]
+        assert row["slug"] == VIDEO
+        assert call("query_by_facets", {"topic": "Elsewhere"})["count"] == 0
+        for tool in ("search_uoinks", "search_clips"):
+            result = call(tool, {"query": "Harbor", "mode": "keyword", "skip_sponsors": True})
+            assert result["ok"] and result["skipped_items"] == 0
+            found, = result["results"]
+            assert found["passage"]["text"] == clean and "voucher" not in str(result)
+        assert resident.schema_version() == OLD_SCHEMA
+        assert dump(server.INDEX_PATH) == before
+
+
+@pytest.mark.parametrize("original", [b"", b"This is not an SQLite database."])
+def test_saved_item_file_fallback_leaves_damaged_index_in_place(original, saved_reader):
+    """Markdown can come from disk. Index-only results must not be invented."""
+    server, call = saved_reader
+    server.INDEX_PATH.write_bytes(original)
+    folder = server.DESKTOP_ROOT / VIDEO
+    folder.mkdir(parents=True)
+    (folder / f"{VIDEO}.md").write_text("Saved words.", encoding="utf-8")
+    (folder / f"{VIDEO}.json").write_text(json.dumps({"video_id": VIDEO}), encoding="utf-8")
+    assert not call("list_recent_uoinks", {})["ok"]
+    assert not call("get_citation_map", {"slug": VIDEO})["ok"]
+    corpus = call("get_uoink_corpus", {"slug": VIDEO})
+    assert corpus["ok"] and corpus["corpus_md"] == "Saved words." and corpus["citations"] == []
+    assert server.INDEX_PATH.read_bytes() == original
+    assert list(server.DATA_ROOT.glob("index.db*")) == [server.INDEX_PATH]

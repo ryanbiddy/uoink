@@ -78,6 +78,7 @@ class Library:
         mp.setattr(server, "DESKTOP_ROOT", self.root)
         mp.setattr(server, "DATA_ROOT", self.data)
         mp.setattr(server, "_get_index", lambda: self.idx)
+        mp.setattr(server, "_get_existing_index", lambda **_: self.idx)
         mp.setattr(server, "_transcript_backfill_instance", None)
         self.settings = {"asr_fallback_enabled": True, "whisper_model": "base",
                          "transcript_reliability_auto_check": False, "keep_media": False}

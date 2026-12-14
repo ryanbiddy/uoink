@@ -260,10 +260,12 @@ def test_route_persists_and_surfaces_everywhere():
         out_root = Path(out_root).resolve()
         idx = index_mod.Index.open(Path(d) / "index.db")
         original_get_index = server._get_index
+        original_get_existing_index = server._get_existing_index
         original_root = server.DESKTOP_ROOT
         original_allowed_roots = server._allowed_roots
         original_mcp_base = getattr(uoink_mcp_tools, "_backend", None)
         server._get_index = lambda: idx
+        server._get_existing_index = lambda **_: idx
         server.DESKTOP_ROOT = out_root
         # Keep /file restricted to this test's output even when the runner
         # uses an isolated profile, which otherwise overrides DESKTOP_ROOT.
@@ -332,6 +334,7 @@ def test_route_persists_and_surfaces_everywhere():
                         f"/file must serve an image content-type: {ctype}")
         finally:
             server._get_index = original_get_index
+            server._get_existing_index = original_get_existing_index
             server.DESKTOP_ROOT = original_root
             server._allowed_roots = original_allowed_roots
             if original_mcp_base is not None:

@@ -35,6 +35,7 @@ def test_query_builder(raw, forgiving, strict):
 def db(tmp_path, monkeypatch):
     with index.Index.open(tmp_path / "index.db") as idx:
         monkeypatch.setattr(server, "_get_index", lambda: idx)
+        monkeypatch.setattr(server, "_get_existing_index", lambda **_: idx)
         monkeypatch.setattr(server, "_check_memory_search_rate_limit", lambda: True)
         monkeypatch.setattr(tools, "_backend", server)
         yield idx

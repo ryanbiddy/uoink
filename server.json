@@ -13,7 +13,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/uoink-3.21.0.mcpb",
-      "fileSha256": "cb81b740905c3aaafd49da49efb47cd762778330d52f7e29ed8ba9a3db53c84b",
+      "fileSha256": "e2cc92de3e403cda77c4b40f190416fcb5a9e909ef38877885782f509814d8c3",
       "transport": {
         "type": "stdio"
       }

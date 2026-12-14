@@ -232,7 +232,8 @@ def _locate_yoink(slug: str):
     # Fast path: index lookup. get_by_slug filters deleted_at IS NULL so a
     # trashed yoink won't resolve here.
     try:
-        row = _saved_read_index().get_by_slug(slug)
+        idx = _saved_read_index()
+        row = idx.get_by_slug(slug)
     except Exception:
         row = None
     if row:
@@ -240,7 +241,8 @@ def _locate_yoink(slug: str):
         if corpus_path:
             try:
                 b = _b()
-                root = b._item_storage_root(row) if row.get("source_type") == "episode" else b.DESKTOP_ROOT
+                root = (b._item_storage_root(row, idx=idx)
+                        if row.get("source_type") == "episode" else b.DESKTOP_ROOT)
                 corpus = checked_path(root, Path(corpus_path))
             except OSError:
                 return None, None, None

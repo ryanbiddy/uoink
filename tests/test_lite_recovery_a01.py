@@ -178,6 +178,7 @@ def test_old_lite_export_on_read(tmp_path, monkeypatch):
     idx = Mock()
     idx.get_by_slug.return_value = idx.get_yoink.return_value = row
     monkeypatch.setattr(server, "_get_index", lambda: idx)
+    monkeypatch.setattr(server, "_get_existing_index", lambda **_: idx)
     monkeypatch.setattr(uoink_mcp_tools, "_backend", server)
     for mode, status, expected in [("lite", "skipped", 1), ("full", "pending", 2)]:
         sidecar.write_text(json.dumps({"long_video_mode": mode, "comments_status": status}), encoding="utf-8")

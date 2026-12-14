@@ -334,6 +334,7 @@ def test_g1_http_registry_handlers_and_coverage(
         ])
 
         monkeypatch.setattr(server, "_get_index", lambda: index)
+        monkeypatch.setattr(server, "_get_existing_index", lambda **_: index)
         uoink_mcp_tools.bind_backend(server)
 
         spec = openapi_bridge.build_spec(

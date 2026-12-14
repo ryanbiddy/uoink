@@ -237,6 +237,7 @@ def test_capture_routes_persist_one_searchable_readable_thread(api, tmp_path, mo
     db = index.Index.open(tmp_path / "index.db")
     monkeypatch.setattr(mcp, "_backend", server)
     monkeypatch.setattr(server, "_get_index", lambda: db)
+    monkeypatch.setattr(server, "_get_existing_index", lambda **_: db)
     monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path)
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(server, "_route_topic", lambda meta, **kw: "Tinkering")
