@@ -181,6 +181,7 @@
     async function refresh() {
       const reply = await send(view, "status");
       if (!view.here()) return;
+      if (reply.configured !== status.configured || reply.paused !== status.paused || !reply.enabled) stopInvite();
       status = reply;
       paint();
     }
@@ -244,8 +245,12 @@
             status = await send(view, "enable", options);
           } catch (error) {
             if (!view.here() || aborted(error)) return;
+            if (["already_configured", "pairing_unreadable"].includes(error?.data?.code)) {
+              await refresh();
+              return;
+            }
             if (error?.data?.code !== "stale_copies") throw error;
-            const confirm = confirmBox("Old connected copies are still on this computer. Uoink will archive edits in the data folder, remove the old copies and turn on sharing at " + value + ". Your original saves stay here. Uoink can’t import the archive yet.",
+            const confirm = confirmBox("Old connected copies are still here. To keep them, restore connected/device.json from your backup, then choose Check status and Resume sharing. Starting over archives edits, removes the old copies and turns on sharing at " + value + ". Your original saves stay here. Uoink can’t import the archive yet.",
               () => submit(value), "Archive edits and start sharing", "Keep existing copies", address.control);
             panel.replaceChildren(confirm);
             view.reveal(confirm);
@@ -260,7 +265,7 @@
       };
       const setupForm = ui.form(() => submit(), address.box, agree.box, row(primary("Turn on sharing")));
       setupForm.addEventListener("input", () => panel.replaceChildren());
-      body.replaceChildren(head("Set up"), serveSteps(), setupForm, limits());
+      body.replaceChildren(head("Set up"), serveSteps(), setupForm, row(button("Check status", check, "ghost")), limits());
     }
 
     function lastUpdate() {
@@ -270,7 +275,7 @@
       if (status.paired && typeof last.received === "number") {
         lines.push(num(last.received) + (last.received === 1 ? " change" : " changes") + " from the other computer");
       }
-      if (status.paired && last.online === false && !last.cancelled) {
+      if (status.paired && !status.pending_computer && last.online === false && !last.cancelled) {
         lines.push(last.reason === "not_paired" ? MESSAGES.not_paired : last.reason === "sync_reset" ? MESSAGES.sync_reset
           : last.reason === "invalid_request" ? "Uoink couldn’t read the other computer’s changes. Check that both copies of Uoink are up to date."
           : last.reason === "paused" ? "Sharing is paused on the other computer."
@@ -290,7 +295,7 @@
       const paused = !!status.paused;
       const pending = !!status.disconnecting;
       const on = !!status.enabled;
-      const state = paused ? ["Paused", "warning", "Sharing is paused"] : on ? ["On", "ok", "Sharing is on"] : ["Stopped", "warning", "Sharing is on"];
+      const state = paused ? ["Paused", "warning", "Sharing is paused"] : on ? ["On", "ok", "Sharing is on"] : ["Stopped", "warning", "Sharing is stopped"];
       const last = status.last || {};
       const updated = status.refreshing ? "Updating now…" : last.at ? when(last.at, true) : "Not yet";
       summary.replaceChildren(block(row(label(state[0], state[1]), bold(state[2])),
@@ -321,7 +326,7 @@
         panel.replaceChildren(confirmBox("Disconnecting removes the connected copies on this computer and forgets both pairings. Your own saves stay where they are. "
           + "First Uoink writes your connected-library edits (shelves, pins, notes and hidden saves) to a file in the Uoink data folder. Uoink can’t import it back yet. "
           + "The other computer keeps its copies until you disconnect there too. Text a phone kept offline stays on that phone until it’s removed there.",
-        disconnect, "Disconnect and remove copies", pending ? "Stay paused" : "Keep sharing", leave));
+        disconnect, "Disconnect and remove copies", paused ? "Stay paused" : "Keep sharing", leave));
       }, "ghost");
       leave.classList.add("connected-caution");
       if (pending) parts.push(row(leave));
@@ -381,7 +386,14 @@
           return;
         }
         run(view, "Pairing with the other computer…", async () => {
-          const reply = await send(view, "join", {link: value, confirm: true});
+          let reply;
+          try {
+            reply = await send(view, "join", {link: value, confirm: true});
+          } catch (error) {
+            if (error?.data?.code !== "not_paired") throw error;
+            link.control.value = "";
+            throw new Error("That link has expired or was already used. Make a new invitation on the other computer.");
+          }
           link.control.value = "";
           if (!view.here()) return;
           status = reply;
@@ -468,7 +480,32 @@
     }
     function disconnect() {
       run(view, "Disconnecting…", async () => {
-        const reply = await send(view, "disable", {confirm: true});
+        let reply;
+        try {
+          reply = await send(view, "disable", {confirm: true});
+        } catch (error) {
+          if (!view.here() || aborted(error)) return;
+          // Closing the listener precedes archiving and clearing the pairing.
+          // A failure can leave the reader paused, or a disconnect in progress.
+          stopInvite();
+          clearTimeout(pollTimer);
+          try {
+            await refresh();
+          } catch {
+            if (!view.here()) return;
+            summary.replaceChildren(block(bold("Sharing status unknown")));
+            body.replaceChildren(row(button("Check status", check)));
+            throw new Error("Uoink lost the connection. Check status before trying again.");
+          }
+          if (!view.here()) return;
+          if (status.disconnecting) throw new Error(MESSAGES.disconnect_pending);
+          if (status.paused) throw new Error("Sharing is paused. Check that Uoink has room and permission to write the edit archive, then try disconnecting again.");
+          if (!status.configured) {
+            view.status("Sharing is off. Check the connected folder for any archived edits.");
+            return;
+          }
+          throw error;
+        }
         if (!view.here()) return;
         stopInvite();
         status = reply;
@@ -829,7 +866,9 @@
       const media = group("");
       if (doc.media?.length) {
         media.append(head("Media"), sub("Media stays on the computer that saved it. Uoink loads a file only when you ask, in 256 KB pieces."));
-        for (const file of doc.media) media.append(mediaRow(file));
+        if (status.paused) media.append(sub("Resume sharing to load media."));
+        else if (!status.enabled) media.append(sub("Check the reader in Manage devices to load media."));
+        else for (const file of doc.media) media.append(mediaRow(file));
       }
       function mediaRow(file) {
         const box = group("connected-media");

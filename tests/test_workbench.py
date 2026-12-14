@@ -161,3 +161,50 @@ def test_status_retries_a_failed_reader_start_without_overwriting_a_pairing(desk
     assert code == 200 and recovered["enabled"]
     assert recovered["device"] == enabled["device"]
     assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("was_paused", [True, False])
+def test_keep_copies_then_restore_pairing_without_restarting(desk, machines, was_paused):
+    """Restoring a backup never requires a new identity or a fresh invitation."""
+    from uoink_core import workbench
+    settings = machines[0].root / "connected" / "device.json"
+    initial = desk(action="enable", params={"address": A, "confirm": True})[1]
+    workbench._reader.catalog.refresh()
+    assert desk(action="edit", params={"operation": "note", "item_id": VIDEO,
+                                       "value": "Preserve this local edit."})[1]["ok"]
+    if was_paused:
+        assert desk(action="pause")[1]["paused"]
+    workbench.close()
+    backup = settings.read_bytes()
+    settings.unlink()
+    assert not desk()[1]["enabled"]
+    code, reply = desk(action="enable", params={"address": A, "confirm": True})
+    assert (code, reply["code"]) == (400, "stale_copies")
+    assert not settings.exists() and not desk()[1]["enabled"]
+    settings.write_bytes(backup)
+    restored = desk()[1]
+    assert restored["configured"] and restored["device"] == initial["device"]
+    assert restored["paused"] and not restored["enabled"]
+    assert settings.read_bytes() == backup
+    assert desk(action="read", params={"item_id": VIDEO})[1]["notes"][0]["text"] == "Preserve this local edit."
+    assert not list(settings.parent.glob("my-edits-*.jsonl"))
+    assert desk(action="resume")[1]["enabled"]
+    assert desk()[1]["device"] == initial["device"]
+
+
+def test_restored_file_with_error_stays_off_and_can_be_replaced(desk, machines):
+    from uoink_core import workbench
+    settings = machines[0].root / "connected" / "device.json"
+    original = desk(action="enable", params={"address": A, "confirm": True})[1]
+    workbench._reader.catalog.refresh()
+    workbench.close()
+    backup = settings.read_bytes()
+    settings.unlink()
+    assert desk(action="enable", params={"address": A, "confirm": True})[1]["code"] == "stale_copies"
+    settings.write_bytes(b"{unfinished")
+    result = desk()[1]
+    assert result["warning_code"] == "pairing_unreadable" and not result["enabled"]
+    assert settings.read_bytes() == b"{unfinished"
+    settings.write_bytes(backup)
+    assert desk(action="resume")[1]["enabled"]
+    assert desk()[1]["device"] == original["device"]

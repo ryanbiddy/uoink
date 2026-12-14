@@ -144,8 +144,11 @@ it has to disconnect.
 
 If a disconnect stops halfway through, choose **Disconnect** again to finish.
 Uoink keeps sharing paused until then. If the pairing file is gone but old
-copies remain, you can choose **Keep existing copies** and restore the file
-from a backup. **Archive edits and start sharing** instead writes recovered
+copies remain, choose **Keep existing copies** and restore
+`connected/device.json` from a backup. Choose **Check status**. Check the
+private address and paired devices before you choose **Resume sharing**.
+
+If you want to start over, **Archive edits and start sharing** writes recovered
 edits to `connected/my-edits-recovered-<id>.jsonl`, clears those old copies
 and starts a new pairing. The archive can include edits from both computers.
 
@@ -155,6 +158,7 @@ and starts a new pairing. The archive can include edits from both computers.
 | --- | --- |
 | The other computer didn't answer | Wake that computer and check Tailscale there. Words it already sent stay searchable. |
 | The private reader port is busy | Close what is using port 5386, then choose Try again. The pairing is safe. |
+| That link has expired or was already used | Make a new invitation on the other computer. Each link works once and expires after five minutes. |
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
 | Uoink couldn't read the other computer's changes | Check that both computers have the latest Uoink, then choose Update now. |

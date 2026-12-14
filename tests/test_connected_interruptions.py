@@ -135,7 +135,9 @@ def test_interrupted_disconnect_never_resumes_under_the_old_key(machines, linked
         assert status["disconnecting"] and status["warning_code"] == "disconnect_pending" and not again.port
         assert _code(lambda: again.manage("resume", {})) == "disconnect_pending"
         assert _code(lambda: again.manage("pause", {})) == "disconnect_pending"
-        assert _code(lambda: again.manage("edit", {})) == "disconnect_pending"
+        assert _code(lambda: again.manage("edit", {
+            "item_id": VIDEO, "operation": "note", "value": "Never apply this edit.",
+        })) == "disconnect_pending"
         assert again.catalog.cursor(old) == 0
         # Even a second failure while recovering must never re-enable the old key.
         with monkeypatch.context() as retry:
@@ -379,3 +381,86 @@ def test_desktop_only_reports_a_lost_pairing_for_a_rejected_key(monkeypatch, sta
         connected.post(A, "search", {}, "K" * 43)
     assert problem.value.code == want
     assert "never display" not in str(problem.value)
+
+
+def test_two_lost_claim_replies_and_background_checks_keep_the_phone(linked):
+    a, b, proxy = linked
+    phone_link = a.manage("invite", {"kind": "phone"})["link"]
+    phone = proxy.request(A, "/api/claim", {"kind": "phone"}, urlsplit(phone_link).fragment)[1]["token"]
+    lost = []
+    b._send = _lose_reply(proxy, lost)
+    for _ in range(2):
+        link = a.manage("invite", {"kind": "computer"})["link"]
+        assert _code(lambda: b.manage("join", {"confirm": True, "link": link})) == "peer_offline"
+        assert proxy.request(A, "/api/claim", {"kind": "computer"}, urlsplit(link).fragment)[0] == 403
+        # The inviter can poll the other computer before the join reply reaches it.
+        assert a.sync()["reason"] == "not_paired"
+        assert a.status()["pending_computer"] and not b.status()["paired"]
+        assert proxy.request(A, "/api/search", {}, phone)[0] == 200
+    b._send = proxy
+    third = a.manage("invite", {"kind": "computer"})["link"]
+    assert b.manage("join", {"confirm": True, "link": third})["paired"]
+    assert b.sync()["online"] and a.sync()["online"]
+    assert not a.status()["pending_computer"]
+    assert len(lost) == 2 and lost[0]["token"] != lost[1]["token"]
+    for stale in lost:
+        assert proxy.request(A, "/api/changes", {"cursor": 0}, stale["token"])[0] == 403
+    assert proxy.request(A, "/api/search", {}, phone)[0] == 200
+
+
+def test_resume_does_not_apply_the_old_in_flight_page_twice(machines, linked):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    a, b, proxy = _paired_with_edit(machines, linked)
+    peer = a.status()["device"]
+    before = b.catalog.cursor(peer)
+    a.manage("edit", {"item_id": VIDEO, "operation": "note", "value": "After the rain."})
+    arrived, release = Event(), Event()
+
+    def delayed(*args):
+        reply = proxy(*args)
+        assert reply["changes"]
+        arrived.set()
+        assert release.wait(10)
+        return reply
+
+    b._send = delayed
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(b.sync)
+        try:
+            assert arrived.wait(10)
+            assert b.manage("pause", {})["paused"]
+            assert b.manage("resume", {})["enabled"]
+        finally:
+            release.set()
+        assert task.result(timeout=10)["cancelled"]
+    assert b.catalog.cursor(peer) == before
+    b._send = proxy
+    assert b.sync()["received"] == 1
+    assert b.sync()["received"] == 0
+    assert sorted(note["text"] for note in b.catalog.read(VIDEO)["notes"]) == [
+        "After the rain.", "Mind the estuary."]
+
+
+def test_phone_request_waiting_behind_pause_retains_its_key(linked):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    a, _, proxy = linked
+    invite = a.manage("invite", {"kind": "phone"})["link"]
+    key = proxy.request(A, "/api/claim", {"kind": "phone"}, urlsplit(invite).fragment)[1]["token"]
+    entered = Event()
+
+    def read():
+        entered.set()
+        return _code(lambda: a.receive("search", {}, key))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with a._lock:
+            task = pool.submit(read)
+            assert entered.wait(5)
+            assert a.manage("pause", {})["paused"]
+        assert task.result(timeout=5) == "paused"
+    a.manage("resume", {})
+    assert proxy.request(A, "/api/search", {}, key)[0] == 200

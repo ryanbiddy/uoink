@@ -73,6 +73,23 @@ async function exercise() {
   await page.getByRole("searchbox").fill("lighthouse");
   await page.getByRole("searchbox").press("Enter");
   await page.locator(".excerpt mark").waitFor();
+  if (width === 768) {
+    // A private proxy error on a save with no offline copy needs its own remedy.
+    await page.evaluate(() => {
+      const fetchOriginal = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== "/api/read") return fetchOriginal(url, init);
+        window.fetch = fetchOriginal;
+        return fetchOriginal(url, {...init, headers:{...init.headers, "X-Omit-Test-Identity":"yes"}});
+      };
+    });
+    const refusal = page.waitForResponse(r => r.url() === origin + "/api/read" && r.status() === 403);
+    await title.click();
+    assert.equal((await (await refusal).json()).code, "private_only");
+    await page.waitForFunction(() => document.querySelector("#notice").textContent.length > 0);
+    assert.match(await page.locator("#notice").innerText(), /private Tailscale connection/);
+    assert.equal(await page.evaluate(() => localStorage.length), 1);
+  }
   await title.click();
   await page.locator("#reader").getByText("The river passed", {exact:false}).first().waitFor();
   await shot("passage");
@@ -118,6 +135,28 @@ async function exercise() {
     };
   }));
   await click("Library");
+  if (width === 390) {
+    // The cached copy cannot be removed when IndexedDB rejects a delete.
+    await page.evaluate(() => {
+      const fetchOriginal = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== "/api/read") return fetchOriginal(url, init);
+        window.fetch = fetchOriginal;
+        const previous = indexedDB.open.bind(indexedDB);
+        indexedDB.open = (...args) => {
+          indexedDB.open = previous;
+          throw new DOMException("Storage unavailable", "InvalidStateError");
+        };
+        return Response.json({ok:false, code:"item_missing", error:"That save was hidden or removed. Search again."}, {status:404});
+      };
+    });
+    const refresh = page.waitForResponse(r => r.url() === origin + "/api/search" && r.status() === 200);
+    await title.click();
+    await refresh;
+    await title.waitFor();
+    assert.match(await page.locator("#notice").innerText(), /Clear site data/);
+    assert.ok(await page.locator("#reader").isHidden());
+  }
   await title.click();
   await page.locator("#reader").getByText("The river passed", {exact:false}).first().waitFor();
   if (width === 768) {

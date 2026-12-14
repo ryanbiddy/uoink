@@ -145,6 +145,15 @@ function backend(only) {
       if (action === "disable") require_(p.confirm === true, "Confirm disconnecting and removing the connected copies.");
       s.cfg.paused = true; s.port = null; s.invitation = null;
       if (action === "pause") return status();
+      if (s.disconnectFailure) {
+        if (s.disconnectFailure === "identity") {
+          s.cfg.disconnecting = true;
+          s.warningCode = "disconnect_pending";
+          s.warning = "Disconnecting was interrupted. Choose Disconnect again to finish.";
+        }
+        s.disconnectFailure = null;
+        fail("Could not finish.", "operation_failed");
+      }
       s.cfg = {}; s.last = {}; s.warning = null; s.warningCode = null;
       return { ...status(), archive: "my-edits-" + HERE + ".jsonl" };
     }
@@ -211,6 +220,7 @@ function backend(only) {
       const [address, code] = p.link.split("/#");
       require_(address !== s.cfg.address && address.endsWith(".tail1234.ts.net:8443"), "Choose a different device on this private network.", "invalid_address");
       require_(/^[A-Za-z0-9_-]{43}$/.test(code));
+      if (s.expired) fail("This connection needs a valid invitation or device key.", "not_paired");
       s.cfg.peer = { address, id: PEER };
       return status();
     }
@@ -380,18 +390,28 @@ try {
     assert.equal(await dialog.getByLabel("Computer link").inputValue(), ADDRESS + "/#" + CODE);
     await click("Done");
     be.cfg.peer = { address: OTHER, id: PEER, pending: true };
+    be.last = { online: false, reason: "not_paired" };
     await click("Check status");
     await dialog.getByText("Waiting for confirmation", { exact: true }).waitFor();
+    if (tag === "light-1280") assert.doesNotMatch(await dialog.innerText(), /paired anymore/);
     await click("Invite a computer");
     assert.equal(await dialog.getByLabel("Computer link").inputValue(), ADDRESS + "/#" + CODE);
     await click("Done");
     delete be.cfg.peer;
+    be.last = {};
     await click("Check status");
     const joinBox = dialog.getByLabel("Link from the other computer");
     await joinBox.fill(OTHER + "/#" + JOIN_CODE);
     await click("Join");
     await statusHas("Confirm");
     await dialog.getByLabel("Share my saved words with this computer", { exact: false }).check();
+    if (tag === "dark-1280") {
+      be.expired = true;
+      await click("Join");
+      await statusHas("new invitation");
+      be.expired = false;
+      await joinBox.fill(OTHER + "/#" + JOIN_CODE);
+    }
     await click("Join");
     await dialog.getByText("Computer paired").waitFor();
     assert.equal(await dialog.getByLabel("Link from the other computer").count(), 0, "one computer at a time");
@@ -414,6 +434,16 @@ try {
     await click("Pause sharing");
     await dialog.getByText("Sharing is paused").waitFor();
     assert.equal(be.cfg.peer.id, PEER);
+    await page.locator("#studyClose").click();
+    await page.evaluate(() => navigateTo("#library"));
+    await page.getByRole("button", { name: "Connected library", exact: true }).click();
+    await dialog.getByRole("button", { name: "Read On the water" }).click();
+    await dialog.getByText("Morning on the bay.").waitFor();
+    assert.equal(await dialog.getByRole("button", {name:/^Load /}).count(), 0);
+    await dialog.getByText("Resume sharing to load media.", {exact:false}).first().waitFor();
+    await page.locator("#studyClose").click();
+    await page.evaluate(() => navigateTo("#settings/library"));
+    await manage.click();
     await click("Resume sharing");
     await dialog.getByText("Sharing is on").waitFor();
 
@@ -565,6 +595,21 @@ try {
     await dialog.getByText("Your own saves stay where they are", { exact: false }).waitFor();
     await dialog.getByText("can’t import it back", { exact: false }).waitFor();
     await shot("disconnect");
+    if (width === 320) {
+      be.disconnectFailure = theme === "light" ? "archive" : "identity";
+      await click("Disconnect and remove copies");
+      await dialog.getByText("Sharing is paused", {exact: true}).waitFor();
+      assert.equal(await dialog.getByRole("button", { name: /Update now|Keep sharing|Pause sharing|Pair a phone/ }).count(), 0);
+      if (theme === "light") {
+        await dialog.getByText("edit archive", {exact: false}).first().waitFor();
+        await click("Resume sharing");
+        await dialog.getByText("Sharing is on", {exact: true}).waitFor();
+      } else {
+        await dialog.getByText("Disconnecting was interrupted", {exact: false}).first().waitFor();
+        assert.equal(await dialog.getByRole("button", { name: "Resume sharing" }).count(), 0);
+      }
+      await click("Disconnect");
+    }
     await click("Disconnect and remove copies");
     await dialog.getByText("my-edits-" + HERE + ".jsonl", { exact: false }).waitFor();
     await dialog.getByText("Sharing is off").waitFor();
@@ -579,6 +624,7 @@ try {
     assert.equal(be.calls.filter(c => c.params.clear).length, 0);
     await click("Keep existing copies");
     assert.ok(be.stale && !be.port);
+    assert.equal(await dialog.getByRole("button", {name:"Check status"}).count(), 1);
     await click("Turn on sharing");
     await click("Archive edits and start sharing");
     await dialog.getByText("my-edits-recovered-01234567.jsonl", { exact: false }).waitFor();

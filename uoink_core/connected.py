@@ -264,17 +264,19 @@ class Service:
                         peer.get("pending", True) is True)
         return cfg
 
-    def boot(self):
+    def boot(self, *, restored=False):
         with self._lock:
             try:
                 cfg = self._configuration()
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 self._error = ("Could not read the private pairing settings in connected/device.json. "
-                               "Restore that file from a backup, then choose Resume.")
+                               "Restore that file from a backup, then choose Resume sharing.")
                 self._code = "pairing_unreadable"
                 return
             if cfg:
-                self._start(cfg)
+                # Seeing a restored identity while the helper is running is
+                # not permission to start a listener or modify the backup.
+                self._start(dict(cfg, paused=True) if restored else cfg)
                 if cfg.get("disconnecting"):
                     self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
                     self._code = "disconnect_pending"
@@ -381,7 +383,12 @@ class Service:
     def manage(self, action, data):
         """Owner-only controls. The reader and MCP cannot access this method."""
         if action == "status":
-            return self.status()
+            with self._lock:
+                if not self._cfg and not self._listener:
+                    # A failed enable can leave an empty reader in the workbench.
+                    # The owner can restore device.json without restarting.
+                    self.boot(restored=True)
+                return self.status()
         if action == "enable":
             address = data.get("address")
             endpoint(address)
@@ -406,7 +413,7 @@ class Service:
         if action in ("disable", "pause", "resume"):
             with self._lock:
                 if not self._cfg and self._code == "pairing_unreadable" and not self._listener:
-                    self.boot()  # The owner may have restored the settings file.
+                    self.boot(restored=True)  # The owner may have restored the settings file.
                     require(self._code != "pairing_unreadable", self._error, "pairing_unreadable")
                 require(self._cfg, "Connect this library first.", "disabled")
                 recovering = self._cfg.get("disconnecting")

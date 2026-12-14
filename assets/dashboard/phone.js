@@ -62,8 +62,8 @@
       });
       const json = await response.json();
       if (response.status === 403 && json.code === "not_paired" && action !== "claim" && auth === token) {
-        await forget();
-        notice("This phone lost access. Ask for a new invitation.");
+        const cleared = await forget();
+        if (cleared) notice("This phone lost access. Ask for a new invitation.");
       }
       if (!response.ok || !json.ok) throw Object.assign(new Error(json.error || "Please try again."), {code: json.code || "reader"});
       return json;
@@ -107,10 +107,15 @@
     $("words").value = "";
     $("clear").hidden = true;
     try { localStorage.removeItem(key); sessionStorage.removeItem(key); } catch { /* storage disabled */ }
+    let cleared = true;
     try { await stored("clear"); }
-    catch { notice("Clear site data in this browser to remove any offline copies."); }
+    catch {
+      cleared = false;
+      notice("Clear site data in this browser to remove any offline copies.");
+    }
     $("ask").hidden = false;
     screen("pair");
+    return cleared;
   }
   $("connect").onclick = async () => {
     $("connect").disabled = true;
@@ -348,11 +353,19 @@
       }
     } catch (e) {
       if (ticket !== version) return;
-      if (e.code === "item_missing" && kept) {
-        await stored("delete", id).catch(() => notice("Clear site data to remove the old offline copy."));
-        search();
+      if (e.code === "item_missing") {
+        let message = e.message;
+        if (kept) {
+          try { await stored("delete", id); }
+          catch { message = "Clear site data to remove the old offline copy."; }
+        }
+        if (ticket !== version) return;
+        notice(message);
+        await search();
+        return;
       }
       if (readerRefused(e)) { notice(e.message); return; }
+      if (!kept && e.code === "private_only") return;
     }
     if (ticket !== version) return;
     if (!doc) {
