@@ -168,7 +168,7 @@ const groups = {
   async retry_options() {
     const short = "https://www.youtube.com/shorts/abc123def45?t=4s";
     for (const mode of ["save_captions", "save_captions_original", "save_full_highlights",
-      "save_full_original_highlights", "save_light_original", "agent_light", "lite", "chunked"]) {
+      "save_full_original", "save_full_original_highlights", "save_light_original", "agent_light", "lite", "chunked"]) {
       const bodies = [];
       const worker = makeEnv({fetch: (u, init) => {
         const path = new URL(u).pathname;
@@ -255,7 +255,8 @@ const groups = {
       const twin = await queue(initial);
       assert.ok(twin.duplicate && twin.id === saved.id);
       release(jsonResponse({ok:true,job_id:"held"})); await settle();
-      assert.deepEqual(sent,[{url,interval:30, ...(first ? {long_video_mode:first} : {})}]);
+      // Explicit full distinguishes a new save from a legacy popup retry.
+      assert.deepEqual(sent,[{url,interval:30,long_video_mode:first || "full"}]);
     }
   },
   async routing() {

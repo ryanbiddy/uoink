@@ -401,7 +401,8 @@
     const requestBody = { url, interval };
     // Agent light uses detail on /extract. Other retry modes are validated by the helper.
     if (retryMode === "agent_light") requestBody.detail = "light";
-    else if (retryMode) requestBody.long_video_mode = retryMode;
+    // A fresh YouTube save is explicit. Older popups omit the mode even on Retry.
+    else if (retryMode || extractVideoId(url)) requestBody.long_video_mode = retryMode || "full";
     try {
       let res;
       try {

@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Fixing a cut-off X post while a batch repair was running could process the same repair twice and show the wrong result. Both requests now share the completed repair.
+- Retrying a failed YouTube save from another browser could lose the timestamp or download video after you chose captions only. Activity now clears the failure when a retry adds the pin to an existing save.
 - A YouTube Short could lose its label on the way to the library. That also prevented a full save from keeping the clip when `keep_media` was on. The Short and its watch link still share one library entry.
 
 See the [3.21 release notes](docs/release/RELEASE-NOTES-3.21.0.md) for examples and upgrade details.

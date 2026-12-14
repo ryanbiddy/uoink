@@ -420,3 +420,155 @@ def test_retry_identity_never_merges_other_query_fields_or_platforms(keep_clips,
     for link in others + (URL, SHORT + "?t=4s", URL + "&t=0s"):
         record_job(link, server._now_iso(), error="test")
     assert {job["source_url"] for job in jobs.values()} == {*others, URL + "&t=0s"}
+
+
+@pytest.mark.parametrize("link", [SHORT + "?t=4s", URL + "&t=4s"])
+@pytest.mark.parametrize("options", [{}, {"detail": "light"}])
+def test_retried_pin_resolves_the_failure_after_an_independent_save(keep_clips, monkeypatch, link, options):
+    """Another path, such as a playlist, can publish the video before Retry."""
+    idx = keep_clips.idx
+    handler = object.__new__(server.Handler)
+    monkeypatch.setattr(server, "_jobs", {})
+    monkeypatch.setattr(server, "_record_single_extract_job", record_job)
+
+    def fail(*a, **kw):
+        raise RuntimeError("fixture interruption before download")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_fetch_metadata", fail)
+        status, failed = server._handler_reply(handler, handler._handle_extract, {"url": link, **options})
+        assert status == 200 and not failed["ok"]
+    keep_clips.save_video("full")
+    server._jobs.clear()
+    server._restore_jobs_from_disk()
+    original, = server._list_public_jobs("single")
+    assert original["state"] == "failed" and original["source_url"] == link
+    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **k: pytest.fail("fetched again"))
+    status, reply = server._handler_reply(handler, handler._handle_extract, {"url": link, **options})
+    assert status == 200 and reply["ok"] and reply["reused"] and reply["pinned_seconds"] == 4
+    assert [pin["seconds"] for pin in idx.get_pins(VIDEO)] == [4]
+    server._jobs.clear()
+    server._restore_jobs_from_disk()
+    finished, = server._list_public_jobs("single")
+    assert finished["state"] == "completed" and finished["source_url"] == URL
+    assert idx.get_job(failed["job_id"]) is None
+
+
+@pytest.mark.parametrize("prior,mode", [
+    (SHORT + "?t=5s", "full"),
+    (SHORT + "?t=4s", "save_captions"),
+    (SHORT, "full"),
+    ("https://www.youtube.com/shorts/other000001?t=4s", "full"),
+])
+def test_pin_alone_does_not_hide_an_unrelated_failure(keep_clips, monkeypatch, prior, mode):
+    handler = object.__new__(server.Handler)
+    monkeypatch.setattr(server, "_jobs", {})
+    monkeypatch.setattr(server, "_record_single_extract_job", record_job)
+    keep_clips.save_video("full")
+    first = record_job(prior, server._now_iso(), error="test", long_video_mode=mode)
+    status, result = server._handler_reply(handler, handler._handle_extract, {"url": SHORT + "?t=4s"})
+    assert status == 200 and result["pinned_seconds"] == 4 and result["reused"]
+    assert server._list_public_jobs("single") == [first]
+    assert keep_clips.idx.get_job(first["id"])["status"] == "failed"
+
+
+def test_a_newer_attempt_during_repin_keeps_its_activity_entry(keep_clips, monkeypatch):
+    handler = object.__new__(server.Handler)
+    monkeypatch.setattr(server, "_jobs", {})
+    monkeypatch.setattr(server, "_record_single_extract_job", record_job)
+    keep_clips.save_video("full")
+    link = SHORT + "?t=4s"
+    record_job(link, server._now_iso(), error="first", long_video_mode="full")
+    add = moments.add
+
+    def finish_during_pin(*args, **kwargs):
+        saved = add(*args, **kwargs)
+        record_job(link, server._now_iso(), error="newer", long_video_mode="full")
+        return saved
+
+    monkeypatch.setattr(moments, "add", finish_during_pin)
+    status, reply = server._handler_reply(handler, handler._handle_extract, {"url": link})
+    assert status == 200 and reply["pinned_seconds"] == 4
+    newer, = server._list_public_jobs("single")
+    assert newer["state"] == "failed" and newer["error"] == "newer"
+    assert keep_clips.idx.get_job(newer["id"])["error"] == "newer"
+
+
+@pytest.fixture
+def extension_capture(keep_clips, monkeypatch):
+    from io import BytesIO
+
+    monkeypatch.setattr(server, "_jobs", {})
+    monkeypatch.setattr(server, "_record_single_extract_job", record_job)
+    monkeypatch.setattr(server, "TOKEN", "fixture")
+    monkeypatch.setattr(server, "_allowed_extension_ids", lambda: {"fixture"})
+
+    def submit(link, *, origin="chrome-extension://fixture", token="fixture", **options):
+        handler = object.__new__(server.Handler)
+        handler.path, handler.command = "/extract", "POST"
+        handler.server = SimpleNamespace(server_address=("127.0.0.1", 18121))
+        handler.client_address = ("127.0.0.1", 18121)
+        data = json.dumps(dict(url=link, interval=30, **options)).encode()
+        handler.headers = {"Host": "127.0.0.1:18121", "Origin": origin, "X-Uoink-Token": token,
+                           "Content-Length": str(len(data)), "Content-Type": "application/json"}
+        handler.wfile, handler.rfile = BytesIO(), BytesIO(data)
+        handler.connection = SimpleNamespace(gettimeout=lambda: None, settimeout=lambda timeout: None)
+        res = {}
+        handler.send_response = lambda status: res.update(status=status)
+        handler.send_header = lambda *a: None
+        handler.end_headers = lambda: None
+        handler.do_POST()
+        return res["status"], json.loads(handler.wfile.getvalue())
+
+    return submit
+
+
+@pytest.mark.parametrize("source", [URL, SHORT])
+@pytest.mark.parametrize("seconds", [None, 0, 4])
+def test_old_extension_retries_captions_without_media(keep_clips, extension_capture, source, seconds):
+    def at(link):
+        return link if seconds is None else moments.citation_link(link, seconds, youtube=True, lead=0)
+
+    record_job(at(source), server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    # 3.18.1 and 3.20 convert Shorts to watch links and send only the interval.
+    status, result = extension_capture(at(URL))
+    assert status == 200 and result["ok"]
+    side = check_saved(keep_clips, short=source == SHORT, kept=False)
+    assert side["detail"] == "captions" and not side["comments"]
+    assert not any("-f" in cmd or "--write-comments" in cmd for cmd in keep_clips.calls)
+    assert [p["seconds"] for p in keep_clips.idx.get_pins(VIDEO)] == ([] if seconds is None else [seconds])
+    job, = server._list_public_jobs("single")
+    assert job["state"] == "completed"
+
+
+@pytest.mark.parametrize("other", ["dashboard", "explicit", "different_pin", "done", "unrelated"])
+def test_only_matching_implicit_extension_retry_uses_previous_choices(keep_clips, extension_capture, other):
+    failed = SHORT + "?t=4s" if other != "unrelated" else "https://www.youtube.com/shorts/other000001?t=4s"
+    record_job(failed, server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    if other == "done":
+        record_job(URL, server._now_iso(), result={"ok": True}, long_video_mode="save_captions")
+    options = {"origin": "http://127.0.0.1:18121"} if other == "dashboard" else {}
+    if other == "explicit":
+        options["long_video_mode"] = "full"
+    link = URL + ("&t=5s" if other == "different_pin" else "&t=4s")
+    status, result = extension_capture(link, **options)
+    assert status == 200 and result["ok"]
+    check_saved(keep_clips, short=False)
+    assert any("-f" in cmd for cmd in keep_clips.calls)
+
+
+def test_old_extension_light_retry_preserves_the_pin_and_light_save(keep_clips, extension_capture):
+    record_job(SHORT + "?t=4s", server._now_iso(), error="interrupted", long_video_mode="agent_light")
+    status, result = extension_capture(URL + "&t=4s")
+    assert status == 200 and result["ok"] and result["pinned_seconds"] == 4
+    side = check_saved(keep_clips)
+    assert side["long_video_mode"] == "agent_light"
+    assert not any("-f" in cmd for cmd in keep_clips.calls)
+
+
+def test_legacy_retry_still_requires_the_helper_token(keep_clips, extension_capture):
+    failed = record_job(SHORT, server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    status, result = extension_capture(URL, token="incorrect")
+    assert status == 403 and not result["ok"]
+    assert not keep_clips.calls and not keep_clips.idx.get_yoink(VIDEO)
+    assert server._list_public_jobs("single") == [failed]

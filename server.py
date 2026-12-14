@@ -14009,6 +14009,41 @@ def _reports_live_extract(method):
     return wrapped
 
 
+def _failed_video_attempt(*links):
+    """Snapshot the failed job for an exact link, including any requested pin."""
+    with _jobs_lock:
+        for jid, job in _jobs.items():
+            if (job.get("kind") == "single" and job.get("state") == "failed"
+                    and job.get("source_url") in links):
+                mode = job.get("requested_long_video_mode") or job.get("long_video_mode") or "full"
+                return jid, job["source_url"], mode
+    return None, None, None
+
+
+def _legacy_extension_retry(body: dict) -> dict:
+    """3.18 and 3.20 send only a watch link and interval, even on Retry."""
+    raw = body.get("url")
+    if not isinstance(raw, str) or not raw.startswith("https://www.youtube.com/watch?v="):
+        return body
+    watch = _normalize_youtube_url(raw)
+    if not watch:
+        return body
+    short = capture_url("short_video", watch)
+    pin = moments.requested_time(raw)
+    if pin is not None:
+        watch = moments.citation_link(watch, pin, youtube=True, lead=0)
+        short = moments.citation_link(short, pin, youtube=True, lead=0)
+    if raw != watch:
+        return body
+    _, link, mode = _failed_video_attempt(watch, short)
+    if not link:
+        return body
+    # Go through normal URL and policy validation before any media request.
+    if mode == "agent_light":
+        return dict(body, url=link, detail="light")
+    return dict(body, url=link, long_video_mode=mode)
+
+
 def _record_single_extract_job(url: str, started_at: str, *,
                                result: dict | None = None,
                                error: str | None = None,
@@ -28539,6 +28574,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True})
         if bare == "/extract":
             import capture_queue
+            if (isinstance(body, dict) and body.keys() == {"url", "interval"}
+                    and self._is_allowed_extension_origin(self.headers.get("Origin") or "")):
+                body = _legacy_extension_retry(body)
             with capture_queue.capture_scope(interactive=True):
                 return _serve_capture(self, self._handle_extract, body)
         if bare == "/extract/any":
@@ -29910,11 +29948,19 @@ class Handler(BaseHTTPRequestHandler):
                 # save still needs its policy checked before reusing words.
                 row = None if options.special else ownership.corpus_row(video_id)
                 if row:
-                    return self._send_json(200, {
+                    # A playlist may have saved this video since a failed pin.
+                    # If another attempt finishes during the write, its job wins.
+                    pinned_link = moments.citation_link(retry_url, pin, youtube=True, lead=0)
+                    prior, _, prior_mode = _failed_video_attempt(pinned_link)
+                    saved = {
                         "ok": True, "reused": True, "video_id": video_id, "title": row.get("title"),
                         "video_slug": row.get("slug"),
                         "folder": str(Path(row["corpus_path"]).parent) if row.get("corpus_path") else None,
-                        **moments.add(idx, video_id, pin)})
+                        **moments.add(idx, video_id, pin)}
+                    if prior and prior_mode == long_video_mode and saved.get("pinned_seconds") == pin:
+                        _record_single_extract_job(url, started_at, result=saved, long_video_mode=long_video_mode,
+                                                   unless=lambda: prior not in _jobs)
+                    return self._send_json(200, saved)
                 pending = moments.pending_capture(idx, url)
                 if pending:
                     try:
@@ -30101,7 +30147,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A retry from Activity or another browser only has the job link.
                 # Keep the validated pin there, never the original query string.
                 if video_id:
-                    retry_url += ("&" if "?" in retry_url else "?") + f"t={pin}s"
+                    retry_url = moments.citation_link(retry_url, pin, youtube=True, lead=0)
                 job = _record_single_extract_job(
                     retry_url,
                     started_at,

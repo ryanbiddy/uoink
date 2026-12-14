@@ -399,6 +399,22 @@ async function actions() {
       same(s.requests.filter(r=>r.path==="/queue/cancel").map(r=>r.body), [{pending_id:7}], "replaces only that row");
     }
   }
+
+  // Another browser has only the helper's job link and the requested mode.
+  for (const mode of ["save_captions", "save_captions_original", "agent_light", "save_light_original",
+    "save_full_original", "save_full_highlights", "save_full_original_highlights", "full"]) {
+    const s = makePage();
+    const link = "https://www.youtube.com/shorts/abcdefghijk?t=4s";
+    s.state.jobs = s.helper.jobs = [failed({source_url:link, requested_long_video_mode:mode})];
+    s.state.queue = s.helper.queue = {pending:[]};
+    s.helper.detect = {ok:true, source:"short_video", endpoint:"/extract", canonical:video};
+    s.renderQueue(s.state.queue);
+    s.openCaptureFailure("job:j1", s.get("fixtureTrigger"));
+    await s.actOnActivityFailure("retry");
+    const options = mode === "agent_light" ? {detail:"light"} : {long_video_mode:mode};
+    same(s.requests.filter(r=>r.path==="/extract").map(r=>r.body), [{url:link, interval:30, ...options}],
+      "Activity keeps the timestamp and " + mode + " on retry");
+  }
 }
 
 async function stream() {

@@ -36,6 +36,10 @@ You can read the opening lines and recurring questions from saved comments along
 - **Highlights** uses a full save to make a contact sheet with timestamps. Uoink skips frames it cannot extract.
 - **Tag sponsor reads** marks time ranges. You can keep a chapter the automatic rule got wrong and restore the tag later. Choose `--skip-sponsors` in a supported search or export to leave out those lines. The source transcript and timing stay intact.
 
+**Retry now** keeps the timestamp and save options from a failed YouTube capture. If another save has already added the video to your library, retrying an ordinary pin adds it to that copy.
+
+Older Chrome extensions send the same request for a fresh save and a retry. When the video and timestamp match a failed capture, Uoink uses that capture's options. To choose different options, use the dashboard or the extension bundled with 3.21.
+
 For options, result codes and examples, see the [CLI guide](../cli.md#save-a-video-for-research).
 
 ## Read your library on another device
