@@ -98,7 +98,7 @@ def linux_backend(monkeypatch, tmp_path):
     for name in ("UOINK_OUTPUT_DIR", "YOINK_OUTPUT_DIR"):
         monkeypatch.delenv(name, raising=False)
     import server
-    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
+    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="linux", executable=sys.executable, modules=sys.modules))
     monkeypatch.setattr(server, "HERE", tmp_path / "app")
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(server, "_read_settings", lambda: {})
