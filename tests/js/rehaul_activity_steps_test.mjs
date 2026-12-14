@@ -375,6 +375,30 @@ async function actions() {
   await p.actOnActivityFailure("remove");
   same(p.requests.filter((r) => r.path === "/queue/cancel").length, cancelCount, "terminal Remove never calls cancel");
   check(!p.state.activityEntries.length && !p.els.captureFailureDrawer.open, "terminal failure can be removed");
+
+  // Activity can have only the failed job, or a scheduled retry whose
+  // canonical URL and format are stored separately.
+  for (const queued of [false, true]) {
+    const s = makePage();
+    const short = "https://www.youtube.com/shorts/abcdefghijk";
+    s.state.jobs = s.helper.jobs = queued ? [] : [failed({source_url:short})];
+    s.state.queue = s.helper.queue = {pending:queued ? [pending({source:"short_video", attempt_count:1,
+      last_error:"Temporary error"})] : []};
+    s.helper.detect = {ok:true, source:"short_video", endpoint:"/extract", canonical:video};
+    s.renderQueue(s.state.queue);
+    s.openCaptureFailure(queued ? "pending:7" : "job:j1", s.get("fixtureTrigger"));
+    check(s.els.captureFailureDrawer.open, "Short failure opens its drawer");
+    await s.actOnActivityFailure("retry", queued ? "captions" : "");
+    const path = s.requests.find(r=>r.path.startsWith("/detect?"))?.path;
+    same(new URL(path, "https://example.test").searchParams.get("url"), short, "retry recognizes the Short");
+    const sends = s.requests.filter(r=>r.path==="/extract");
+    same(sends.length, 1, "retry sends one request");
+    same(sends[0].body.url, short, "retry posts the Short URL");
+    if (queued) {
+      same(sends[0].body.detail, "captions", "alternate retry is still strict");
+      same(s.requests.filter(r=>r.path==="/queue/cancel").map(r=>r.body), [{pending_id:7}], "replaces only that row");
+    }
+  }
 }
 
 async function stream() {

@@ -31,7 +31,8 @@ You can read the opening lines and recurring questions from saved comments along
 ## Choose what to save
 
 - **Captions only** gets YouTube captions without downloading audio or video, running local transcription or fetching comments. If no usable captions qualify, the save stops.
-- **Original language** requires evidence identifying the original track. An ambiguous track can leave a gap. A full save with this option keeps silent video for the frames.
+- **Original language** requires evidence identifying the original track. An ambiguous track can leave a gap. A full save with this option takes frames from silent video.
+- **YouTube Shorts** keep their label when saved from a `/shorts/` link, even after a retry. Full saves keep the clip only if you enabled `keep_media`. With Original language on, that clip is silent.
 - **Highlights** uses a full save to make a contact sheet with timestamps. Uoink skips frames it cannot extract.
 - **Tag sponsor reads** marks time ranges. You can keep a chapter the automatic rule got wrong and restore the tag later. Choose `--skip-sponsors` in a supported search or export to leave out those lines. The source transcript and timing stay intact.
 

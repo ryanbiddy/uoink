@@ -178,6 +178,7 @@ def _extract_page_to_prose(url: str, *, enforce_allowlist: bool = True,
 
 # Sprint 21 split: pure filesystem helpers now live in uoink_core.storage and
 # are re-exported here so existing call sites are unchanged.
+from uoink_core.capture_options import capture_url  # noqa: E402
 from uoink_core.storage import (  # noqa: E402
     _atomic_write_text as _storage_write_text, read_export_markdown as _read_export_markdown, normalize_export_comments,
     COMMENTS_START_MARK, COMMENTS_END_MARK,
@@ -5247,7 +5248,7 @@ def _capture_incomplete_record(folder: Path) -> dict:
     record = {}
     for line in text.splitlines():
         name, sep, value = line.partition(": ")
-        if sep and name in ("url", "started", "save_mode"):
+        if sep and name in ("url", "started", "save_mode", "source_type"):
             record[name] = value.strip()
     return record
 
@@ -6023,8 +6024,9 @@ def _transcript_backfill_finish(item: dict, checkpoint, stop_event, network_ok) 
         except (OSError, ValueError):
             metadata = None
         from uoink_core.capture_options import CaptureOptions
-        mode = _capture_incomplete_record(folder).get("save_mode")
-        options = CaptureOptions.from_mode(mode)
+        marker = _capture_incomplete_record(folder)
+        options = CaptureOptions.from_mode(marker.get("save_mode"))
+        was_short = marker.get("url") == url and marker.get("source_type") == SOURCE_TYPE_SHORT_VIDEO
         if options.special:
             # The disk cache omits language and caption tables. Re-read
             # them under the original policy before attempting a restart.
@@ -6038,6 +6040,7 @@ def _transcript_backfill_finish(item: dict, checkpoint, stop_event, network_ok) 
             url, 30, folder, notify=False, metadata=metadata,
             topic=topic, generate_paste=False,
             cancel_event=stop_event, refresh_existing=False, finish_on_disk=options.detail == "full",
+            **({"source_type": SOURCE_TYPE_SHORT_VIDEO} if was_short else {}),
             **(options.fields() if options.special else {}),
             asr_checkpoint=_transcript_backfill_checkpoint(checkpoint, url, holding=True))
     except PlaylistJobCancelled:
@@ -9593,9 +9596,11 @@ def _publication_retry_superseded_locked(url: str, receipt_id: str, record: dict
     it. A running or queued job is always newer. With no job listed at all
     (a playlist attempt records no single-video job), the outcome may be
     recorded."""
+    from uoink_core.capture_options import capture_aliases
     owner = record.get("job_id")
+    aliases = capture_aliases(url)
     jobs = [job for job in _jobs.values()
-            if job.get("kind") == "single" and job.get("source_url") == url]
+            if job.get("kind") == "single" and job.get("source_url") in aliases]
     if any(job.get("state") not in _JOB_TERMINAL_STATES for job in jobs):
         return True
     if any((owner and job.get("id") == owner) or receipt_id in str(job.get("error") or "")
@@ -9755,7 +9760,7 @@ def _retry_publication_one() -> bool:
         # The final check runs under the jobs lock that performs this insert
         # and its supersession: a job recorded before the insert always wins.
         recorded = _record_single_extract_job(
-            url, started_at,
+            capture_url(sidecar.get("source_type"), url) if error else url, started_at,
             result=({"ok": True, "folder": str(folder), "title": sidecar.get("title"),
                      "long_video_mode": sidecar.get("long_video_mode")}
                     if error is None else None),
@@ -10010,6 +10015,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "metadata", "Already in your library, so this transcript-only save left it as it was.")
     output_folder, existing = _prepare_video_capture_folder(
         output_folder, url, metadata, refresh_existing=refresh_existing)
+    # A watch URL for this same verified capture carries no new format information.
+    if source_type is None and existing and existing.get("source_type") == SOURCE_TYPE_SHORT_VIDEO:
+        source_type = SOURCE_TYPE_SHORT_VIDEO
     sheet_path = output_folder / "highlights.jpg"
     replace_sheet = False
     if sheet_path.exists() or sheet_path.is_symlink():
@@ -10077,6 +10085,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "here after the capture is over, it stopped midway. Open Uoink, go to "
                 "Settings, Library health, and press Finish to complete it from the "
                 f"files already here.\n\nurl: {url}\nstarted: {_now_iso()}\n"
+                + (f"source_type: {source_type}\n" if source_type == SOURCE_TYPE_SHORT_VIDEO else "")
                 + (f"save_mode: {policy.mode}\n" if policy.special else "")))
         except OSError as e:
             if policy.special:
@@ -12199,7 +12208,7 @@ def _helper_capture_args(name, key, url):
 
 
 def _suite_capture_settle(job_id: str, source: str, canonical: str, name: str, key: str):
-    result = _suite_capture_run_tool(name, key, canonical)
+    result = _suite_capture_run_tool(name, key, capture_url(source, canonical))
     item_id = None
     # 3.19.1: a queued answer (another save running, a rate limit) is not a
     # save yet. The job follows its retry-queue row until that settles. An
@@ -12345,7 +12354,7 @@ def _suite_capture_start(body) -> tuple[int, dict]:
             name="suite-capture", daemon=True).start()
         return _suite_capture_ok("queued", source, canonical, job_id=job_id)
 
-    result = _suite_capture_run_tool(name, key, canonical)
+    result = _suite_capture_run_tool(name, key, capture_url(source, canonical))
     if result.get("ok") is not True:
         if result.get("code") == "host_not_allowed":
             host = urlparse(canonical).hostname or "this site"
@@ -13862,11 +13871,13 @@ def _supersede_terminal_single_jobs_locked(source_url: str, keep_id: str) -> Non
     the source. Running/queued jobs are never touched -- they're live."""
     if not source_url:
         return
+    from uoink_core.capture_options import capture_aliases
+    aliases = capture_aliases(source_url)
     stale = [
         jid for jid, j in _jobs.items()
         if jid != keep_id
         and j.get("kind") == "single"
-        and j.get("source_url") == source_url
+        and j.get("source_url") in aliases
         and (j.get("state") or "") in _JOB_TERMINAL_STATES
     ]
     for jid in stale:
@@ -17293,7 +17304,8 @@ def _relay_handle_link(link: dict, base: str, token: str, tools) -> str:
                                         "Uoink doesn't support this kind of link yet.")
     name, key = capture_tools[route["source"]]
     try:
-        result = tools.call_tool(name, _helper_capture_args(name, key, route["canonical"]))
+        target = capture_url(route["source"], route["canonical"])
+        result = tools.call_tool(name, _helper_capture_args(name, key, target))
     except Exception as exc:
         attempts = retry.attempts + 1 if retry else 1
         if attempts >= RELAY_MAX_RAISES:
@@ -19082,6 +19094,10 @@ def _retry_pending_one(source_class=None) -> bool:
                 if timing["admitted"] and not timing["refused"] and idx.pending_status(pending_id) == "succeeded":
                     _get_youtube_pacer().clean_save()
                 return ok
+        # Older retries have no source column. Recover the Short signal before
+        # locking and fetching with the same watch URL as an immediate save.
+        short_url = _normalize_youtube_url(url) if _is_youtube_short_url(url) else None
+        url = short_url or url
         log.info("retry worker: attempting pending #%d (attempt %d): %s",
                  pending_id, attempts_before + 1, url)
         started_at = _now_iso()
@@ -19124,7 +19140,7 @@ def _retry_pending_one(source_class=None) -> bool:
                     log.exception("retry worker: mark_pending_failed failed")
                 if status == "" or cancel_event.is_set():
                     return True
-                _record_single_extract_job(url, started_at, error=ownership.conflict,
+                _record_single_extract_job(row["url"], started_at, error=ownership.conflict,
                                            failure_phase="metadata",
                                            long_video_mode=long_video_mode)
                 _pending_long_video_mode(pending_id, remove=True)
@@ -19170,7 +19186,8 @@ def _retry_pending_one(source_class=None) -> bool:
                                              metadata=metadata, topic=topic,
                                              long_video_mode=long_video_mode,
                                              phase_callback=phase_cb, pending_id=pending_id,
-                                             cancel_event=cancel_event)
+                                             cancel_event=cancel_event,
+                                             **({"source_type": SOURCE_TYPE_SHORT_VIDEO} if short_url else {}))
             except BaseException as e:
                 import capture_queue
                 if cancel_event.is_set():
@@ -19192,7 +19209,7 @@ def _retry_pending_one(source_class=None) -> bool:
                         log.exception("retry worker: publication handoff failed")
                     if status == "" or cancel_event.is_set():
                         return True
-                    _record_single_extract_job(url, started_at, result=e.capture_result,
+                    _record_single_extract_job(row["url"], started_at, result=e.capture_result,
                                                long_video_mode=long_video_mode)
                     _pending_long_video_mode(pending_id, remove=True)
                     log.warning("retry worker: pending #%d handed off after save failure: %s",
@@ -19230,7 +19247,7 @@ def _retry_pending_one(source_class=None) -> bool:
                         if status == "" or cancel_event.is_set():
                             return True
                         _record_single_extract_job(
-                            url, started_at, error=final_msg,
+                            row["url"], started_at, error=final_msg,
                             error_detail=final_detail,
                             failure_phase=_failure_phase(e, current_phase),
                             long_video_mode=long_video_mode,
@@ -19283,7 +19300,7 @@ def _retry_pending_one(source_class=None) -> bool:
                 if status == "" or cancel_event.is_set():
                     return True
                 _record_single_extract_job(
-                    url, started_at, error=msg, error_detail=detail,
+                    row["url"], started_at, error=msg, error_detail=detail,
                     failure_phase=failure_phase,
                     long_video_mode=long_video_mode,
                     title=title, folder=folder)
@@ -29434,14 +29451,13 @@ class Handler(BaseHTTPRequestHandler):
         if _shelf_from_body(body, remember_url=canonical)[1]:
             return self._send_json(400, {"ok": False, "error": _shelf_from_body(body)[1]})
         # If it's a known platform we already have a full pipeline for,
-        # delegate. The downstream handler runs its own validation; we
-        # pass the canonical so we don't double-normalise. Short-form
-        # networks (TikTok, Instagram) reuse the same full pipeline as
-        # YouTube/X, and _handle_extract tags them source_type='short_video'.
+        # delegate. The YouTube handler validates the submitted link again
+        # and takes its Short format and moment from that link before cleaning
+        # it. TikTok and Instagram retain their format even after cleaning.
         if platform in (PLATFORM_YOUTUBE, PLATFORM_TWITTER,
                         PLATFORM_TIKTOK, PLATFORM_INSTAGRAM):
             body = dict(body)
-            body["url"] = canonical
+            body["url"] = raw if platform == PLATFORM_YOUTUBE else canonical
             if platform == PLATFORM_TWITTER and (_read_settings() or {}).get("x_text_capture_enabled"):
                 # 3.19.1: an X post saves its text first, then its video.
                 return self._send_json(*_capture_x_post_any(self, body))
@@ -29854,6 +29870,7 @@ class Handler(BaseHTTPRequestHandler):
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
+        retry_url = capture_url(body.get("__source_type"), url)
         pin = body.get("__moment")
         if not options.special and shelf and body.get("shelf") and pin is None and (saved := _reuse_capture_shelf(
                 body, ("video", "short_video"), light=long_video_mode == "agent_light")):
@@ -29887,9 +29904,11 @@ class Handler(BaseHTTPRequestHandler):
                 log.info("POST /extract -> 409 (%s)", ownership.conflict)
                 return self._send_json(409, {"ok": False, "error": ownership.conflict,
                                              "identity_conflict": True})
-            if video_id and not options.special:
+            if video_id:
                 idx = _get_index()
-                row = ownership.corpus_row(video_id)
+                # A pin can reuse an ordinary save immediately. A special
+                # save still needs its policy checked before reusing words.
+                row = None if options.special else ownership.corpus_row(video_id)
                 if row:
                     return self._send_json(200, {
                         "ok": True, "reused": True, "video_id": video_id, "title": row.get("title"),
@@ -29898,21 +29917,22 @@ class Handler(BaseHTTPRequestHandler):
                         **moments.add(idx, video_id, pin)})
                 pending = moments.pending_capture(idx, url)
                 if pending:
-                    queued = idx.get_pending(pending["pending_id"])
-                    if queued:
-                        try:
-                            options.check_join(queued)
-                        except PolicyConflict as conflict:
-                            return self._send_json(409, conflict.reply())
+                    try:
+                        with idx.write_transaction() as db:
+                            idx.add_pending_shelf(db, pending["pending_id"], retry_url, long_video_mode,
+                                                  preserve_light=True)
+                    except PolicyConflict as conflict:
+                        return self._send_json(409, conflict.reply())
                     return self._send_json(200, {
                         "ok": True, "queued": True, **pending,
+                        **(options.fields() if options.special else {}),
                         **moments.add(idx, video_id, pin, pending_id=pending["pending_id"])})
             if getattr(ownership, "busy", None):
                 # 3.19.1: this link is still being saved, or another save holds
                 # the slot (a long download or a transcription). Answer now:
                 # queued, already queued, or already saving. A pin on a video
                 # that is already saved was answered just above.
-                status, reply = _busy_reply(url, interval, long_video_mode, ownership)
+                status, reply = _busy_reply(retry_url, interval, long_video_mode, ownership)
                 if video_id and reply.get("pending_id"):
                     reply.update(moments.add(_get_index(), video_id, pin,
                                              pending_id=reply["pending_id"]))
@@ -29947,7 +29967,7 @@ class Handler(BaseHTTPRequestHandler):
                             wait = None if group.get("pending_id") else _EXTRACT_SLOT_WAIT_SEC
                             upgrade.enter_context(ownership.process_slot(wait))
                             if ownership.busy:
-                                status, reply = _busy_reply(url, interval, long_video_mode, ownership)
+                                status, reply = _busy_reply(retry_url, interval, long_video_mode, ownership)
                                 if video_id and reply.get("pending_id"):
                                     reply.update(moments.add(_get_index(), video_id, pin,
                                                              pending_id=reply["pending_id"]))
@@ -29970,7 +29990,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send_json(409, {"ok": False, "code": "live_stream",
                             "error": "These save options need a finished YouTube video."})
                     if self._handle_live_extract_dispatch(
-                            url, interval, live_state, metadata, long_video_mode,
+                            retry_url, interval, live_state, metadata, long_video_mode,
                             **({"moment": (video_id, pin)} if video_id else {})):
                         return
                 title = metadata.get("title") or "Untitled"
@@ -30001,7 +30021,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(503, {"ok": False, "code": "busy" if e.reason == "pace" else e.reason,
                                                 "retryable": True, "error": str(e), "retry_after_seconds": e.seconds})
                 if isinstance(e, capture_queue.PacerWait) and e.reason == "busy":
-                    return self._send_json(*_queue_busy_capture(url, interval, long_video_mode, str(e)))
+                    return self._send_json(*_queue_busy_capture(retry_url, interval, long_video_mode, str(e)))
                 # Sprint 19 / C4: YouTube 429 or bot check -> queue for retry
                 # instead of surfacing an error. The retry worker takes over.
                 if _is_youtube_block(e) and getattr(self, "agent_single", False):
@@ -30017,7 +30037,7 @@ class Handler(BaseHTTPRequestHandler):
                         # Saving a link that is already waiting reuses its row,
                         # so a second save never makes a duplicate retry.
                         pending_id, inserted = _get_index().enqueue_pending_once(
-                            url, interval, retry_after, long_video_mode)
+                            retry_url, interval, retry_after, long_video_mode)
                     except PolicyConflict as conflict:
                         return self._send_json(409, conflict.reply())
                     except Exception as enqueue_err:
@@ -30075,7 +30095,7 @@ class Handler(BaseHTTPRequestHandler):
                 failure_phase = _failure_phase(e, current_phase)
                 log.error("POST /extract -> error: %s", msg)
                 job = _record_single_extract_job(
-                    url,
+                    retry_url,
                     started_at,
                     error=msg,
                     error_detail=detail,
@@ -30168,6 +30188,7 @@ class Handler(BaseHTTPRequestHandler):
         refusal = _platform.capability_refusal(_platform.media_capability())
         if refusal is not None:
             return self._send_json(501, refusal)
+        retry_url = capture_url(body.get("__source_type"), url)
         pin = body.get("__moment")
         video_id = source_subscriptions.SourceSubscriptionService._youtube_id_from_url(url) if pin is not None else None
         if not pending_id and body.get("__platform") == "youtube":
@@ -30182,7 +30203,7 @@ class Handler(BaseHTTPRequestHandler):
                             **moments.add(_get_index(), video_id, pin),
                         })
                 wait = capture_queue.PacerWait(pace["reason"], pace["until"] - pacer.clock())
-                return self._send_json(*_queue_session_wait(session_id, url, interval, video_id, pin, wait))
+                return self._send_json(*_queue_session_wait(session_id, retry_url, interval, video_id, pin, wait))
         log.info("POST /session/add session=%s url=%s -> running", session_id, url)
         # Use the verified session record to choose the media output folder.
         sess_folder = _session_folder(session["slug"])
@@ -30241,13 +30262,15 @@ class Handler(BaseHTTPRequestHandler):
                                               notify=False,
                                               metadata=metadata, topic=topic,
                                               generate_paste=False, refresh_existing=False,
-                                              pending_id=pending_id)
+                                              pending_id=pending_id,
+                                              **({"source_type": body["__source_type"]}
+                                                 if body.get("__source_type") else {}))
             except BaseException as e:
                 if isinstance(e, capture_queue.PacerWait) and e.reason in ("rate_limited", "bot_check"):
                     if pending_id:
                         return self._send_json(503, {"ok": False, "code": e.reason, "retryable": True,
                                                     "error": str(e), "retry_after_seconds": e.seconds})
-                    return self._send_json(*_queue_session_wait(session_id, url, interval, video_id, pin, e))
+                    return self._send_json(*_queue_session_wait(session_id, retry_url, interval, video_id, pin, e))
                 msg = friendly_error(e)
                 detail = machine_error_detail(e)
                 log.error("POST /session/add -> error: %s", msg)

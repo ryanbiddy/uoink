@@ -2,8 +2,29 @@
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+
+
+def short_watch_url(url):
+    """Return the library URL for a cleaned YouTube Shorts request."""
+    short = re.fullmatch(r"https://www\.youtube\.com/shorts/([A-Za-z0-9_-]{6,})", url)
+    return "https://www.youtube.com/watch?v=" + short[1] if short else None
+
+
+def capture_url(source, canonical):
+    """Keep one watch URL for identity, but deliver Shorts as Shorts to the saver."""
+    if source == "short_video":
+        video = re.fullmatch(r"https://www\.youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})", canonical)
+        if video:
+            return "https://www.youtube.com/shorts/" + video[1]
+    return canonical
+
+
+def capture_aliases(url):
+    """Only the two clean YouTube spellings refer to the same capture and job."""
+    return url, short_watch_url(url) or capture_url("short_video", url)
 
 
 class PolicyConflict(ValueError):

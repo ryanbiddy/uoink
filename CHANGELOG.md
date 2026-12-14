@@ -26,6 +26,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The MCP server still offers 100 tools. Whole-item reads over 48 KiB require `full=true`. Finished jobs keep item identifiers so you can read a passage without fetching the whole result.
 - The library upgrades from schema 44 to 46. Windows builds check the staged database, modules and dashboard files before creating an installer.
 
+### Fixed
+
+- Fixing a cut-off X post while a batch repair was running could process the same repair twice and show the wrong result. Both requests now share the completed repair.
+- A YouTube Short could lose its label on the way to the library. That also prevented a full save from keeping the clip when `keep_media` was on. The Short and its watch link still share one library entry.
+
 See the [3.21 release notes](docs/release/RELEASE-NOTES-3.21.0.md) for examples and upgrade details.
 
 ## [3.20.0] - 2026-12-11

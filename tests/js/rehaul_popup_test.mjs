@@ -85,6 +85,86 @@ const groups = {
     assert.match(unsupported.el("current-source-preview").textContent, /isn't supported/);
     assert.equal(unsupported.el("paste-add").disabled, false);
   },
+  async shorts() {
+    const short = "https://www.youtube.com/shorts/abc123def45";
+    const pasted = "https://m.youtube.com/shorts/abc123def45?si=unused&v=wrong000001&start=18";
+    const posted = [];
+    for (const flow of ["toolbar", "paste", "page", "link", "retry", "watch"]) {
+      const worker = makeEnv({ fetch: (u, init) => {
+        const path = new URL(u).pathname;
+        if (path === "/token") return jsonResponse({ token: "fixture" });
+        if (path === "/health") return jsonResponse({ ok: true });
+        if (path === "/queue/status") return jsonResponse({ pending_count: 0 });
+        if (path === "/extract") {
+          const body = JSON.parse(init.body);
+          posted.push([flow, body.url]);
+          return jsonResponse({ ok: true, queued: true, pending_id: 2 });
+        }
+        throw new Error("Unexpected worker request " + path);
+      }});
+      worker.load("background.js"); await settle();
+      const time = async () => ({videoId: "abc123def45", seconds: 24.9});
+      worker.chrome.tabs.sendMessage = time;
+      const tab = {id: 7, title: "Short test", url: flow === "watch" ? url : pasted};
+      if (flow === "page" || flow === "link") {
+        await worker.clickContextMenu({menuItemId: "stc-extract-" + flow,
+          pageUrl: tab.url, ...(flow === "link" ? {linkUrl: pasted} : {})}, tab);
+      } else {
+        const popup = await popupEnv({tab, store: worker.store, onSend: msg => worker.dispatch(msg, sender)});
+        popup.chrome.tabs.sendMessage = time;
+        if (flow === "paste") {
+          popup.el("paste-url").value = pasted;
+          await popup.ctx.submitPaste({preventDefault() {}});
+        } else if (flow === "retry") {
+          popup.setData({jobs:[{id:"short-job",kind:"single",state:"failed",source_url:short,
+            failure_phase:"download",title:"Retry a Short"}], recent:[]});
+          const retry = popup.rows()[0].querySelector("button");
+          assert.equal(retry.textContent,"Retry now");
+          retry.click();
+          await settle();
+        } else await popup.ctx.runPopupUoinkCurrent();
+        popup.events.unload();
+      }
+      await settle();
+    }
+    assert.deepEqual(posted, [["toolbar",short+"?t=24s"],["paste",short+"?t=18"],
+      ["page",short+"?t=24s"],["link",short+"?t=18"],["retry",short],["watch",url+"&t=24s"]]);
+    const {env} = model();
+    const stc = env.ctx.STC;
+    assert.equal(stc.classifyCaptureUrl(short).canonical, url);
+    assert.equal(stc.momentUrl(pasted, 1), short+"?t=18");
+    assert.equal(stc.queueUrlKey(short), stc.queueUrlKey(url));
+    assert.notEqual(stc.queueUrlKey(short+"?t=18"), stc.queueUrlKey(url+"&t=24s"));
+
+    // Hold another capture open so either link can join the same waiting job.
+    for (const [first,second] of [[short,url],[url,short]]) {
+      let release;
+      const busy = new Promise(resolve => { release = resolve; });
+      const sent = [];
+      const worker = makeEnv({fetch: (u, init) => {
+        const path = new URL(u).pathname;
+        if (path === "/token") return jsonResponse({token:"fixture"});
+        if (path === "/health") return jsonResponse({ok:true});
+        if (path === "/playlist/start") return busy;
+        if (path === "/queue/status") return jsonResponse({pending_count:0});
+        if (path === "/extract") {
+          sent.push(JSON.parse(init.body).url);
+          return jsonResponse({ok:true, queued:true, pending_id:3});
+        }
+        throw new Error("Unexpected request " + path);
+      }});
+      worker.load("background.js"); await settle();
+      const queue = (url,route="video") => worker.dispatch({type:"popupCapture",job:{url,route}},sender);
+      await queue(playlist,"playlist"); await settle();
+      const original = await queue(first);
+      const joined = await queue(second);
+      assert.ok(original.ok && joined.duplicate && joined.id === original.id);
+      assert.deepEqual(worker.store.session.queue.map(job=>job.url),[short]);
+      release(jsonResponse({ok:true,job_id:"held"}));
+      await settle();
+      assert.deepEqual(sent,[short]);
+    }
+  },
   async routing() {
     const calls = [];
     const env = await popupEnv({ onSend: msg => { calls.push(msg); return { ok: true, id: "accepted" }; } });

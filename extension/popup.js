@@ -491,7 +491,7 @@ async function runPopupUoinkCurrent() {
     // queue checks the helper's queue for room before it runs (E1); this
     // popup doesn't wait on /queue/status before handing it over.
     if (src.action === "video") {
-      const url = await STC.tabMomentUrl(src.tabId, src.canonical);
+      const url = await STC.tabMomentUrl(src.tabId, STC.captureRequestUrl(src));
       await queueCapture({ route: "video", url, interval });
       return;
     }
@@ -891,7 +891,7 @@ async function submitPaste(event) {
     const source = STC.classifyCaptureUrl(url);
     const route = source.action === "x_article" ? "page"
       : source.action === "x_video" ? "x_post" : source.action;
-    const request = { route, url: source.canonical, title: sourceLabel(url) };
+    const request = { route, url: STC.captureRequestUrl(source), title: sourceLabel(url) };
     const accepted = await handOffCapture(request, { xArticle: source.action === "x_article" });
     if (!accepted.ok) throw new Error(accepted.message);
     if (input.value.trim() === raw) input.value = "";
@@ -1001,7 +1001,7 @@ async function retryCapture(key, button) {
       const source = STC.classifyCaptureUrl(url);
       const route = row.route || (source.action === "x_article" ? "page"
         : source.action === "x_video" ? "x_post" : source.action);
-      const accepted = await handOffCapture({ route, url: source.canonical, title: row.title, saveOnly: !!row.saveOnly },
+      const accepted = await handOffCapture({ route, url: STC.captureRequestUrl(source), title: row.title, saveOnly: !!row.saveOnly },
         { xArticle: source.action === "x_article" });
       if (!accepted.ok) throw new Error(accepted.message);
       showToast("Retry accepted. Captures will update as it runs.");

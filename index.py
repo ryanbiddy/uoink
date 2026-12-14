@@ -1701,6 +1701,19 @@ class Index:
                    "rowid=(SELECT MAX(rowid) + 1 FROM pending_capture_shelves)", (pending_id, shelf_key(shelf), shelf))
 
     @staticmethod
+    def remember_pending_short(db, pending_id, url):
+        # Legacy retries dispatch from their URL alone. The durable queue
+        # records the format separately from the canonical watch URL.
+        from uoink_core.capture_options import short_watch_url
+        watch = short_watch_url(url)
+        if not watch:
+            return
+        db.execute("UPDATE pending_yoinks SET source=CASE WHEN source IS NOT NULL THEN 'short_video' END, "
+                   "url=CASE WHEN source IS NULL THEN ? ELSE ? END "
+                   "WHERE pending_id=? AND queue_status='pending' AND (source IS NULL OR source='youtube_video')",
+                   (url, watch, pending_id))
+
+    @staticmethod
     def add_pending_shelf(db, pending_id, url, detail, *, preserve_light=False):
         from shelf_router import current_capture_shelf
         from uoink_core.capture_options import CaptureOptions
@@ -1709,6 +1722,7 @@ class Index:
                          (pending_id,)).fetchone()
         if row:
             options.check_join(row)
+            Index.remember_pending_short(db, pending_id, url)
         shelf = current_capture_shelf(url)
         if shelf:
             Index.remember_pending_shelf(db, pending_id, shelf)

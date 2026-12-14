@@ -367,7 +367,9 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
     if not url:
         return _err("URL must be a youtube.com or youtu.be video link", code="unsupported_url")
     interval = _limit_int(args.get("interval"), default=30, low=5, high=300)
-    from uoink_core.capture_options import CaptureOptions
+    from uoink_core.capture_options import CaptureOptions, capture_url
+    short = "/shorts/" in raw_url and b._is_youtube_short_url(raw_url.strip())
+    request_url = capture_url("short_video" if short else None, url)
     options = CaptureOptions.from_body(args)
     if options.special:
         # Use the same strict route as a direct dashboard save, with the
@@ -376,7 +378,7 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
         handler.agent_single = True
         b._mark_request_thread(url)
         body = {k: args[k] for k in TOOL_REGISTRY["uoink_video"].input_schema["properties"] if k in args}
-        status, reply = b._handler_reply(handler, handler._handle_extract, dict(body, url=url, interval=interval))
+        status, reply = b._handler_reply(handler, handler._handle_extract, dict(body, url=request_url, interval=interval))
         if not reply.get("ok") or reply.get("queued"):
             return reply
         folder = Path(reply["folder"])
@@ -410,7 +412,7 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
             if ownership.conflict:
                 raise RuntimeError(ownership.conflict)
             if getattr(ownership, "busy", None):
-                return b._busy_reply(url, interval, mode, ownership)[1]
+                return b._busy_reply(request_url, interval, mode, ownership)[1]
             if (ownership.completed_while_waiting and ownership.reused
                     and (light or not getattr(ownership, "reused_light", False))):
                 result = dict(ownership.reused)
@@ -434,7 +436,8 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
 
                 result = b._run_extraction(
                     url, interval, folder, metadata=metadata, topic=topic,
-                    phase_callback=phase_cb, **({"long_video_mode": mode} if light else {}))
+                    phase_callback=phase_cb, **({"source_type": b.SOURCE_TYPE_SHORT_VIDEO} if short else {}),
+                    **({"long_video_mode": mode} if light else {}))
         except BaseException as e:
             import capture_queue
             if isinstance(e, capture_queue.PacerWait):
@@ -445,7 +448,7 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
             msg = b.friendly_error(e)
             detail = b.machine_error_detail(e)
             b._record_single_extract_job(
-                url,
+                request_url,
                 started_at,
                 error=msg,
                 error_detail=detail,

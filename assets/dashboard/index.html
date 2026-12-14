@@ -13757,6 +13757,23 @@
         || !!host || universalState.busy || universalState.allowBusy;
     }
 
+    // Only pass the validated video ID, its format and a requested pin.
+    function captureRequestUrl(detected, fallback) {
+      const canonical = detected.canonical || fallback;
+      const video = /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{6,})$/.exec(canonical);
+      if (!video) return canonical;
+      const target = new URL(detected.source === "short_video"
+        ? "https://www.youtube.com/shorts/" + video[1] : canonical);
+      try {
+        const query = new URL(fallback, "https://www.youtube.com").searchParams;
+        for (const key of ["t", "start"]) {
+          const pin = query.get(key);
+          if (pin && /^[0-9hms]{1,16}$/.test(pin)) target.searchParams.set(key, pin);
+        }
+      } catch (_) { /* The helper already supplied a clean canonical link. */ }
+      return target.href;
+    }
+
     async function detectCaptureUrl(url) {
       const token = await getToken();
       const res = await fetch(`/detect?url=${encodeURIComponent(url)}`, {
@@ -13890,7 +13907,7 @@
     async function runUniversalCapture() {
       if (universalState.busy || universalState.allowBusy || universalState.allowHost || !universalState.endpoint) return;
       const submitted = els.universalCaptureInput?.value || "";
-      const url = universalState.canonical || submitted.trim();
+      const url = captureRequestUrl(universalState, submitted.trim());
       if (!url) return;
       const body = {};
       body[universalState.payloadKey || "url"] = url;
@@ -16821,7 +16838,7 @@
         ? libraryCapture.detected : await detectLibraryLink(raw);
       if (!detected || !detected.ok || !detected.endpoint) return;
       if (String(els.searchInput.value || "").trim() !== raw) return;
-      const url = detected.canonical || raw;
+      const url = captureRequestUrl(detected, raw);
       const options = retryOptions || els.libraryVideoOptions?.selection?.();
       els.searchInput.value = "";
       resetLibraryCapture();
@@ -19138,14 +19155,14 @@
         } else {
           // Detect the source again so playlists, pages and podcasts keep
           // their existing capture routes. Never default every link to video.
-          const url = entry.row.source_url || entry.row.url || "";
+          const url = captureRequestUrl(entry.pending || entry.row, entry.row.source_url || entry.row.url || "");
           if (!url) throw new Error("This capture has no source link to retry.");
           const detected = await detectCaptureUrl(url);
           if (!detected || !detected.ok || !detected.endpoint) throw new Error((detected && detected.note) || "This link cannot be captured. Check Sources.");
           // The text route of an X post never makes an Activity row, so a
           // failed row for an X link is its video. Retry that, not the text.
           const endpoint = detected.source === "x_video" ? "/extract" : detected.endpoint;
-          const body = { [detected.payload_key || "url"]: detected.canonical || url };
+          const body = { [detected.payload_key || "url"]: captureRequestUrl(detected, url) };
           if (["/extract", "/playlist/start"].includes(endpoint)) {
             body.interval = mode === "lite" ? 120 : (entry.pending && entry.pending.interval_seconds) || 30;
             const prior = entry.row.requested_long_video_mode || entry.row.long_video_mode || "full";

@@ -494,7 +494,7 @@ Pick one detail for a video save. Over `uoink call` or MCP, pass the same choice
 
 A captions-only save of a video with no usable captions fails with "No captions for this video, and local transcription is off for this save." and saves nothing. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
 
-When a call passes neither `detail` nor `long_video_mode`, agents and the CLI use `agent_default_detail` from `settings.json`. A new install uses `light`. Upgrading keeps a value already in the file, and versions before 3.21 wrote `full` there whenever settings were saved. The `agent_saves` row of `uoink doctor` shows the default in effect. Saves you start from the dashboard still default to full.
+When a call passes neither `detail` nor `long_video_mode`, agents and the CLI use `agent_default_detail` from `settings.json`. Without a stored preference, Uoink uses `light`. An upgrade keeps your saved preference. Uoink 3.20 wrote the default `full` whenever you saved settings, even if you changed only an unrelated option. The `agent_saves` row of `uoink doctor` shows the default in effect. Saves you start from the dashboard still default to full.
 
 Every `uoink_video` and `uoink_url` answer carries `detail` as `light`, `full` or `captions`, including `uoink_url` saves that are not videos, such as a Hacker News thread or an X post's text. There it repeats the request. Other save tools do not carry `detail`.
 
@@ -504,7 +504,9 @@ On `uoink_url` for a site other than YouTube, X, TikTok or Instagram, a light sa
 
 These options work only on a single YouTube video or Short. A live or upcoming stream returns `live_stream`.
 
-- `--original-language` (`original_language: true`) works with light, full and captions-only saves. YouTube has to name the video's original language. If it doesn't, the save fails before any download. Translated and dubbed tracks are refused. A light or full save without original captions can transcribe the original audio track locally when your settings allow it. A full save in this mode keeps a silent video file.
+Use a `/shorts/` link to identify a YouTube Short. Its watch link points to the same save. A full save keeps the clip only if `keep_media` is on. Light and captions-only saves never download the video.
+
+- `--original-language` (`original_language: true`) works with light, full and captions-only saves. YouTube has to name the video's original language. If it doesn't, the save fails before any download. Translated and dubbed tracks are refused. A light or full save without original captions can transcribe the original audio track locally when your settings allow it. A full save in this mode uses silent video to make the screenshots.
 - `--highlights` (`highlights: true`) needs a full save and makes `highlights.jpg`. The sheet holds up to 12 timestamped frames from the opening, up to five replay peaks and chapter starts. The saved note gains a Highlights section. The CLI flag implies `--full` and refuses `--light` or `--captions-only`. Over MCP, `highlights: true` with no `detail` also means full. Finish reviewing held transcript lines before you add highlights.
 
 The answer adds `original_language`, `highlights`, `caption_language`, `transcript_source`, `contact_sheet` (a file name in the save folder, or null) and `highlight_frames` (`seconds` and `reason` for each frame). If a saved copy already holds what you asked for, Uoink returns it with `already_saved: true` and `reused: true` and downloads nothing. `saved_detail` names that copy's detail. An impossible combination returns `invalid_capture_options`. A link already waiting in the queue with other options returns `capture_policy_conflict`.

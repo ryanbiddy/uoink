@@ -436,7 +436,8 @@ def friendly_call(ns, server):
         raise UsageError(route.get("note") or "unsupported capture URL")
     name, key = CAPTURE_TOOLS[route["source"]]
     single_save = name not in ("uoink_playlist", "add_podcast_feed")
-    args = {key: route["canonical"]}
+    from uoink_core.capture_options import capture_url
+    args = {key: capture_url(route["source"], route["canonical"])}
     options = _video_args(ns)
     if options:
         if name not in ("uoink_video", "uoink_url"):

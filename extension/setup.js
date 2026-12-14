@@ -308,7 +308,7 @@ async function readCaptureResult() {
 
 async function startFirstCapture() {
   if (!helperUp || captureStarting || captureId) return;
-  const url = STC.normalizeYouTubeUrl($("first-capture-url").value.trim());
+  const url = STC.youtubeCaptureUrl($("first-capture-url").value.trim());
   if (!url) {
     $("capture-result").hidden = false;
     $("capture-status").hidden = true;

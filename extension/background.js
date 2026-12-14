@@ -137,7 +137,7 @@ chrome.commands.onCommand.addListener(async (command) => {
       chrome.tabs.sendMessage(tab.id, { type: "uoinkShortcutTriggered" }, async (response) => {
         if (chrome.runtime.lastError || !response || !response.success) {
           // Fallback: trigger background extract if it's a youtube url
-          const normalized = STC.normalizeYouTubeUrl(tab.url);
+          const normalized = STC.youtubeCaptureUrl(tab.url);
           if (normalized) {
             const active = await getActiveFromStorage();
             const interval = await STC.getInterval();
@@ -341,7 +341,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
-  let normalized = STC.normalizeYouTubeUrl(raw || "");
+  let normalized = STC.youtubeCaptureUrl(raw || "");
   let isTwitter = false;
   let isReddit = false;
   if (!normalized) {
@@ -1227,6 +1227,10 @@ function enqueuePopupCapture(req) {
       // (a context-menu one included): no second extraction, and that job
       // answers this popup too: its outcome is published, a failure gets a
       // Recent failures row, and a Retry's record goes once it goes through.
+      if (same !== running && STC.isYouTubeShortUrl(job.url) && !STC.isYouTubeShortUrl(same.url)) {
+        same.url = job.url;
+        await setState({ queue: state.queue });
+      }
       if (same.id) await addPopupJoin(same.id, job);
       drain(); // no-op while running
       return { ok: true, duplicate: true, id: same.id || null };

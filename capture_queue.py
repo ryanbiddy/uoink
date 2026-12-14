@@ -16,7 +16,7 @@ import time
 
 import library_lookup
 import shelf_router
-from uoink_core.capture_options import CaptureOptions, PolicyConflict
+from uoink_core.capture_options import CaptureOptions, PolicyConflict, capture_url, short_watch_url
 from source_subscriptions import CaptureLock
 
 
@@ -91,6 +91,8 @@ def add(server, urls, shelf, detail, priority, *, original_language=False, highl
                 continue
             if options.special:
                 result.update(options.fields())
+            if pending_id and key and key.startswith("yt:") and server._is_youtube_short_url(url.strip()):
+                idx.remember_pending_short(db, pending_id, "https://www.youtube.com/shorts/" + key[3:])
             if pending_id and shelf:
                 idx.remember_pending_shelf(db, pending_id, shelf)
             if pending_id and not options.special and detail != "light":
@@ -177,14 +179,16 @@ def enqueue_session(idx, session_id, url, interval, now, due, reason):
         if prior:
             if prior["status"] != "pending":
                 return prior["pending_id"], prior["retry_after"], True
+            idx.remember_pending_short(db, prior["pending_id"], url)
             due = max(prior["retry_after"], due)
             db.execute("UPDATE pending_yoinks SET retry_after=?,last_error_code=? WHERE pending_id=?",
                        (due, reason, prior["pending_id"]))
             return prior["pending_id"], due, True
+        watch = short_watch_url(url)
         cur = db.execute(
             "INSERT INTO pending_yoinks(session_id,url,lookup_key,source,interval_seconds,queued_at,"
-            "retry_after,status,last_error_code) VALUES (?,?,?,'youtube_video',?,?,?,'pending',?)",
-            (session_id, url, key, interval, now, due, reason))
+            "retry_after,status,last_error_code) VALUES (?,?,?,?,?,?,?,'pending',?)",
+            (session_id, watch or url, key, "short_video" if watch else "youtube_video", interval, now, due, reason))
         return cur.lastrowid, due, False
 
 
@@ -379,7 +383,7 @@ def settle(server, idx, row):
             if continuation or row.get("session_id"):
                 raise ValueError("Video save options cannot be used for this queue entry.")
             handler = object.__new__(server.Handler)
-            args = dict(url=row["url"], interval=row["interval_seconds"], **options.fields())
+            args = dict(url=capture_url(row["source"], row["url"]), interval=row["interval_seconds"], **options.fields())
             if row["shelf"]:
                 args["shelf"] = row["shelf"]
             with idx.capture_writer(pending_id, repair=repair):
@@ -393,7 +397,8 @@ def settle(server, idx, row):
             handler = object.__new__(server.Handler)
             session_save = partial(handler._handle_session_add, pending_id=pending_id)
             _, result = server._handler_reply(handler, session_save, {
-                "session_id": row["session_id"], "url": row["url"], "interval": row["interval_seconds"]})
+                "session_id": row["session_id"], "url": capture_url(row["source"], row["url"]),
+                "interval": row["interval_seconds"]})
         elif continuation:
             existing = saved_match(server.DATA_ROOT, continuation, video=True)
             saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
@@ -420,7 +425,7 @@ def settle(server, idx, row):
         else:
             registry = server._mcp_tools_module()
             name, key = server._capture_tools()[row["source"]]
-            args = {key: row["url"]}
+            args = {key: capture_url(row["source"], row["url"])}
             if row["shelf"]:
                 args["shelf"] = row["shelf"]
             if row["detail"] and "detail" in registry.TOOL_REGISTRY[name].input_schema["properties"]:

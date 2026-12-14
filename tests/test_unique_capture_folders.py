@@ -37,6 +37,7 @@ import uoink_reliability
 import uoink_usage
 import yt_extract
 from tests.offline_dns import public_address
+from uoink_core.capture_options import capture_url
 from uoink_core.storage import checked_path, open_regular, read_export_markdown, read_checked_json
 
 
@@ -129,6 +130,7 @@ def capture(tmp_path, monkeypatch):
 
     scope = {
         "yt_extract": yt_extract,
+        "capture_url": capture_url,
         "list_imports": list_imports,
         "DATA_ROOT": tmp_path / "profile",
         "transcript_review": transcript_review,
@@ -184,7 +186,7 @@ def capture(tmp_path, monkeypatch):
         "_video_capture_source", "_video_capture_id", "_video_capture_folder",
         "_verify_video_capture_folder", "_create_video_entry_folder", "_capture_caption_entries",
         "_prepare_video_capture_folder", "_run_extraction", "_review_entries",
-        "_normalize_video_url", "_normalize_youtube_url", "_normalize_twitter_url",
+        "_normalize_video_url", "_normalize_youtube_url", "_is_youtube_short_url", "_normalize_twitter_url",
         "_normalize_tiktok_url", "_normalize_instagram_url", "_detect_platform_from_url",
         "_index_yoink", "_corpus_path", "_resolve_corpus_path", "_build_corpus", "_demote_headings",
         "_playlist_worker", "_unique_child_folder", "_write_failed_marker",

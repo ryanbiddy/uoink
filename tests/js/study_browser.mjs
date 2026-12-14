@@ -300,6 +300,29 @@ try {
   assert.ok(submissions[1].url.includes("paste000003"));
   assert.equal(submissions[1].highlights,true);
   assert.ok(!submissions[1].original_language && !submissions[1].detail);
+
+  // A Short and its watch link share a library ID. Only the Short link supplies the format.
+  const shortUrl = "https://www.youtube.com/shorts/paste000004";
+  const submittedShort = "https://m.youtube.com/shorts/paste000004?si=unused&v=other000001";
+  await source.fill(submittedShort);
+  await highlights.waitFor();
+  await submit("#universalCaptureButton");
+  await tab("library");
+  await search.fill(submittedShort);
+  await video.selectOption("captions");
+  await submit("#libraryCaptureButton");
+  assert.deepEqual(submissions.slice(2).map(entry=>entry.url),[shortUrl,shortUrl]);
+  assert.equal(submissions[3].detail,"captions");
+  await search.fill(shortUrl+"?t=55s&si=unused");
+  await video.selectOption("full");
+  await submit("#libraryCaptureButton");
+  await tab("sources");
+  await source.fill("https://youtu.be/paste000005?start=1m4s&si=unused");
+  await highlights.waitFor();
+  await submit("#universalCaptureButton");
+  assert.deepEqual(submissions.slice(4).map(entry=>entry.url),[
+    shortUrl+"?t=55s","https://www.youtube.com/watch?v=paste000005&start=1m4s"
+  ]);
   assert.deepEqual(problems,[]);
 } catch (error) {
   await shot("error",false).catch(()=>{});

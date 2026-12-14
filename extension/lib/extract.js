@@ -148,8 +148,24 @@
     return normalized;
   }
 
+  // Classifiers and queue keys use a watch URL. Keep the submitted format
+  // for the capture request, including a pin but no tracking parameters.
+  function youtubeCaptureUrl(rawUrl, source) {
+    const normalized = normalizeYouTubeUrl(rawUrl);
+    if (!normalized || (source !== "short_video" && !isYouTubeShortUrl(rawUrl))) return normalized;
+    const link = new URL(normalized);
+    link.pathname = "/shorts/" + link.searchParams.get("v");
+    link.searchParams.delete("v");
+    return link.href;
+  }
+
+  function captureRequestUrl(source) {
+    return source.action === "video" ? youtubeCaptureUrl(source.canonical, source.source) || source.canonical
+      : source.canonical;
+  }
+
   function momentUrl(url, currentTime) {
-    const normalized = normalizeYouTubeUrl(url);
+    const normalized = youtubeCaptureUrl(url);
     if (!normalized || !Number.isFinite(currentTime) || currentTime <= 15) return normalized;
     const target = new URL(normalized);
     target.searchParams.set("t", Math.floor(currentTime) + "s");
@@ -911,6 +927,7 @@
   // (normalizeAnyUrl mirrors it), so https://example.com/post#section and
   // https://example.com/post are one capture.
   function queueUrlKey(url) {
+    if (isYouTubeShortUrl(url)) url = normalizeYouTubeUrl(url) || url;
     return normalizeAnyUrl(url) || String(url || "");
   }
 
@@ -1491,6 +1508,8 @@
     REQUEST_TIMEOUT_MS,
     extractVideoId,
     normalizeYouTubeUrl,
+    youtubeCaptureUrl,
+    captureRequestUrl,
     momentUrl,
     tabMomentUrl,
     pinnedMessage,
