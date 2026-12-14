@@ -648,3 +648,26 @@ def test_saved_item_file_fallback_leaves_damaged_index_in_place(original, saved_
     assert corpus["ok"] and corpus["corpus_md"] == "Saved words." and corpus["citations"] == []
     assert server.INDEX_PATH.read_bytes() == original
     assert list(server.DATA_ROOT.glob("index.db*")) == [server.INDEX_PATH]
+
+
+@pytest.mark.parametrize("tool", ["search_uoinks", "search_clips"])
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize("damage", ["zero_bytes", "unrelated", "corrupt"])
+def test_saved_search_rejects_a_file_without_a_library(tool, skip, damage, saved_reader):
+    """Only a missing file is a first run. A failed read leaves no cached handle."""
+    server, call = saved_reader
+    path = server.INDEX_PATH
+    if damage == "unrelated":
+        db = sqlite3.connect(path)
+        try:
+            db.execute("CREATE TABLE unrelated(value TEXT)")
+        finally:
+            db.close()
+    else:
+        path.write_bytes(b"" if damage == "zero_bytes" else b"This is not an SQLite database.")
+    original = path.read_bytes()
+    result = call(tool, {"query": "Saved", "mode": "keyword", "skip_sponsors": skip})
+    assert result["ok"] is False, result
+    assert server._index_singleton is None
+    assert path.read_bytes() == original
+    assert list(path.parent.glob("index.db*")) == [path]

@@ -1253,7 +1253,12 @@ class Index:
             conn.create_function("uoink_podcast_date_ms", 1, parse_published_ms, deterministic=True)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+            # SQLite can open an empty file. Every Uoink schema since v1 has
+            # yoinks, so reject a missing library before search can report no hits.
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='yoinks'"
+            ).fetchone() is None:
+                raise sqlite3.DatabaseError("The index has no saved items table.")
             idx = cls(conn, path)
             idx._existing_read_only = True
             return idx
