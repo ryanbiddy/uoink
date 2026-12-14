@@ -803,12 +803,15 @@ class RepairJob:
             waiting = [(vid, dict(entry)) for vid, entry in state["items"].items()
                        if entry.get("status") == "writing"]
         for video_id, entry in waiting:
-            if not isinstance(entry.get("journal"), dict) or not isinstance(entry.get("item"), dict):
-                if entry.get("run_id") == "single":
-                    self._put_entry(video_id, None)  # its fetch never finished; nothing was written
-                continue
-            outcome = self._work(entry["item"], entry.get("run_id") or "single", skip_settled=False)
-            self._settle(entry["item"], entry.get("run_id") or "single", outcome, count=True)
+            with self._work_lock:
+                if self._entry(video_id) != entry:  # another worker finished it while we waited
+                    continue
+                if not isinstance(entry.get("journal"), dict) or not isinstance(entry.get("item"), dict):
+                    if entry.get("run_id") == "single":
+                        self._put_entry(video_id, None)  # its fetch never finished; nothing was written
+                    continue
+                outcome = self._work_locked(entry["item"], entry.get("run_id") or "single", skip_settled=False)
+                self._settle(entry["item"], entry.get("run_id") or "single", outcome, count=True)
 
     def wait(self, timeout: float | None = None) -> None:
         thread = self._thread
@@ -826,6 +829,7 @@ class RepairJob:
         answers at once and the reader polls ``item_status``."""
         if not self._fxtwitter():
             return {"ok": False, "code": "needs_fxtwitter", "error": NEEDS_SWITCH}
+        asked_at = time.time()
         row = self._row(video_id)
         found = find_candidates([row]) if row else []
         item = found[0] if found else None
@@ -834,27 +838,28 @@ class RepairJob:
         with self._lock:
             thread = self._fixing.get(video_id)
             if thread is None or not thread.is_alive():
-                thread = threading.Thread(target=self._fix_worker, args=(item, time.time()),
+                thread = threading.Thread(target=self._fix_worker, args=(item, asked_at),
                                           name="x-text-fix", daemon=True)
                 self._fixing[video_id] = thread
                 thread.start()
         return {"ok": True, "queued": True, "video_id": video_id, "status": "working"}
 
     def _fix_worker(self, item: dict, asked_at: float) -> None:
-        try:
-            outcome = self._work(item, "single", skip_settled=False, settled_since=asked_at)
-        except Exception as exc:
-            log.warning("x text fix stopped for %s: %s", item["video_id"], type(exc).__name__)
-            outcome = {"outcome": "failed", "note": "Couldn't fix this save. Try again later."}
-        name = outcome["outcome"]
-        if name == "disabled":
-            outcome = dict(outcome, note=NEEDS_SWITCH)
-        elif name == "rate_limited":
-            outcome = dict(outcome, note="FxTwitter asked Uoink to slow down. Try again in a few minutes.")
-        elif name == "network" and not outcome.get("note"):
-            outcome = dict(outcome, note="Couldn't reach X or FxTwitter. Try again later.")
-        if name != "already_done":
-            self._settle(item, "single", outcome, count=False)
+        with self._work_lock:
+            try:
+                outcome = self._work_locked(item, "single", skip_settled=False, settled_since=asked_at)
+            except Exception as exc:
+                log.warning("x text fix stopped for %s: %s", item["video_id"], type(exc).__name__)
+                outcome = {"outcome": "failed", "note": "Couldn't fix this save. Try again later."}
+            name = outcome["outcome"]
+            if name == "disabled":
+                outcome = dict(outcome, note=NEEDS_SWITCH)
+            elif name == "rate_limited":
+                outcome = dict(outcome, note="FxTwitter asked Uoink to slow down. Try again in a few minutes.")
+            elif name == "network" and not outcome.get("note"):
+                outcome = dict(outcome, note="Couldn't reach X or FxTwitter. Try again later.")
+            if name != "already_done":
+                self._settle(item, "single", outcome, count=False)
         with self._lock:
             self._scan = None
 
@@ -918,56 +923,63 @@ class RepairJob:
                     break
                 if not self._fxtwitter():  # switched off during the wait
                     return self._halt(SWITCHED_OFF)
-            outcome = self._work(item, run_id, skip_settled=True)
-            name = outcome["outcome"]
-            if name == "already_done":
-                continue  # the reader's button settled it meanwhile
-            if name == "disabled":  # waits for Resume, not counted as tried
-                self._put_entry(item["video_id"], dict(self._entry(item["video_id"]), status="waiting",
-                                                       run_id=run_id, item=item, at=_now()))
-                return self._halt(SWITCHED_OFF)
-            entry = self._entry(item["video_id"])
-            attempts = int(entry.get("attempts") or 0) + (1 if name in ("rate_limited", "network") else 0)
-            if name == "rate_limited":
-                rate_strikes += 1
-                calm = 0
-                step = BACKOFF_SEC[min(rate_strikes, len(BACKOFF_SEC)) - 1]
-                asked = float(outcome.get("retry_after") or 0)
-                with self._lock:
-                    state = self._load()
-                    state["items"][item["video_id"]] = dict(entry, status="waiting", run_id=run_id,
-                                                            attempts=attempts, item=item, at=_now())
-                    if asked > BACKOFF_SEC[-1] or rate_strikes >= MAX_RATE_LIMIT_STRIKES \
-                            or attempts >= MAX_ITEM_ATTEMPTS:
-                        state.update(status="paused", current=None, reason=SLOW_DOWN,
-                                     backoff_until=self._clock() + min(max(asked, step), BACKOFF_SEC[-1]))
+            # Publish the result and clear its journal before another worker
+            # can see the same item. Keep all pacing waits outside this lock.
+            retry = False
+            with self._work_lock:
+                if self._pause.is_set():
+                    break
+                outcome = self._work_locked(item, run_id, skip_settled=True)
+                name = outcome["outcome"]
+                if name == "already_done":
+                    continue  # the reader's button settled it meanwhile
+                if name == "disabled":  # waits for Resume, not counted as tried
+                    self._put_entry(item["video_id"], dict(self._entry(item["video_id"]), status="waiting",
+                                                           run_id=run_id, item=item, at=_now()))
+                    return self._halt(SWITCHED_OFF)
+                entry = self._entry(item["video_id"])
+                attempts = int(entry.get("attempts") or 0) + (1 if name in ("rate_limited", "network") else 0)
+                if name == "rate_limited":
+                    rate_strikes += 1
+                    calm = 0
+                    step = BACKOFF_SEC[min(rate_strikes, len(BACKOFF_SEC)) - 1]
+                    asked = float(outcome.get("retry_after") or 0)
+                    with self._lock:
+                        state = self._load()
+                        state["items"][item["video_id"]] = dict(entry, status="waiting", run_id=run_id,
+                                                                attempts=attempts, item=item, at=_now())
+                        if asked > BACKOFF_SEC[-1] or rate_strikes >= MAX_RATE_LIMIT_STRIKES \
+                                or attempts >= MAX_ITEM_ATTEMPTS:
+                            state.update(status="paused", current=None, reason=SLOW_DOWN,
+                                         backoff_until=self._clock() + min(max(asked, step), BACKOFF_SEC[-1]))
+                            self._save(state)
+                            return
+                        state["backoff_until"] = self._clock() + max(asked, step)
                         self._save(state)
-                        return
-                    state["backoff_until"] = self._clock() + max(asked, step)
-                    self._save(state)
-                queue.append(item)  # try this one again after the wait
-                continue
-            calm += 1
-            if calm >= CALM_TO_RESET:
-                rate_strikes = 0
-            if name == "network":
-                network_strikes += 1
-                if network_strikes >= MAX_NETWORK_STRIKES:
-                    self._put_entry(item["video_id"], dict(entry, status="waiting", run_id=run_id,
-                                                           attempts=attempts, item=item, at=_now()))
-                    return self._halt("Couldn't reach X or FxTwitter. Check the connection, then resume.")
-                if attempts < MAX_ITEM_ATTEMPTS:
-                    self._put_entry(item["video_id"], dict(entry, status="waiting", run_id=run_id,
-                                                           attempts=attempts, item=item, at=_now()))
-                    queue.append(item)
-                    self._sleep(self._pace * 2)
+                    queue.append(item)  # try this one again after the wait
                     continue
-                outcome = {"outcome": "failed", "note": "Couldn't reach X or FxTwitter for this post."}
-            else:
-                network_strikes = 0
-            self._settle(item, run_id, outcome, count=True, attempts=attempts)
+                calm += 1
+                if calm >= CALM_TO_RESET:
+                    rate_strikes = 0
+                if name == "network":
+                    network_strikes += 1
+                    if network_strikes >= MAX_NETWORK_STRIKES:
+                        self._put_entry(item["video_id"], dict(entry, status="waiting", run_id=run_id,
+                                                               attempts=attempts, item=item, at=_now()))
+                        return self._halt("Couldn't reach X or FxTwitter. Check the connection, then resume.")
+                    if attempts < MAX_ITEM_ATTEMPTS:
+                        self._put_entry(item["video_id"], dict(entry, status="waiting", run_id=run_id,
+                                                               attempts=attempts, item=item, at=_now()))
+                        queue.append(item)
+                        retry = True
+                    else:
+                        outcome = {"outcome": "failed", "note": "Couldn't reach X or FxTwitter for this post."}
+                else:
+                    network_strikes = 0
+                if not retry:
+                    self._settle(item, run_id, outcome, count=True, attempts=attempts)
             if not self._pause.is_set():
-                self._sleep(self._pace)
+                self._sleep(self._pace * 2 if retry else self._pace)
         with self._lock:
             state = self._load()
             if self._stop:
@@ -1001,30 +1013,29 @@ class RepairJob:
                 counts[status] = counts.get(status, 0) + 1
             self._save(state)
 
-    def _work(self, item: dict, run_id: str, *, skip_settled: bool, settled_since: float | None = None) -> dict:
-        """One item, start to finish, one at a time across the run and the
-        reader's button. The journal is saved before any file is written,
+    def _work_locked(self, item: dict, run_id: str, *, skip_settled: bool, settled_since: float | None = None) -> dict:
+        """Callers hold _work_lock through the following status write.
+        The journal is saved before any file is written,
         so a write cut short is finished from it, with no new request."""
         video_id = item["video_id"]
-        with self._work_lock:
-            entry = self._entry(video_id)
-            if entry.get("status") in SETTLED and (skip_settled or (
-                    settled_since is not None and float(entry.get("at_ts") or 0) >= settled_since)):
-                return {"outcome": "already_done"}  # settled while this one waited its turn
-            journal = entry.get("journal") if entry.get("status") == "writing" else None
-            if not isinstance(journal, dict):
-                journal = None
-            self._put_entry(video_id, dict(entry, status="writing", run_id=run_id, item=item, at=_now(),
-                                           journal=journal))
-            if journal is None:
-                if not self._fxtwitter():
-                    return {"outcome": "disabled", "note": SWITCHED_OFF}
-                fetched = self._fetch_item(item)
-                if fetched["outcome"] != "apply":
-                    return fetched
-                journal = fetched["journal"]
-                self._put_entry(video_id, dict(self._entry(video_id), journal=journal))
-            return self._apply(item, journal)
+        entry = self._entry(video_id)
+        if entry.get("status") in SETTLED and (skip_settled or (
+                settled_since is not None and float(entry.get("at_ts") or 0) >= settled_since)):
+            return {"outcome": "already_done"}  # settled while this one waited its turn
+        journal = entry.get("journal") if entry.get("status") == "writing" else None
+        if not isinstance(journal, dict):
+            journal = None
+        self._put_entry(video_id, dict(entry, status="writing", run_id=run_id, item=item, at=_now(),
+                                       journal=journal))
+        if journal is None:
+            if not self._fxtwitter():
+                return {"outcome": "disabled", "note": SWITCHED_OFF}
+            fetched = self._fetch_item(item)
+            if fetched["outcome"] != "apply":
+                return fetched
+            journal = fetched["journal"]
+            self._put_entry(video_id, dict(self._entry(video_id), journal=journal))
+        return self._apply(item, journal)
 
     def _apply(self, item: dict, journal: dict) -> dict:
         row = self._row(item["video_id"])

@@ -713,6 +713,71 @@ def test_fix_one_never_holds_the_request_and_shares_the_worker(lib, net):
     assert corpus.count("FULL-TEXT-END") == 1
 
 
+@pytest.mark.parametrize("first", ["run", "reader"])
+def test_handoff_publishes_the_result_before_another_writer_gets_the_journal(lib, net, monkeypatch, first):
+    """Hand the next writer the slot immediately, before the first worker can continue."""
+    import threading
+
+    idx, out, data = lib
+    video_id = thread_save(idx, out, LONG["syndication"])
+    fetching, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    fetches, writes, outcomes = [], [], []
+
+    def fetch(tweet_id):
+        fetches.append(tweet_id)
+        fetching.set()
+        assert release.wait(10)
+        return x_extractor.post_text_record(tweet_id, fxtwitter=True)
+
+    job = job_for(idx, data, fetch=fetch)
+    lock = job._work_lock
+    apply = job._apply
+
+    class ImmediateHandoff:
+        def __enter__(self):
+            if lock.locked():
+                waiting.set()
+            lock.acquire()
+
+        def __exit__(self, *exc):
+            handoff = not outcomes
+            outcomes.append(job._entry(video_id)["status"])
+            lock.release()
+            if handoff:
+                if first == "run":
+                    job.wait_fix(video_id, 10)
+                else:
+                    job.wait(10)
+
+    def apply_once(item, journal):
+        writes.append(item["video_id"])
+        return apply(item, journal)
+
+    monkeypatch.setattr(job, "_work_lock", ImmediateHandoff())
+    monkeypatch.setattr(job, "_apply", apply_once)
+    try:
+        if first == "run":
+            job.start()
+            assert fetching.wait(10)
+            assert job.fix_one(video_id)["queued"]
+        else:
+            assert job.fix_one(video_id)["queued"]
+            assert fetching.wait(10)
+            job.start()
+        assert waiting.wait(10)
+    finally:
+        release.set()
+        job.wait(20)
+        job.wait_fix(video_id, 20)
+    assert fetches == [LONG["tweet_id"]]
+    assert writes == [video_id]
+    assert outcomes == ["fixed", "fixed"]
+    assert job.item_status(video_id)["status"] == "fixed"
+    assert job.status()["fixed_total"] == 1
+    assert "journal" not in job._entry(video_id)
+    assert Path(row_of(idx, video_id)["corpus_path"]).read_text(encoding="utf-8").count("FULL-TEXT-END") == 1
+
+
 def test_article_link_post_saves_the_article_as_its_own_item(lib, net):
     idx, out, data = lib
     case = CASES["article_only"]
