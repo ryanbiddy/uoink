@@ -17,14 +17,20 @@ self.addEventListener("fetch", event => {
       url.search || !shell.includes(url.pathname)) return;
   event.respondWith((async () => {
     const cache = await caches.open(version);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
     try {
-      const response = await fetch(request, {cache:"no-store"});
+      const response = await fetch(request, {cache:"no-store", signal:controller.signal});
+      if (response.status >= 500) return await cache.match(url.pathname) || response;
       if (response.ok && response.type === "basic" && !response.redirected) {
         await cache.put(url.pathname, response.clone()).catch(() => {});
       }
+      if (controller.signal.aborted) return await cache.match(url.pathname) || Response.error();
       return response;
     } catch {
       return await cache.match(url.pathname) || Response.error();
+    } finally {
+      clearTimeout(timer);
     }
   })());
 });

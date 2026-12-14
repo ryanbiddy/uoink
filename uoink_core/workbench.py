@@ -18,7 +18,7 @@ _jobs: dict[str, threading.Event] = {}
 _slots = threading.BoundedSemaphore(3)
 _CHANNEL = {"snapshot", "report", "timeline", "refresh"}
 _DEVICE = {
-    "status": set(), "enable": {"address", "confirm"}, "disable": {"confirm"},
+    "status": set(), "enable": {"address", "confirm", "clear"}, "disable": {"confirm"},
     "pause": set(), "resume": set(),
     "invite": {"kind"}, "join": {"link", "confirm"}, "sync": set(), "revoke_phone": set(),
     "search": {"query", "url", "shelf", "hidden", "limit", "offset"}, "read": {"item_id"},
@@ -47,6 +47,7 @@ def boot(backend):
                 _reader = _new_reader(backend)
                 _reader.boot()
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
+            _reader = None  # Never keep a half-started reader. The next request retries.
             backend.log.warning("Private library unavailable. Check its settings.")
 
 
@@ -64,7 +65,14 @@ def _device(backend, action, params):
     global _reader
     require(action in _DEVICE and params.keys() <= _DEVICE[action])
     with _lock:
+        if _reader is None and action != "enable":
+            boot(backend)  # Retry a reader whose start failed, e.g. a busy index.
         if _reader is None:
+            if (backend.DATA_ROOT / "connected" / "device.json").is_file():
+                require(action == "status", "The connected library could not start. Restart Uoink.", "unavailable")
+                return {"enabled": False, "paired": False, "phone": False, "port": None,
+                        "warning": "The connected library could not start. Restart Uoink.",
+                        "warning_code": "unavailable"}
             if action == "status":
                 return {"enabled": False, "paired": False, "phone": False, "port": None}
             require(action == "enable", "Turn on the connected library first.", "disabled")

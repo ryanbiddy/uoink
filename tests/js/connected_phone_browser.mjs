@@ -8,7 +8,7 @@ assert.equal(hostname, "127.0.0.1");
 const { chromium } = createRequire(import.meta.url)(process.env.UOINK_PLAYWRIGHT_PATH);
 if (!existsSync(chromium.executablePath())) process.exit(77);
 const browser = await chromium.launch({ headless: true, args: ["--disable-gpu"] });
-try {
+async function exercise() {
   const context = await browser.newContext({
     viewport: { width, height: width === 320 ? 640 : 844 }, colorScheme: theme,
     permissions: ["clipboard-read", "clipboard-write"], hasTouch: true,
@@ -31,7 +31,33 @@ try {
   const click = name => page.getByRole("button", {name, exact:true}).click();
   await shot("pair");
   if (width !== 320) await page.locator("#remember").check();
+  if (width === 414) {
+    // Losing IndexedDB during claim must not consume a one-use link with no key left.
+    await page.evaluate(() => {
+      const previous = indexedDB.open.bind(indexedDB);
+      indexedDB.open = (...args) => {
+        indexedDB.open = previous;
+        throw new DOMException("Cannot clear previous offline copies", "InvalidStateError");
+      };
+    });
+  }
   await click("Connect this phone");
+  if (width === 414) {
+    await page.locator("#library").waitFor();
+    await page.reload();
+    await page.locator("#library").waitFor();
+    await page.getByRole("button", {name:/On the water/}).click();
+    await page.getByRole("button", {name:"Remember this phone"}).waitFor();
+    await click("Remember this phone");
+    await page.getByRole("button", {name:"Keep text offline"}).waitFor();
+    await click("Library");
+    await click("Forget phone");
+    await click("Remove access and copies");
+    await page.locator("#pair").waitFor();
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.deepEqual(errors, []);
+    return;
+  }
   await page.getByRole("searchbox").fill("lighthouse");
   await page.getByRole("searchbox").press("Enter");
   const title = page.getByRole("button", { name: /On the water/ });
@@ -61,6 +87,7 @@ try {
     assert.equal(await page.getByRole("button", {name: "Keep text offline"}).count(), 0);
     assert.equal(await page.evaluate(() => localStorage.length), 0);
     await click("Remember this phone");
+    await page.getByRole("button", {name:"Keep text offline"}).waitFor();
     assert.equal(await page.evaluate(() => localStorage.length), 1);
   }
   const save = page.locator("#offlineToggle");
@@ -93,6 +120,63 @@ try {
   await click("Library");
   await title.click();
   await page.locator("#reader").getByText("The river passed", {exact:false}).first().waitFor();
+  if (width === 768) {
+    await context.addCookies([{ name:"sleeping", value:"1", url:origin }]);
+    await page.reload({timeout:8000});
+    await title.waitFor();
+    await context.clearCookies();
+    // A temporary Serve identity failure cannot revoke a valid key or its kept text.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== "/api/search") return original(url, init);
+        window.fetch = original;
+        return original(url, {...init, headers:{...init.headers, "X-Omit-Test-Identity":"yes"}});
+      };
+    });
+    const withoutIdentity = page.waitForResponse(r => r.url() === origin + "/api/search" && r.status() === 403);
+    await page.getByRole("searchbox").press("Enter");
+    const refusal = await withoutIdentity;
+    assert.equal((await refusal.json()).code, "private_only");
+    await page.locator('#mode[data-state="offline"]').waitFor();
+    await title.waitFor();
+    assert.equal(await page.evaluate(() => localStorage.length), 1);
+    await click("Try computer");
+    await page.locator('#mode[data-state="connected"]').waitFor();
+    await title.waitFor();
+    // The real 503 body is pinned separately in test_connected_interruptions.
+    await page.evaluate(() => {
+      const original = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== "/api/read") return original(url, init);
+        window.fetch = original;
+        return Response.json({ok:false, code:"paused", error:"Sharing is paused."}, {status:503});
+      };
+    });
+    await title.click();
+    await page.locator('#mode[data-state="offline"]').waitFor();
+    await page.locator("#reader").getByText("The river passed", {exact:false}).first().waitFor();
+    assert.equal(await page.evaluate(() => localStorage.length), 1);
+  } else {
+    // Keep the real deadline and the browser's AbortError, whose code is numeric.
+    await click("Library");
+    await page.evaluate(action => {
+      const original = window.fetch;
+      window.fetch = (url, init) => {
+        if (url !== "/api/" + action) return original(url, init);
+        window.fetch = original;
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason), { once:true });
+        });
+      };
+    }, width === 320 ? "search" : "read");
+    if (width === 320) await page.getByRole("searchbox").press("Enter");
+    else await title.click();
+    await page.locator('#mode[data-state="offline"]').waitFor({timeout:19500});
+    if (width === 320) await title.click();
+    await page.locator("#reader").getByText("The river passed", {exact:false}).first().waitFor();
+    await shot("timeout");
+  }
   await context.setOffline(true);
   await page.reload();
   await title.waitFor();
@@ -107,6 +191,9 @@ try {
   await page.getByText("Connect your phone").waitFor();
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
   assert.deepEqual(errors, []);
+}
+try {
+  await exercise();
 } finally {
   await browser.close();
 }

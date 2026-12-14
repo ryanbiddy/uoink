@@ -199,13 +199,41 @@ class Catalog:
             for item in changed:
                 _project(db, item)
 
+    @staticmethod
+    def leftovers(idx):
+        with idx._lock:
+            return any(idx._conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() for table in
+                       ("connected_events", "connected_edits", "connected_scans", "connected_items"))
+
+    @staticmethod
+    def clear_leftovers(idx, root):
+        """Rows without a pairing file. Their device key is unknown, so archive every
+        version of each field the owner edited, with its author, before removing them."""
+        name = None
+        with idx.write_transaction() as db:
+            rows = db.execute("SELECT e.actor,e.item_id,e.field,e.value FROM connected_events e "
+                              "JOIN connected_edits USING(item_id,field) WHERE field<>'source' "
+                              "ORDER BY e.actor,e.seq").fetchall()
+            if rows:
+                name = "my-edits-recovered-" + secrets.token_hex(8) + ".jsonl"
+                with storage.atomic_output(root / "connected" / name, root=root, encoding="utf-8",
+                                           mode=0o600) as stream:
+                    for actor, key, field, value in rows:
+                        stream.write(encode({"device": actor, "item_id": key, "field": field,
+                                             "value": json.loads(value)}) + "\n")
+            for table in ("connected_events", "connected_edits", "connected_scans", "connected_items"):
+                db.execute("DELETE FROM " + table)
+        return name
+
     def forget(self):
         """Archive this owner's edits before removing replicas. Fail closed on write errors."""
-        name = None
+        name = "my-edits-" + self.device + ".jsonl"
+        path = self.root / "connected" / name
         with self._scan, self.idx.write_transaction() as db:
-            if db.execute("SELECT 1 FROM connected_edits LIMIT 1").fetchone():
-                name = "my-edits-" + self.device + ".jsonl"
-                path = self.root / "connected" / name
+            if not db.execute("SELECT 1 FROM connected_edits LIMIT 1").fetchone():
+                # A retried disconnect reports the archive the interrupted one wrote.
+                name = name if path.is_file() else None
+            else:
                 with storage.atomic_output(path, root=self.root, encoding="utf-8", mode=0o600) as stream:
                     for key, field, value in db.execute(
                             "SELECT e.item_id,e.field,e.value FROM connected_events e "
@@ -330,6 +358,10 @@ class Catalog:
                     # A locked folder is not evidence that a save was deleted.
                     skipped.append(key)
                     continue
+                except LinkError:
+                    # Too large or otherwise unrepresentable. Keep the last good copy.
+                    skipped.append(key)
+                    continue
                 except (library_pack.PackError, OSError, ValueError, TypeError, KeyError, RecursionError):
                     # In particular, an unavailable or held transcript must not
                     # expose the previous successful transfer after a review.
@@ -337,29 +369,35 @@ class Catalog:
                     if old and not old.get("removed"):
                         self._remove(key)
                     continue
-                with self.idx.write_transaction() as db:
-                    current = db.execute("SELECT * FROM yoinks WHERE video_id=?", (key,)).fetchone()
-                    if not current or row != dict(current):
-                        continue  # Changed under us. Try again on the next pass.
-                    def update(field, value):
-                        _write(db, self.device, key, field, value)
-                    if sig != old.get("signature") or old.get("removed"):
-                        update("source", data)
-                    old_shelves, old_pins = json.loads(old.get("shelves", "{}")), json.loads(old.get("pins", "{}"))
-                    for k in sorted(old_shelves.keys() | shelves.keys()):
-                        if shelves.get(k) != old_shelves.get(k):
-                            update(k, shelves.get(k))
-                    for k in sorted(old_pins.keys() | new_pins.keys()):
-                        if new_pins.get(k) != old_pins.get(k):
-                            update("pin:" + k, new_pins.get(k))
-                    db.execute("INSERT OR REPLACE INTO connected_scans VALUES(?,?,?,?,0)",
-                               (key, sig, encode(shelves), encode(new_pins)))
-                    _project(db, key)
-                    indexed += 1
+                try:
+                    indexed += self._store(key, row, old, sig, data, shelves, new_pins)
+                except LinkError:
+                    skipped.append(key)  # One bad field never stops the other saves.
             for key in previous.keys() - items.keys():
                 if not previous[key]["removed"]:
                     self._remove(key)
             return {"indexed": indexed, "skipped": skipped}
+
+    def _store(self, key, row, old, sig, data, shelves, new_pins):
+        with self.idx.write_transaction() as db:
+            current = db.execute("SELECT * FROM yoinks WHERE video_id=?", (key,)).fetchone()
+            if not current or row != dict(current):
+                return False  # Changed under us. Try again on the next pass.
+            def update(field, value):
+                _write(db, self.device, key, field, value)
+            if sig != old.get("signature") or old.get("removed"):
+                update("source", data)
+            old_shelves, old_pins = json.loads(old.get("shelves", "{}")), json.loads(old.get("pins", "{}"))
+            for k in sorted(old_shelves.keys() | shelves.keys()):
+                if shelves.get(k) != old_shelves.get(k):
+                    update(k, shelves.get(k))
+            for k in sorted(old_pins.keys() | new_pins.keys()):
+                if new_pins.get(k) != old_pins.get(k):
+                    update("pin:" + k, new_pins.get(k))
+            db.execute("INSERT OR REPLACE INTO connected_scans VALUES(?,?,?,?,0)",
+                       (key, sig, encode(shelves), encode(new_pins)))
+            _project(db, key)
+        return True
 
     def _remove(self, key):
         with self.idx.write_transaction() as db:

@@ -135,3 +135,29 @@ def test_stop_only_the_named_channel_request(desk, monkeypatch):
     worker.join(3)
     assert result[0][1]["cancelled"]
     assert desk("channels","cancel",{"request_id":key})[0] == 400
+
+
+def test_status_retries_a_failed_reader_start_without_overwriting_a_pairing(desk, monkeypatch):
+    from uoink_core import workbench
+
+    code, enabled = desk(action="enable", params={"address": A, "confirm": True})
+    assert code == 200 and enabled["enabled"]
+    workbench.close()
+    original = workbench._new_reader
+    attempts = []
+
+    def start(backend):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError("temporarily busy")
+        return original(backend)
+
+    monkeypatch.setattr(workbench, "_new_reader", start)
+    code, failed = desk()
+    assert code == 200 and failed["warning_code"] == "unavailable"
+    assert not failed["enabled"] and workbench._reader is None
+    assert desk(action="enable", params={"address": A, "confirm": True})[1]["code"] == "unavailable"
+    code, recovered = desk()
+    assert code == 200 and recovered["enabled"]
+    assert recovered["device"] == enabled["device"]
+    assert len(attempts) == 2

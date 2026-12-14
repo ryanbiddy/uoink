@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,10 @@ def test_shell_is_static_and_requires_private_proxy(machines, linked):
             c.close()
 
 
-def test_phone_search_copy_and_explicit_offline_cache(machines, linked, monkeypatch):
+@pytest.mark.parametrize(("width", "theme"), [
+    (320, "light"), (390, "dark"), (768, "light"), (414, "dark"),
+])
+def test_phone_search_copy_and_explicit_offline_cache(machines, linked, monkeypatch, width, theme):
     if not os.environ.get("UOINK_PLAYWRIGHT_PATH") or not shutil.which("node"):
         pytest.skip("Supply UOINK_PLAYWRIGHT_PATH to run local browser acceptance.")
     a, _, _ = linked
@@ -46,10 +50,25 @@ def test_phone_search_copy_and_explicit_offline_cache(machines, linked, monkeypa
     def forward(request):
         if request.headers.get("Origin") == origin:
             request.headers.replace_header("Origin", A)
-        request.headers["Tailscale-User-Login"] = "owner"
+        if request.headers.get("X-Omit-Test-Identity") != "yes":
+            request.headers["Tailscale-User-Login"] = "owner"
         return original(request)
     monkeypatch.setattr(connected._Reader, "_authorized_transport", forward)
-    for width, theme in [(320, "light"), (390, "dark"), (768, "light")]:
+    # A machine can go to sleep while the network still appears to be online.
+    # Hold only the marked navigation. The other static resources stay available.
+    waiting, release = threading.Event(), threading.Event()
+    get = connected._Reader.do_GET
+
+    def hang_on_reload(request):
+        if request.path == "/" and "sleeping=1" in request.headers.get("Cookie", ""):
+            waiting.set()
+            release.wait(15)
+            request.close_connection = True
+            return
+        get(request)
+
+    monkeypatch.setattr(connected._Reader, "do_GET", hang_on_reload)
+    try:
         payload = dict(url=a.manage("invite", {"kind": "phone"})["link"].replace(A, origin),
                        width=width, theme=theme)
         proc = subprocess.run(["node", str(Path(__file__).parent / "js" / "connected_phone_browser.mjs")],
@@ -57,3 +76,7 @@ def test_phone_search_copy_and_explicit_offline_cache(machines, linked, monkeypa
         if proc.returncode == 77:
             pytest.skip("Browser not installed.")
         assert proc.returncode == 0, proc.stderr[-2200:]
+        if width == 768:
+            assert waiting.is_set(), "the cached shell check must exercise a hanging request"
+    finally:
+        release.set()

@@ -24,7 +24,11 @@
     disabled: "Sharing is off. Turn on sharing in Settings > Manage devices first.",
     item_missing: "That save was hidden or removed. Search again.",
     sync_reset: "The other computer needs to pair again. Disconnect on both computers, then pair them.",
-    pairing_unreadable: "Uoink couldn’t read the saved pairing. Check the connected folder in the Uoink data folder.",
+    pairing_unreadable: "Restore connected/device.json from a backup in the Uoink data folder, then choose Resume sharing.",
+    disconnect_pending: "Disconnecting was interrupted. Choose Disconnect again to finish.",
+    already_paired: "The other computer has confirmed the pairing. Check status to see it.",
+    paused: "Sharing is paused. Try again after it resumes.",
+    private_only: "Check Tailscale Serve on the other computer. Your pairing is still here.",
     operation_failed: "Uoink couldn’t finish that. Check the library and try again.",
   };
   function explain(error) {
@@ -203,6 +207,15 @@
     }
 
     function setup() {
+      if (status.warning) {
+        summary.replaceChildren(block(row(label("Stopped", "warning"), bold("Sharing is off")), paragraph(status.warning)));
+        const recovery = row(button("Check status", check, "ghost"));
+        if (status.warning_code === "pairing_unreadable") {
+          recovery.prepend(button("Resume sharing", () => change("resume", "Checking restored settings…")));
+        }
+        body.replaceChildren(recovery);
+        return;
+      }
       summary.replaceChildren(block(row(label("Off", "warning"), bold("Sharing is off")),
         paragraph("Pair one computer and one phone. They can read saved text, titles, links, comments, shelves and notes. Media stays on the computer that saved it until you ask to view it.")));
       const address = field("This computer’s private address", "text", "connectedAddress", status.address || "");
@@ -211,7 +224,7 @@
       address.control.spellcheck = false;
       address.control.maxLength = 179;
       const agree = flag("I set up Tailscale Serve for this address and want to share my saved words with devices I pair.", "connectedAgree");
-      const submit = () => {
+      const submit = (confirmedAddress = null) => {
         const value = address.control.value.trim().toLowerCase().replace(/\/+$/, "");
         if (!ADDRESS.test(value)) {
           view.status("Use your private https://computer.network.ts.net:8443 address.", true);
@@ -224,13 +237,29 @@
           return;
         }
         run(view, "Turning on sharing…", async () => {
-          status = await send(view, "enable", {address: value, confirm: true});
+          const options = {address: value, confirm: true};
+          if (confirmedAddress === value) options.clear = true;
+          panel.replaceChildren();
+          try {
+            status = await send(view, "enable", options);
+          } catch (error) {
+            if (!view.here() || aborted(error)) return;
+            if (error?.data?.code !== "stale_copies") throw error;
+            const confirm = confirmBox("Old connected copies are still on this computer. Uoink will archive edits in the data folder, remove the old copies and turn on sharing at " + value + ". Your original saves stay here. Uoink can’t import the archive yet.",
+              () => submit(value), "Archive edits and start sharing", "Keep existing copies", address.control);
+            panel.replaceChildren(confirm);
+            view.reveal(confirm);
+            return;
+          }
           if (!view.here()) return;
+          notice.replaceChildren();
+          if (status.archive) notice.append(block(bold("Recovered edits"), paragraph("The archive is in connected/" + status.archive + " in the Uoink data folder.")));
           paint();
-          view.status("Turned on. Pair a phone or another computer next.");
+          if (status.enabled) view.status("Turned on. Pair a phone or another computer next.");
         });
       };
-      const setupForm = ui.form(submit, address.box, agree.box, row(primary("Turn on sharing")));
+      const setupForm = ui.form(() => submit(), address.box, agree.box, row(primary("Turn on sharing")));
+      setupForm.addEventListener("input", () => panel.replaceChildren());
       body.replaceChildren(head("Set up"), serveSteps(), setupForm, limits());
     }
 
@@ -243,13 +272,15 @@
       }
       if (status.paired && last.online === false && !last.cancelled) {
         lines.push(last.reason === "not_paired" ? MESSAGES.not_paired : last.reason === "sync_reset" ? MESSAGES.sync_reset
+          : last.reason === "invalid_request" ? "Uoink couldn’t read the other computer’s changes. Check that both copies of Uoink are up to date."
+          : last.reason === "paused" ? "Sharing is paused on the other computer."
+          : last.reason === "private_only" ? MESSAGES.private_only
           : "The other computer didn’t answer. Words it already sent are still here.");
       }
       if (last.more) lines.push("More changes are waiting. Uoink keeps going in the background.");
       if (Array.isArray(last.skipped) && last.skipped.length) {
         const n = last.skipped.length;
-        lines.push(n === 1 ? "1 save skipped. It couldn’t be read or is held for review, so it stays on this computer only."
-          : num(n) + " saves skipped. They couldn’t be read or are held for review, so they stay on this computer only.");
+        lines.push((n === 1 ? "1 save skipped." : num(n) + " saves skipped.") + " Check the original saves. Other devices may still show earlier copies.");
       }
       if (last.cancelled) lines.push("The last update stopped early. It continues on the next update.");
       return lines;
@@ -257,17 +288,19 @@
 
     function sharing() {
       const paused = !!status.paused;
+      const pending = !!status.disconnecting;
       const on = !!status.enabled;
       const state = paused ? ["Paused", "warning", "Sharing is paused"] : on ? ["On", "ok", "Sharing is on"] : ["Stopped", "warning", "Sharing is on"];
       const last = status.last || {};
       const updated = status.refreshing ? "Updating now…" : last.at ? when(last.at, true) : "Not yet";
       summary.replaceChildren(block(row(label(state[0], state[1]), bold(state[2])),
         status.address ? sub("Private address: " + status.address) : null,
-        stats([["Computer", status.paired ? "Computer paired" : "Not paired"],
+        stats([["Computer", status.pending_computer ? "Waiting for confirmation" : status.paired ? "Computer paired" : "Not paired"],
           ["Phone", status.phone ? "Phone paired · read only" : "No phone paired"], ["Last update", updated]]),
         ...lastUpdate().map(sub)));
-      if (paused) summary.append(sub("The private reader and updates are stopped. Your pairings and the copies on this computer stay, and you can still search them."));
-      if (status.warning) {
+      if (paused && !pending) summary.append(sub("The private reader and updates are stopped. Your pairings and the copies on this computer stay, and you can still search them."));
+      if (pending) summary.append(block(paragraph(MESSAGES.disconnect_pending)));
+      else if (status.warning) {
         const retry = button("Try again", () => run(view, "Trying again…", async () => {
           status = await send(view, on && !paused ? "sync" : "resume");
           if (on && !paused) status = await send(view, "status");
@@ -288,10 +321,11 @@
         panel.replaceChildren(confirmBox("Disconnecting removes the connected copies on this computer and forgets both pairings. Your own saves stay where they are. "
           + "First Uoink writes your connected-library edits (shelves, pins, notes and hidden saves) to a file in the Uoink data folder. Uoink can’t import it back yet. "
           + "The other computer keeps its copies until you disconnect there too. Text a phone kept offline stays on that phone until it’s removed there.",
-        disconnect, "Disconnect and remove copies", "Keep sharing", leave));
+        disconnect, "Disconnect and remove copies", pending ? "Stay paused" : "Keep sharing", leave));
       }, "ghost");
       leave.classList.add("connected-caution");
-      parts.push(group("", head("Sharing"), row(pause, leave),
+      if (pending) parts.push(row(leave));
+      else parts.push(group("", head("Sharing"), row(pause, leave),
         sub("Pause stops the private reader and updates but keeps every pairing and copy.")));
       if (on) parts.push(serveCheck());
       parts.push(limits());
@@ -317,6 +351,11 @@
 
     function computer() {
       const section = group("", head("Other computer"));
+      if (status.pending_computer) {
+        section.append(sub("Waiting for " + status.computer + " to finish pairing. If the link was interrupted, invite that computer again. The new pairing will replace the unfinished one."),
+          row(button("Invite a computer", () => invite("computer"))));
+        return section;
+      }
       if (status.paired) {
         section.append(sub("Paired with " + status.computer + ". To pair a different computer, disconnect on both computers first."));
         return section;
@@ -452,7 +491,8 @@
     // Follow one update until it finishes. Stops with the window.
     function poll(count) {
       clearTimeout(pollTimer);
-      if (!status.refreshing || count > 40 || !view.here()) return;
+      // The first status can arrive before the worker has picked up the request.
+      if ((count > 0 && !status.refreshing) || count > 40 || !view.here()) return;
       pollTimer = setTimeout(async () => {
         try {
           const reply = await send(view, "status");
@@ -676,7 +716,7 @@
       const hide = keyed(button("Hide from connected library", () => edit("hide", true, "Hiding…", "", async () => {
         back();
         await find(offset);
-        if (view.here()) view.status("Hidden on both computers and the phone. Turn on Show hidden saves to restore it.");
+        if (view.here()) view.status("Hidden from connected search. Updates reach the other devices when they reconnect. A phone can still read its offline copy until it checks that save. Use Show hidden saves to restore it.");
       }), "ghost"), "hide");
       top.append(row(external(sourceAt(doc.url), "Open source"), hide),
         sub("Changes here reach the other computer on its next update. They don’t move the original save."));

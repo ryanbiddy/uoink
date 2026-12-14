@@ -50,8 +50,13 @@ A link works once and expires after five minutes. Creating a new link cancels
 the old one. Anyone on your Tailscale network who has the link before then can
 use it, so send it only to your own device.
 
-Once paired, each computer updates the connected library about every 90
-seconds, and when you choose **Update now**.
+If the link fails after a computer claims it, the first computer shows
+**Waiting for confirmation**. Choose **Invite a computer** again and use the
+new link. This replaces the unfinished pairing. Once both computers confirm
+the pairing, a new invitation can't replace it.
+
+Each paired computer updates the connected library about every 90 seconds
+and when you choose **Update now**.
 
 ## Pair a phone
 
@@ -100,16 +105,21 @@ lives there.
 
 After you remember the phone, **Keep text offline** stores a save's text in that
 browser. Media isn't stored. Anyone who can open that browser can read those
-copies. **Forget phone** clears the key and every offline copy. If you
-disconnect on the computer while the phone is away, the phone keeps its
-offline copies until you choose Forget phone there.
+copies. Opening a kept save while connected refreshes it. If Uoink reports
+that the save is hidden or missing, the phone removes its copy. If the
+computer is asleep or sharing is paused, you can still read kept text.
+
+**Forget phone** clears the key and every offline copy. Disconnecting on the
+computer can't erase copies on an offline phone. Choose **Forget phone** on
+that phone to clear them.
 
 ## Edits and deletes
 
 Shelves, pins, notes and Hide in the connected library change only the
 connected copies, on both computers. They don't move or change the original
-save. Hide removes a save from the connected library for both computers and
-the phone. Turn on **Show hidden saves** to find it and restore it.
+save. Hide removes an item from connected search as each device updates.
+A phone can still read its offline copy until it checks that item. Turn on
+**Show hidden saves** on a computer to find it and restore it.
 
 When you delete a save on its own computer, the next update removes its
 connected copy. If both computers saved the same item, the copy stays while
@@ -132,6 +142,13 @@ Disconnect doesn't reach the other devices. The other computer keeps its copies
 until you disconnect there too. Before it can pair with a different computer,
 it has to disconnect.
 
+If a disconnect stops halfway through, choose **Disconnect** again to finish.
+Uoink keeps sharing paused until then. If the pairing file is gone but old
+copies remain, you can choose **Keep existing copies** and restore the file
+from a backup. **Archive edits and start sharing** instead writes recovered
+edits to `connected/my-edits-recovered-<id>.jsonl`, clears those old copies
+and starts a new pairing. The archive can include edits from both computers.
+
 ## When something fails
 
 | Message | What to do |
@@ -139,5 +156,6 @@ it has to disconnect.
 | The other computer didn't answer | Wake that computer and check Tailscale there. Words it already sent stay searchable. |
 | The private reader port is busy | Close what is using port 5386, then choose Try again. The pairing is safe. |
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
-| Uoink couldn't read the saved pairing | Check `connected/device.json` in the Uoink data folder. Uoink won't replace it. |
+| Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
+| Uoink couldn't read the other computer's changes | Check that both computers have the latest Uoink, then choose Update now. |
 | The other computer needs to pair again | Disconnect on both computers and pair again. |

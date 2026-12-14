@@ -97,7 +97,8 @@ function backend(only) {
     const peer = s.cfg.peer;
     return { enabled: !!s.port, address: s.cfg.address ?? null, port: s.port, configured: !!Object.keys(s.cfg).length,
       paused: !!s.cfg.paused, device: s.cfg.device ?? null, paired: !!peer, computer: peer ? peer.address : null,
-      phone: !!s.cfg.phone, refreshing: s.refreshing > 0, last: s.last, warning: s.warning };
+      phone: !!s.cfg.phone, refreshing: s.refreshing > 0, last: s.last, warning: s.warning,
+      pending_computer: !!peer?.pending, disconnecting: !!s.cfg.disconnecting, warning_code: s.warningCode ?? null };
   };
   const fail = (error, code = "invalid_request") => { throw Object.assign(new Error(error), { code }); };
   const require_ = (ok, error, code) => { if (!ok) fail(error || "Invalid connected library request.", code); };
@@ -108,7 +109,7 @@ function backend(only) {
   const words = (d) => [d.title, d.channel, d.body, ...d.shelves, ...d.cues.map(c => c.text),
     ...d.notes.map(n => n.text), ...d.comments.map(c => c.text), ...d.pins.map(p => p.note)].join("\n").toLowerCase();
   const key = (url) => { try { const u = new URL(url); return u.hostname.replace(/^www\./, "") + u.pathname + (u.searchParams.get("v") || ""); } catch { return ""; } };
-  const allowed = { status: [], enable: ["address", "confirm"], disable: ["confirm"], pause: [], resume: [],
+  const allowed = { status: [], enable: ["address", "confirm", "clear"], disable: ["confirm"], pause: [], resume: [],
     invite: ["kind"], join: ["link", "confirm"], sync: [], revoke_phone: [],
     search: ["query", "url", "shelf", "hidden", "limit", "offset"], read: ["item_id"],
     edit: ["item_id", "operation", "value"], media: ["item_id", "device", "key", "offset"] };
@@ -120,6 +121,7 @@ function backend(only) {
       s.exists = true;
     }
     if (action === "status") {
+      if (s.starting) { s.starting = false; return { ...status(), refreshing: false }; }
       if (s.refreshing > 0 && --s.refreshing === 0) s.last = { indexed: 3, skipped: ["harbor_09"], online: true, received: 5, at: 1765700000 };
       return status();
     }
@@ -127,16 +129,23 @@ function backend(only) {
       require_(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(:8443)?$/.test(p.address || ""), "Use your private https://computer.network.ts.net:8443 address.", "invalid_address");
       require_(p.confirm === true);
       require_(!Object.keys(s.cfg).length, "Resume the existing private reader instead.", "already_configured");
+      require_(!s.stale || p.clear === true, "Old connected copies remain.", "stale_copies");
       s.cfg = { device: HERE, address: p.address }; s.port = 5386;
+      if (s.stale) { s.stale = false; return { ...status(), archive: "my-edits-recovered-01234567.jsonl" }; }
       return status();
     }
     if (["disable", "pause", "resume"].includes(action)) {
+      require_(!s.cfg.disconnecting || action === "disable", "Finish disconnecting.", "disconnect_pending");
+      if (s.warningCode === "pairing_unreadable" && action === "resume") {
+        s.cfg = { device: HERE, address: ADDRESS };
+        s.warningCode = null;
+      }
       require_(Object.keys(s.cfg).length, "Connect this library first.", "disabled");
       if (action === "resume") { delete s.cfg.paused; s.port = 5386; s.warning = null; return status(); }
       if (action === "disable") require_(p.confirm === true, "Confirm disconnecting and removing the connected copies.");
       s.cfg.paused = true; s.port = null; s.invitation = null;
       if (action === "pause") return status();
-      s.cfg = {}; s.last = {};
+      s.cfg = {}; s.last = {}; s.warning = null; s.warningCode = null;
       return { ...status(), archive: "my-edits-" + HERE + ".jsonl" };
     }
     if (["search", "read", "edit"].includes(action)) {
@@ -193,7 +202,7 @@ function backend(only) {
     require_(s.port, "Enable the connected library first.", "disabled");
     if (action === "invite") {
       require_(["computer", "phone"].includes(p.kind));
-      require_(p.kind === "phone" || !s.cfg.peer, "A computer is already paired.");
+      require_(p.kind === "phone" || !s.cfg.peer || s.cfg.peer.pending, "A computer is already paired.");
       s.invitation = p.kind;
       return { link: s.cfg.address + "/#" + CODE, expires_in: s.expiresIn ?? 300, kind: p.kind };
     }
@@ -206,7 +215,7 @@ function backend(only) {
       return status();
     }
     if (action === "revoke_phone") { s.cfg.phone = null; s.invitation = null; return status(); }
-    if (action === "sync") { s.refreshing = 2; return { requested: true }; }
+    if (action === "sync") { s.starting = true; s.refreshing = 2; return { requested: true }; }
     if (action === "media") {
       const d = docs[p.item_id];
       require_(d && !d.hidden, "That save is unavailable.", "item_missing");
@@ -370,6 +379,14 @@ try {
     await click("Invite a computer");
     assert.equal(await dialog.getByLabel("Computer link").inputValue(), ADDRESS + "/#" + CODE);
     await click("Done");
+    be.cfg.peer = { address: OTHER, id: PEER, pending: true };
+    await click("Check status");
+    await dialog.getByText("Waiting for confirmation", { exact: true }).waitFor();
+    await click("Invite a computer");
+    assert.equal(await dialog.getByLabel("Computer link").inputValue(), ADDRESS + "/#" + CODE);
+    await click("Done");
+    delete be.cfg.peer;
+    await click("Check status");
     const joinBox = dialog.getByLabel("Link from the other computer");
     await joinBox.fill(OTHER + "/#" + JOIN_CODE);
     await click("Join");
@@ -514,7 +531,8 @@ try {
 
     // 10. Hide and restore.
     await click("Hide from connected library");
-    await dialog.getByText("Hidden on both computers and the phone", { exact: false }).waitFor();
+    await dialog.getByText("Hidden from connected search", { exact: false }).waitFor();
+    await statusHas("offline");
     await dialog.getByLabel("Show hidden saves").check();
     await click("Search");
     await dialog.getByRole("button", { name: "Restore On the water" }).click();
@@ -551,6 +569,45 @@ try {
     await dialog.getByText("my-edits-" + HERE + ".jsonl", { exact: false }).waitFor();
     await dialog.getByText("Sharing is off").waitFor();
     assert.equal(be.calls.find(c => c.action === "disable").params.confirm, true);
+
+    // Reopening a stale catalog takes a second explicit confirmation, tied to this address.
+    be.stale = true;
+    await addressBox.fill(ADDRESS);
+    await dialog.getByLabel("I set up Tailscale Serve", { exact: false }).check();
+    await click("Turn on sharing");
+    await dialog.getByText("Keep existing copies", { exact: true }).waitFor();
+    assert.equal(be.calls.filter(c => c.params.clear).length, 0);
+    await click("Keep existing copies");
+    assert.ok(be.stale && !be.port);
+    await click("Turn on sharing");
+    await click("Archive edits and start sharing");
+    await dialog.getByText("my-edits-recovered-01234567.jsonl", { exact: false }).waitFor();
+    assert.deepEqual(be.calls.filter(c => c.params.clear).map(c => c.params),
+      [{ address: ADDRESS, confirm: true, clear: true }]);
+
+    // If clearing committed but forgetting the old key failed, never offer resume.
+    be.cfg.paused = true; be.cfg.disconnecting = true; be.port = null;
+    be.warningCode = "disconnect_pending";
+    be.warning = "Disconnecting was interrupted. Choose Disconnect again to finish.";
+    await click("Check status");
+    await dialog.getByText("Disconnecting was interrupted", { exact: false }).first().waitFor();
+    assert.equal(await dialog.getByRole("button", { name: /Resume|Try again|Pause/ }).count(), 0);
+    await click("Disconnect");
+    await click("Disconnect and remove copies");
+    await dialog.getByText("Sharing is off").waitFor();
+
+    // A read error must not be mistaken for a first-time pairing.
+    be.warning = "Could not read the private pairing settings in connected/device.json.";
+    be.warningCode = "pairing_unreadable";
+    await page.locator("#studyClose").click();
+    await manage.click();
+    await dialog.getByText("connected/device.json", { exact: false }).first().waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Turn on sharing" }).count(), 0);
+    await click("Resume sharing");
+    await dialog.getByText("Sharing is on").waitFor();
+    await click("Disconnect");
+    await click("Disconnect and remove copies");
+    await dialog.getByText("Sharing is off").waitFor();
 
     // 13. Library tool when sharing is off points to setup without errors.
     await page.locator("#studyClose").click();

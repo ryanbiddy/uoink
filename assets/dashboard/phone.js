@@ -7,7 +7,13 @@
   let token = "", offlineOnly = false, version = 0, items = [], timer, lastButton;
   const blobs = new Set();
   const shell = navigator.serviceWorker?.register("/offline.js").catch(() => null);
-  try { token = sessionStorage.getItem(key) || localStorage.getItem(key) || ""; } catch { /* session only */ }
+  // A successful claim consumes the invitation. Keep the key even if the browser
+  // cannot clear the previous pairing’s copies. Only a clean key may read them.
+  const pending = "pending:";
+  try {
+    const saved = sessionStorage.getItem(key) || localStorage.getItem(key) || "";
+    token = saved.startsWith(pending) ? saved.slice(pending.length) : saved;
+  } catch { /* session only */ }
   const text = (tag, value, cls) => {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -63,6 +69,15 @@
       return json;
     } finally { clearTimeout(deadline); }
   }
+  function readerRefused(error) {
+    // AbortError has a numeric DOM code. A sleeping or paused computer can
+    // still have kept text available. A refusal from the reader takes priority.
+    if (error.code === "private_only") {
+      notice("Check the private Tailscale connection. Your pairing is still here.");
+      return false;
+    }
+    return typeof error.code === "string" && error.code !== "paused";
+  }
   function remembered() {
     try { return !!token && localStorage.getItem(key) === token; }
     catch { return false; }
@@ -86,6 +101,7 @@
   async function forget() {
     ++version;
     token = invitation = "";
+    offlineOnly = false;
     items = [];
     $("results").replaceChildren();
     $("words").value = "";
@@ -102,11 +118,19 @@
       const granted = await request("claim", {kind:"phone"}, invitation);
       invitation = "";
       token = granted.token;
+      const remember = $("remember").checked;
+      let clean = false;
       try {
         await stored("clear");
+        clean = true;
+      } catch { notice("Connected. Check browser storage before keeping text offline."); }
+      try {
         localStorage.removeItem(key);
-        sessionStorage.removeItem(key);
-        ($("remember").checked ? localStorage : sessionStorage).setItem(key, token);
+        sessionStorage.setItem(key, token);
+        if (remember) {
+          localStorage.setItem(key, clean ? token : pending + token);
+          sessionStorage.removeItem(key);
+        }
       } catch { notice("This browser may forget the connection when you leave."); }
       screen("library");
       await search();
@@ -149,7 +173,7 @@
       if (!offlineOnly) result = await request("search", {query, offset:next ? items.length : 0, limit:30});
     } catch (e) {
       if (ticket !== version) return;
-      if (e.code) { $("count").textContent = e.message; $("results").replaceChildren(); return; }
+      if (readerRefused(e)) { $("count").textContent = e.message; $("results").replaceChildren(); return; }
     }
     if (ticket !== version) return;
     if (!result) {
@@ -328,7 +352,7 @@
         await stored("delete", id).catch(() => notice("Clear site data to remove the old offline copy."));
         search();
       }
-      if (e.code) { notice(e.message); return; }
+      if (readerRefused(e)) { notice(e.message); return; }
     }
     if (ticket !== version) return;
     if (!doc) {
@@ -358,6 +382,7 @@
       toggle.disabled = true;
       try {
         if (!remembered()) {
+          await stored("clear");
           if (ticket !== version || !token) return;
           localStorage.setItem(key, token);
           sessionStorage.removeItem(key);

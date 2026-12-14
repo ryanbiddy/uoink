@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,8 +25,10 @@ def test_manage_devices_and_connected_library_in_the_dashboard(machines, linked,
     if not os.environ.get("UOINK_PLAYWRIGHT_PATH") or not shutil.which("node"):
         pytest.skip("Supply UOINK_PLAYWRIGHT_PATH to run local browser acceptance.")
     assert workbench._reader is None
-    code, off = workbench.dispatch(None, {"group": "connected", "action": "status", "params": {}})
+    idle = SimpleNamespace(DATA_ROOT=tmp_path / "inactive")
+    code, off = workbench.dispatch(idle, {"group": "connected", "action": "status", "params": {}})
     assert code == 200
+    assert not idle.DATA_ROOT.exists()
     service = linked[0]
     folder = capture(machines[0])
     (folder / "thumbnail.jpg").write_bytes(b"\xff\xd8\xff" + b"sample data" * 150)
