@@ -9,6 +9,10 @@ const start = page.indexOf("    // An X post saves as text first (/extract/x).")
 const end = page.indexOf("    // Permission and capture are separate clicks.", start);
 assert.ok(start > 0 && end > start, "runUniversalCapture is in the dashboard");
 const source = page.slice(start, end);
+const urlStart = page.indexOf("    function captureRequestUrl(");
+const urlEnd = page.indexOf("    async function detectCaptureUrl(", urlStart);
+assert.ok(urlStart > 0 && urlEnd > urlStart, "captureRequestUrl is in the dashboard");
+const urlSource = page.slice(urlStart, urlEnd);
 const URL_X = "https://x.com/example/status/1790000000000000000";
 
 const copyStart = page.indexOf("    function libraryFailureCopy(");
@@ -24,6 +28,7 @@ async function run({ source: kind = "x_video", endpoint = "/extract/x", replies,
   const calls = [], toasts = [], refreshed = [];
   const button = { disabled: false, textContent: "Uoink it", setAttribute() {}, removeAttribute() {} };
   const context = vm.createContext({
+    URL,
     universalState: { source: kind, endpoint, payloadKey: "url", canonical: URL_X, label: "X post",
       busy: false, allowHost: "", allowBusy: false },
     els: { universalCaptureInput: { value: URL_X }, universalCaptureButton: button, universalCaptureNote: {} },
@@ -43,7 +48,7 @@ async function run({ source: kind = "x_video", endpoint = "/extract/x", replies,
     async loadLibraryFacets() { refreshed.push(["filters"]); },
     urlHostname: () => "x.com", setUniversalAllowHost() {}, allowlistWallCopy: () => "",
   });
-  vm.runInContext(copySource + source, context);
+  vm.runInContext(urlSource + copySource + source, context);
   await context.runUniversalCapture();
   assert.equal(context.universalState.busy, false);
   return { calls, toasts, refreshed, input: context.els.universalCaptureInput.value, note: context.els.universalCaptureNote.textContent };
@@ -148,11 +153,12 @@ const refusals = [
 for (const data of refusals) {
   const refusal = Object.assign(new Error(data.error), { data });
   const ctx = vm.createContext({
+    URL,
     translateMachineMessage: () => "Uoink couldn't finish this one. Details are tucked below.",
     els: { libraryCaptureNote: {} }, renderLibraryCaptures() {}, refreshActivity() {},
   });
   const setter = page.match(/    function setLibraryCaptureNote\(text\) \{[\s\S]*?\n    \}/)[0];
-  vm.runInContext(copySource + setter + page.slice(libraryStart, libraryEnd), ctx);
+  vm.runInContext(urlSource + copySource + setter + page.slice(libraryStart, libraryEnd), ctx);
   const row = { label: "Capture", url: URL_X };
   ctx.failLibraryRun(row, refusal);
   assert.equal(ctx.libraryFailureCopy(data, URL_X).reason, data.error);
@@ -192,6 +198,7 @@ console.log("ok  universal capture queues the video of an X post");
   const retry = async (detected, row) => {
     const calls = [], toasts = [];
     const context = vm.createContext({
+      URL,
       state: { activityActionBusy: false, activityFailureKey: "k", queue: {} },
       selectedActivityFailure: () => ({ key: "k", model: { failed: true }, pending: null, row }),
       document: { getElementById: () => ({ textContent: "" }) },
@@ -201,7 +208,7 @@ console.log("ok  universal capture queues the video of an X post");
       authFetch: async (path, opts) => { calls.push({ path, body: JSON.parse(opts.body) }); return { ok: true }; },
       showToast: (message) => toasts.push(message),
     });
-    vm.runInContext(page.slice(from, to), context);
+    vm.runInContext(urlSource + page.slice(from, to), context);
     await context.actOnActivityFailure("retry");
     return { calls, toasts };
   };

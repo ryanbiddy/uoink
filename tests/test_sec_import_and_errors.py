@@ -37,6 +37,7 @@ import source_subscriptions
 import uoink_usage
 import yt_extract
 from uoink_core import storage
+from uoink_core.capture_options import capture_url
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,6 +112,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
     idx.import_payload.return_value = {"style_anchors": {"imported": 1}}
     namespace = {
         "uoink_usage": uoink_usage, "yt_extract": yt_extract,
+        "capture_url": capture_url,
         "source_subscriptions": source_subscriptions,
         "_platform": _platform, "sys": sys,
         "__name__": "offline_import_errors", "Path": Path,
