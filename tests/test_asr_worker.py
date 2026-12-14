@@ -759,14 +759,13 @@ def run(op, args, progress, *controls):
     checkpoint = controls[-1]
     root = Path(args['root']) if 'root' in args else Path(args.get('media_path') or args['audio_path']).parent
     if op == 'silent':
-        if hasattr(w, 'report_phase'):
-            w.report_phase('alignment')
         wait = ("import sys, time; from pathlib import Path; "
                 "end = time.monotonic() + 90\\n"
                 "while not Path(sys.argv[1]).exists() and time.monotonic() < end: time.sleep(.05)")
         kid = subprocess.Popen([sys.executable, '-c', wait, str(root / 'cleanup')],
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         (root / 'pids').write_text(f'{os.getpid()} {kid.pid}')
+        w.report_phase('alignment', duration_seconds=1)
         time.sleep(90)
     if op == 'segments':
         from types import SimpleNamespace
@@ -1055,7 +1054,9 @@ def test_silent_phase_reaps_tree_and_next_job_works(fake_engine, tmp_path, monke
     event = threading.Event()
     if not cancel:
         asr_worker.call("warm", args)
-        monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda *_: .6)
+        # Start the short watchdog when the alignment phase reports its duration.
+        # Spawning the grandchild can take longer than 600 ms on a busy host.
+        monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda duration: .6 if duration == 1 else 8)
     with ThreadPoolExecutor(1) as pool:
         pending = pool.submit(asr_worker.call, "silent", args, cancel_event=event)
         pids = _wait_pids(tmp_path / "pids")
