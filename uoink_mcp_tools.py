@@ -232,7 +232,7 @@ def _locate_yoink(slug: str):
     # Fast path: index lookup. get_by_slug filters deleted_at IS NULL so a
     # trashed yoink won't resolve here.
     try:
-        row = _b()._get_index().get_by_slug(slug)
+        row = _saved_read_index().get_by_slug(slug)
     except Exception:
         row = None
     if row:
@@ -273,7 +273,7 @@ def _unfinished_snapshot():
     state_path = Path(b.DATA_ROOT) / transcript_backfill.STATE_FILE
 
     def read():
-        with b._get_index().read_snapshot() as db:
+        with _saved_read_index().read_snapshot() as db:
             rows = db.execute("SELECT sidecar_path, corpus_path FROM yoinks "
                               "WHERE deleted_at IS NULL")
             indexed = {os.path.normcase(str(Path(p).parent)) for row in rows for p in row if p}
@@ -635,7 +635,7 @@ def list_recent_uoinks(args: dict[str, Any]) -> dict[str, Any]:
     # wire keys. The product and all human-readable messages use Uoink.
     yoinks = []
     from library_lookup import add_search_completeness
-    idx = _b()._get_index()
+    idx = _saved_read_index()
     rows = idx.list_recent(limit)
     add_search_completeness(idx, rows)
     for r in rows:
@@ -663,9 +663,9 @@ def _item_pins(idx, video_id):
     return read(video_id) if read and video_id else []
 
 
-def _saved_search_index():
-    # A 3.20 helper may still own this library when a 3.21 client searches
-    # locally, including when the helper refused the sponsor filter.
+def _saved_read_index():
+    # A 3.20 helper may still be running. Leave its schema alone when
+    # reading locally, even if we later refuse a large reply.
     backend = _b()
     try:
         return getattr(backend, "_get_existing_index", backend._get_index)()
@@ -704,7 +704,7 @@ def search_uoinks(args: dict[str, Any]) -> dict[str, Any]:
     channel = channel.strip() if isinstance(channel, str) and channel.strip() else None
     hook_type = args.get("hook_type")
     hook_type = hook_type.strip() if isinstance(hook_type, str) and hook_type.strip() else None
-    idx = _saved_search_index()
+    idx = _saved_read_index()
     page = idx.search_mode(query, limit, mode=mode, match=match,
                            **({"skip_sponsors": True} if skip else {}),
                            filters={"channel": channel, "hook_type": hook_type},
@@ -785,7 +785,7 @@ def get_uoink_corpus(args: dict[str, Any]) -> dict[str, Any]:
     if video_id:
         idx = None
         try:
-            idx = _b()._get_index()
+            idx = _saved_read_index()
             citations = idx.get_citations(video_id)
             for cue in citations:
                 if cue.get("kind") == "transcript_chunk":
@@ -857,7 +857,7 @@ def get_citation_map(args: dict[str, Any]) -> dict[str, Any]:
         return _err("This saved item has no video_id, so it cannot be used here.")
     transcript: list[dict[str, Any]] = []
     screenshots: list[dict[str, Any]] = []
-    for r in _b()._get_index().get_citations(video_id):
+    for r in _saved_read_index().get_citations(video_id):
         if r.get("kind") == "screenshot":
             screenshots.append({
                 "seq": r.get("seq"),
@@ -916,7 +916,7 @@ def search_clips(args: dict[str, Any]) -> dict[str, Any]:
     limit = _limit_int(args.get("limit"), default=20, low=1, high=50)
     video_id = _clean_text(args.get("video_id"))
     channel = _clean_text(args.get("channel"))
-    idx = _saved_search_index()
+    idx = _saved_read_index()
     page = idx.search_mode(query, limit, mode=mode, clips_only=True,
                            **({"skip_sponsors": True} if skip else {}),
                            video_id=video_id, filters={"channel": channel}, match=match)
@@ -957,7 +957,7 @@ def get_evidence_card(args: dict[str, Any]) -> dict[str, Any]:
     video_id = args.get("video_id")
     if not slug and not video_id:
         return _err("slug or video_id required")
-    idx = _b()._get_index()
+    idx = _saved_read_index()
     row = None
     # Same identifier grammar as _find_yoink: anything else never reaches
     # the index. get_by_slug already excludes soft-deleted rows.
@@ -996,7 +996,7 @@ def get_uoink_health(args: dict[str, Any]) -> dict[str, Any]:
     health = None
     if isinstance(video_id, str) and video_id.strip():
         try:
-            health = _b()._get_index().get_health(video_id)
+            health = _saved_read_index().get_health(video_id)
         except Exception:
             health = None
     if health is None:
@@ -1056,7 +1056,7 @@ def classify_facets(args: dict[str, Any]) -> dict[str, Any]:
 def query_by_facets(args: dict[str, Any]) -> dict[str, Any]:
     """v2.5 S1: filter yoinks by facet values. All filters AND-combined."""
     from library_lookup import add_search_completeness
-    idx = _b()._get_index()
+    idx = _saved_read_index()
     rows = idx.query_by_facets(
         format=args.get("format"),
         performance_tier=args.get("performance_tier"),
@@ -2863,7 +2863,7 @@ def find_mentions(args: dict[str, Any]) -> dict[str, Any]:
     # Index.find_mentions normalises the name itself, so the raw entity
     # string is passed straight through.
     from library_lookup import add_search_completeness
-    idx = _b()._get_index()
+    idx = _saved_read_index()
     rows = idx.find_mentions(name.strip(), limit, match=match)
     add_search_completeness(idx, rows)
     return _ok(mentions=rows)

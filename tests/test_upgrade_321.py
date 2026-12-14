@@ -447,3 +447,85 @@ def test_first_write_after_a_reader_upgrades_and_joins_a_pending_capture(
         assert reopened.schema_version() == NEW_SCHEMA
         assert reopened.enqueue_pending_once(short, 30, retry, "save_captions") == (pending, False)
         assert reopened.get_yoink(VIDEO)["channel"] == "Sample"
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("get_uoink_corpus", {"slug": VIDEO}),
+    ("get_citation_map", {"slug": VIDEO}),
+    ("get_uoink_corpus", {"slug": VIDEO, "full": True}),
+    ("get_citation_map", {"slug": VIDEO, "full": True}),
+    ("list_recent_uoinks", {}),
+    ("query_by_facets", {}),
+    ("find_mentions", {"entity": "Harbor"}),
+    ("get_evidence_card", {"slug": VIDEO}),
+    ("get_uoink_health", {"slug": VIDEO}),
+])
+def test_saved_reads_preserve_the_open_320_library(tool, args, tmp_path, monkeypatch, product):
+    """Even a rejected whole-item read must leave an older helper's library alone."""
+    index, lookup, server, runtime = product
+    root = tmp_path / "profile"
+    output = root / "output"
+    path = root / "index.db"
+    url = "https://www.youtube.com/watch?v=" + VIDEO
+    text = "Tidal dunes. " * 5100
+    with monkeypatch.context() as old:
+        old.setattr(index, "_MIGRATIONS_DIR", _old_migrations(tmp_path, index._MIGRATIONS_DIR))
+        resident = index.Index.open(path)
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", output)
+    monkeypatch.setattr(server, "INDEX_PATH", path)
+    monkeypatch.setattr(server, "_index_singleton", None)
+    monkeypatch.setattr(lookup, "sidecar_roots", lambda _: [output])
+    monkeypatch.setattr(lookup.isolation, "data_root", lambda _=None: root)
+    monkeypatch.setattr(runtime.registry, "_backend", server)
+    try:
+        _save(resident, output, VIDEO, title="At the shore", url=url, shelf="Research", words=text,
+              sidecar={"video_id": VIDEO, "url": url, "health": {"check": "verified"},
+                       "transcript": [{"start": 1, "end": 4, "text": text}]})
+        resident.insert_citations(VIDEO, [{"kind": "transcript_chunk", "seq": 0,
+                                           "timestamp_start": 1, "timestamp_end": 4, "text": text}])
+        assert resident.schema_version() == OLD_SCHEMA
+        before = dump(path)
+        result = runtime.registry.call_tool(tool, args)
+        if tool in ("get_uoink_corpus", "get_citation_map"):
+            if args.get("full"):
+                assert result["ok"] and text in str(result)
+            else:
+                assert not result["ok"] and result["code"] == "full_required"
+                assert result["size_bytes"] > 49152 and "Tidal dunes" not in str(result)
+        else:
+            assert result["ok"]
+            if tool in ("list_recent_uoinks", "query_by_facets"):
+                row, = result["yoinks"]
+                assert row["slug"] == VIDEO
+            elif tool == "get_uoink_health":
+                assert result["health"]["check"] == "verified"
+            elif tool == "get_evidence_card":
+                assert "At the shore" in str(result)
+            else:
+                assert result["mentions"] == []
+        assert resident.schema_version() == OLD_SCHEMA
+        assert dump(path) == before
+    finally:
+        if server._index_singleton is not None:
+            server._index_singleton.close()
+        resident.close()
+
+
+@pytest.mark.parametrize("tool", ["search_uoinks", "search_clips"])
+def test_initial_empty_search_creates_a_library(tool, tmp_path, monkeypatch, product):
+    _, _, server, runtime = product
+    path = tmp_path / "index.db"
+    monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path / "output")
+    monkeypatch.setattr(server, "INDEX_PATH", path)
+    monkeypatch.setattr(server, "_index_singleton", None)
+    monkeypatch.setattr(runtime.registry, "_backend", server)
+    assert not path.exists()
+    try:
+        result = runtime.registry.call_tool(tool, {"query": "tidal", "mode": "keyword"})
+        assert result["ok"] and result["results"] == []
+        assert path.is_file() and server._index_singleton.schema_version() == NEW_SCHEMA
+    finally:
+        if server._index_singleton is not None:
+            server._index_singleton.close()
