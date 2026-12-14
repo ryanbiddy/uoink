@@ -1,7 +1,9 @@
 # Helper recovery
 
-Open Uoink to start it again after Quit or a crash loop. Run `uoink doctor`
-to read the last exit and recovery state, including when the helper is offline.
+Open Uoink to start it again after Quit or a crash loop. Run
+`uoink serve doctor` to read the full `helper_recovery` block, including the
+last exit code, when the helper is offline. `uoink doctor` reads the same
+file but shows only a one-line status.
 The dashboard health panel and the MCP `get_job_status` result include the same
 `helper_recovery` block. The native dashboard can read it while disconnected;
 a browser tab shows reconnect instructions when the helper cannot answer.

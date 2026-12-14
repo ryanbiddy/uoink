@@ -1,6 +1,6 @@
 # Uoink Privacy Policy
 
-**Repository draft, not yet effective. Last reviewed 2026-12-10.**
+**Repository draft, not yet effective. Last reviewed 2026-12-14.**
 
 This policy explains exactly what Uoink does and does not do with your
 data. It is written to be read, not to be skimmed past. If anything here
@@ -25,7 +25,9 @@ account, after you turn it on. Optional podcast suggestions (off by default)
 send a few topic words to Apple's podcast search about once a day after you
 turn them on. The optional FxTwitter setting sends post IDs for cut-off text
 and Articles. A second switch sends each saved X post ID for whole-thread
-lookup. Both default off. The rest of
+lookup. Both default off. The optional connected library (off by default)
+shares the text of your saves only with one computer and one phone you pair,
+over your own Tailscale network. The rest of
 this document names those requests, browser visits from dashboard links,
 and the local data they create.
 
@@ -110,6 +112,30 @@ Uoink makes these outbound requests:
   discovery uses the same requests for YouTube search results only when
   you have also allowed YouTube in `research_network_sources` and run a
   YouTube search.
+- **Channel history YouTube check: only when you start it.** Reports and
+  snapshots read only saves on your computer. Check YouTube for updates
+  (`uoink channels refresh`) sends the IDs of up to 10 saved videos by default
+  (100 at most in the CLI) to YouTube for current titles, views and dates. It
+  uses the YouTube Data API requests above when `UOINK_YOUTUBE_API_KEY` is set,
+  and otherwise one watch-page request per video through yt-dlp, with the
+  shared YouTube pacing. Hidden saves and saves Uoink can't confirm are skipped
+  and sent nowhere. Only if you also tick "Check YouTube thumbnails too"
+  (`--thumbnails`, off by default) does Uoink request each video's
+  `i.ytimg.com/vi/<video ID>/hqdefault.jpg` image. It keeps the image's
+  SHA-256 hash and address in the video's local history, not the image.
+- **Connected library: only if you turn it on and pair a device.** It is off
+  by default. Your devices connect over your own Tailscale network through
+  Tailscale Serve. Uoink has no server in between and never changes your
+  Tailscale settings. A paired computer receives a copy of each save's title,
+  channel, type, save time, public source link, completeness, transcript lines
+  or text body, comment text without author names, shelves, pins and notes,
+  and a list of media files by label, type and size. Local paths,
+  transcript lines held for review, the queue, settings and keys are not sent.
+  Thumbnails, screenshots, video and audio stay on the computer that saved
+  them and are sent only in pieces when someone on a paired device opens them.
+  The read-only phone sees the same text through the computer it paired with
+  and keeps text offline only for saves you choose. Tailscale carries this
+  traffic under its own policy. See [docs/connected-library.md](connected-library.md).
 - **Hacker News availability checks.** When source checks are enabled, Uoink
   sends the saved story ID to `hn.algolia.com` to check whether the story
   is still public. A save made from a comment link uses its parent story ID.
@@ -272,7 +298,8 @@ Allowed visits send the destination site ordinary browser request metadata.
 
 Uoink sends nothing to its usage service by default. Optional usage reports
 contain only the fields listed above. Uoink sends no crash reports. The
-extracted corpus, screenshots, and files stay on your computer.
+extracted corpus, screenshots, and files stay on your computer, except what
+the connected library shares with devices you pair.
 
 Dashboard > Settings > App > Usage sharing includes "See what is sent".
 It shows the next report with current counts and the exact last ten reports
@@ -297,7 +324,18 @@ The paths below are the Windows locations.
 Uoink stores the following on your Windows machine:
 
 - **Uoinked corpora** — `%USERPROFILE%\Desktop\Uoink\<topic>\<slug>\` (an upgraded install may keep a pre-rename `%USERPROFILE%\Desktop\Yoink\` until you opt in to move it). Plain markdown + JSON + screenshots. Yours to read, edit, delete.
-- **Library index** — `%LOCALAPPDATA%\Uoink\index.db`. SQLite database with FTS5 search index, taxonomy classifications, entity graph, queue, and corrections. Local-only; never transmitted.
+- **Library index** — `%LOCALAPPDATA%\Uoink\index.db`. SQLite database with FTS5 search index, taxonomy classifications, entity graph, queue, and corrections. The file itself is never transmitted. With the connected library on, separate tables in it also hold the shared text copies and connected-library edits that sync with the paired computer.
+- **Connected library pairing.** `connected\device.json` beneath the local
+  data folder, readable only by your account where the system supports it.
+  It holds this computer's device ID, private address and pairing keys.
+  Disconnect removes the connected copies on this computer and first writes
+  your connected-library edits to `connected\my-edits-<device>.jsonl`. The
+  other computer keeps its copies until you disconnect there too. A phone keeps
+  the text you chose to keep offline in its browser until you choose Forget
+  phone on it.
+- **Channel history.** `channel-history\` beneath the local data folder,
+  one file per saved YouTube video with dated titles, views, publish dates and
+  thumbnail addresses and hashes. It holds no transcript or comment text.
 - **Anthropic API key** — Windows Credential Manager, via Python `keyring`. Service `Uoink` (migrated from the legacy `Yoink` service on first launch), username `anthropic_key`. Never stored in plaintext in any settings file.
 - **ScrapeCreators API key** — Windows Credential Manager, via `keyring`,
   username `scrapecreators_key` in the same service.
@@ -337,7 +375,8 @@ Uoink stores the following on your Windows machine:
 
 Library text leaves your machine through Uoink's Anthropic integration only
 with your saved key, for the automatic analysis you turn on or an on-demand
-AI action that you or a connected agent start (see section 2).
+AI action that you or a connected agent start, and through the connected
+library only to devices you pair (see section 2).
 
 ## 3. Your API keys
 
@@ -371,6 +410,9 @@ that receives either key.
   ScrapeCreators 401/403 marks the key invalid but keeps it until you replace
   or clear it. Previously saved candidates can still be queued with a new
   dashboard intent or enabled agent consent; that action uses no SC credits.
+- **Pause or disconnect the connected library at any time** in Settings >
+  Library and export > Connected library. Remove phone ends a phone's access.
+  On a phone, Forget phone clears its key and offline copies.
 - **Uninstall Uoink at any time.**
   To fully remove Uoink and its data:
   1. Remove the extension from `chrome://extensions/`.
@@ -401,7 +443,9 @@ YouTube Data API, FxTwitter for text or whole threads when you enable those look
 Hugging Face for model
 loading during requested speaker labeling, and GitHub when you request an
 update check. Their handling of request data is governed by their own
-policies and, where applicable, the terms of your account.
+policies and, where applicable, the terms of your account. The connected
+library contacts no third-party service itself. Your own Tailscale network
+carries it.
 
 ## 6. Children
 

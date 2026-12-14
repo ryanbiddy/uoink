@@ -56,6 +56,35 @@ class Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+def _video_flags(parser):
+    detail = parser.add_mutually_exclusive_group()
+    detail.add_argument("--light", action="store_true", help="transcript and up to 20 top comments, without screenshots")
+    detail.add_argument("--full", action="store_true", help="include screenshots and other full video details")
+    detail.add_argument("--captions-only", action="store_true",
+                        help="YouTube captions only, with no media download or local transcription fallback")
+    parser.add_argument("--original-language", action="store_true",
+                        help="require the original YouTube language and refuse translations")
+    parser.add_argument("--highlights", action="store_true",
+                        help="make a JPEG of the opening, replay peaks and chapter starts during a full save")
+
+
+def _video_args(ns):
+    result = {}
+    if getattr(ns, "captions_only", False):
+        result["detail"] = "captions"
+    elif getattr(ns, "light", False):
+        result["detail"] = "light"
+    elif getattr(ns, "full", False):
+        result["detail"] = "full"
+    if getattr(ns, "original_language", False):
+        result["original_language"] = True
+    if getattr(ns, "highlights", False):
+        if result.get("detail", "full") != "full":
+            raise UsageError("--highlights requires a full video save")
+        result.update(detail="full", highlights=True)
+    return result
+
+
 def parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--text", dest="text_output", action="store_true", default=argparse.SUPPRESS,
@@ -67,6 +96,9 @@ def parser():
         if name in ("call", "capture", "has", "check", "audit", "pack", "export"):
             kw["epilog"] = EXIT_HELP
         return sub.add_parser(name, parents=[common], **kw)
+    from uoink_core import study_cli
+    study_cli.register(command)
+    command("doctor", help="check the launcher, helper, output folder and capture tools without saving anything")
     listing = command("tools", help="list available tools")
     listing.add_argument("--toolset", choices=TOOLSETS, default="full", help="which tools to list (default full)")
     listing.add_argument("--json", action="store_true", help="include client input schemas")
@@ -82,7 +114,7 @@ def parser():
     capture = command("capture", help="save a video, playlist, post or page")
     capture.add_argument("url", help="video, playlist, post or page link")
     capture.add_argument("--shelf", help="put the save on this shelf instead of picking one")
-    capture.add_argument("--light", action="store_true", help="save the transcript and up to 20 top comments without screenshots")
+    _video_flags(capture)
     has = command("has", help="check which links are already saved")
     has.add_argument("urls", nargs="*", metavar="URL")
     has.add_argument("--file", type=Path, help="read one link per line")
@@ -109,6 +141,7 @@ def parser():
     for name in ("pack", "export"):
         pack = command(name, help="export a shelf as portable text with source citations")
         pack.add_argument("--shelf", required=True, help="shelf to export")
+        pack.add_argument("--skip-sponsors", action="store_true", help="omit timed lines in tagged sponsor reads")
         pack.add_argument("--output", type=Path, required=True, help="new destination directory")
         pack.add_argument("--batches", action="store_true",
                           help="split a large shelf across numbered folders with one combined index")
@@ -132,16 +165,24 @@ def parser():
     queue.add_argument("--failed", action="store_true", help="show failed rows")
     queue.add_argument("--shelf", help="show rows on this shelf")
     actions = queue.add_subparsers(dest="queue_action")
+    queue_status = actions.add_parser("status", parents=[common],
+                                      help="show the queue, estimates and active jobs on this computer")
+    queue_status.add_argument("--limit", type=int, default=argparse.SUPPRESS)
+    queue_status.add_argument("--all", action="store_true", default=argparse.SUPPRESS)
+    queue_status.add_argument("--failed", action="store_true", default=argparse.SUPPRESS)
+    queue_status.add_argument("--shelf", default=argparse.SUPPRESS, help="filter queue rows, keeping all active jobs")
     add = actions.add_parser("add", parents=[common], help="save links for the helper to capture")
     add.add_argument("urls", nargs="*", metavar="URL")
     add.add_argument("--file", type=Path, help="read one link per line")
     add.add_argument("--shelf", help="put the saves on this shelf")
-    add.add_argument("--light", action="store_true", help="request a light save")
+    _video_flags(add)
     add.add_argument("--priority", choices=("high", "normal", "low"), default="normal")
     for action, flag in (("cancel", "--all"), ("retry", "--failed")):
         change = actions.add_parser(action, parents=[common])
         change.add_argument("targets", nargs="*", metavar="ID_OR_URL")
         change.add_argument(flag, action="store_true", dest="every")
+        if action == "cancel":
+            change.add_argument("--job", metavar="JOB_ID", help="cancel an active job listed by queue status")
     for action in ("pause", "resume", "run"):
         actions.add_parser(action, parents=[common])
     clear = actions.add_parser("clear", parents=[common])
@@ -159,6 +200,13 @@ def parser():
     mode.add_argument("--apply", action="store_true", help="save the cleaned transcript and keep the original")
     cues = command("cues", help="timed transcript cues for one item, or list items by show "
                    "and publish date")
+    for tool in (has, check, search, get):
+        tool.add_argument("--connected", action="store_true",
+                          help="include the connected library's local text copy, even when its peer is offline")
+    for tool in (search, cues):
+        tool.add_argument("--skip-sponsors", action="store_true", help="omit lines in tagged sponsor reads")
+    search.add_argument("--shelf", help="filter a connected search by shelf")
+    search.add_argument("--offset", type=int, default=0, help="continue a connected search at this result")
     cues.add_argument("id", nargs="?", help="item id from search or recent; omit to list items")
     cues.add_argument("--start", type=float, help="only cues from this second")
     cues.add_argument("--end", type=float, help="only cues up to this second")
@@ -364,7 +412,10 @@ def friendly_call(ns, server):
     if ns.command == "call":
         return ns.tool, arguments(ns)
     if ns.command == "search":
-        return "search_library", {"query": ns.query, "limit": ns.limit}
+        if getattr(ns, "offset", 0) or getattr(ns, "shelf", None) is not None:
+            raise UsageError("--shelf and --offset require search --connected")
+        return "search_library", {"query": ns.query, "limit": ns.limit,
+                                  **({"skip_sponsors": True} if getattr(ns, "skip_sponsors", False) else {})}
     if ns.command == "recent":
         return "list_recent_uoinks", {"limit": ns.limit}
     if ns.command == "get":
@@ -386,10 +437,14 @@ def friendly_call(ns, server):
     name, key = CAPTURE_TOOLS[route["source"]]
     single_save = name not in ("uoink_playlist", "add_podcast_feed")
     args = {key: route["canonical"]}
-    if getattr(ns, "light", False):
+    options = _video_args(ns)
+    if options:
         if name not in ("uoink_video", "uoink_url"):
-            raise UsageError("--light works for single video saves")
-        args["detail"] = "light"
+            raise UsageError("Choose a single video for these save options.")
+        if options.get("detail") == "captions" or options.get("highlights") or options.get("original_language"):
+            if not server._normalize_youtube_url(route["canonical"]):
+                raise UsageError("Captions only, original language and highlights require a YouTube video.")
+        args.update(options)
     if getattr(ns, "shelf", None):
         if not single_save:
             raise UsageError("--shelf works for one save at a time, not a playlist or podcast feed")
@@ -505,6 +560,7 @@ def cues_command(ns, server):
     the same envelopes GET /api/cues/v1/items returns. Local reads only."""
     import timed_cues
     item_flags = {"start": ns.start, "end": ns.end,
+                  "skip_sponsors": 1 if getattr(ns, "skip_sponsors", False) else None,
                   "include_held": 1 if getattr(ns, "include_held", False) else None}
     list_flags = {"channel": ns.channel, "published_from": ns.published_from,
                   "published_to": ns.published_to, "q": ns.q}
@@ -682,7 +738,8 @@ def lookup_command(ns):
     if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
         raise UsageError("--shelf must be a valid shelf name")
     return lookup_library(urls, shelf=ns.shelf, complete_only=ns.complete, strict=ns.strict,
-                          resolve_sidecar_roots=_lookup_sidecar_roots)
+                          resolve_sidecar_roots=_lookup_sidecar_roots,
+                          **({"connected": True} if getattr(ns, "connected", False) else {}))
 
 
 # ---- uoink check: look before you save -------------------------------------
@@ -1200,7 +1257,7 @@ def _check_youtube(rows, max_lookups, load_backend):
     return lookups, fatal, api.requests if api is not None else None
 
 
-def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep=None):
+def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep=None, connected=False):
     """Metadata for each link, without saving anything. Each distinct link is
     looked up once, with the same key `has` matches on."""
     from library_lookup import lookup_library
@@ -1224,6 +1281,10 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
             families.setdefault(family, []).append((row, target))
         if key is not None:
             first[key] = row
+    if connected:
+        library = lookup_library(urls, resolve_sidecar_roots=_lookup_sidecar_roots, connected=True)
+        if not library.get("ok"):
+            return library
     lookups, fatal, api_requests = _check_youtube(families.get("youtube", []), max_lookups, load_backend)
     for family in ("x", "hn", "reddit", "page"):
         _check_others(family, families.get(family, []), sleep)
@@ -1233,8 +1294,11 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         if source is not None and source is not row:
             row.update({k: v for k, v in source.items() if k not in shared})
         row["outlier_score"] = research.outlier_score(row["views"], row["subscribers"])
-    library = lookup_library(urls, resolve_sidecar_roots=_lookup_sidecar_roots)
+    if not connected:
+        library = lookup_library(urls, resolve_sidecar_roots=_lookup_sidecar_roots)
     payload = {"ok": True, "results": rows}
+    if connected:
+        payload["connected"] = True
     if library.get("ok"):
         for row, match in zip(rows, library["results"]):
             row["saved"], row["items"] = match["saved"], match["items"]
@@ -1273,8 +1337,9 @@ def check_command(ns):
         # Only YouTube lookups need the helper's code (its slot and cooldown).
         with redirect_stdout(sys.stderr):
             return backend()
-    payload = check_links(urls, max_lookups=ns.max_lookups, load_backend=load_backend)
-    if filters:
+    payload = check_links(urls, max_lookups=ns.max_lookups, load_backend=load_backend,
+                          **({"connected": True} if getattr(ns, "connected", False) else {}))
+    if filters and "results" in payload:
         matches = {}
         for row in payload["results"]:
             key = row["key"]
@@ -1384,12 +1449,25 @@ def queue_command(ns, server):
         if ns.shelf is not None and not shelf:
             raise UsageError("--shelf must be a valid shelf name")
         try:
-            return capture_queue.add(server, link_inputs(ns), shelf, "light" if ns.light else None, ns.priority)
+            options = _video_args(ns)
+            return capture_queue.add(server, link_inputs(ns), shelf, options.pop("detail", None), ns.priority,
+                                     **options)
         except sqlite3.OperationalError as exc:
             if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 return {"ok": False, "code": "busy", "error": "The library is busy. Try adding these links again."}
             raise
+    if action == "status":
+        snapshot = capture_queue.status(server, ns)
+        active = capture_queue.jobs(server)
+        snapshot["jobs"] = [dict(job, can_cancel=(job.get("can_cancel", True) is True and
+                             job.get("phase") != "publishing" and job.get("state") != "publishing"))
+                            for job in active.get("jobs", ())]
+        return snapshot
     if action in ("cancel", "retry"):
+        if getattr(ns, "job", None) is not None:
+            if ns.targets or ns.every or not ns.job.strip():
+                raise UsageError("choose one --job ID without queue rows or --all")
+            return capture_queue.jobs(server, ns.job)
         if bool(ns.targets) == ns.every:
             raise UsageError("choose specific rows or the bulk option")
         return capture_queue.control(server._get_index(), action, ns.targets, every=ns.every)
@@ -1981,7 +2059,16 @@ def human(payload, *, index=None):
         if payload["next"]:
             r = payload["next"]
             lines.append(f"Next at {r['starts_at']}: {terminal_label(r['url'])}")
-        lines.append(f"Estimated time at the current pace: {payload['eta_seconds']}s")
+        if "jobs" in payload:
+            lines.append(f"Estimated time to the last start at the current pace  {payload['eta_seconds']}s")
+            lines.append(f"Active jobs on this computer  {len(payload['jobs'])}")
+            for job in payload["jobs"]:
+                state = "saving" if job.get("phase") == "publishing" else job.get("phase") or "working"
+                label = job.get("source_url") or job.get("title") or job["kind"]
+                suffix = "  (cannot cancel)" if not job["can_cancel"] else ""
+                lines.append(f"{terminal_label(job['id'])}  {terminal_label(state)}  {terminal_label(label)}{suffix}")
+        else:
+            lines.append(f"Estimated time at the current pace: {payload['eta_seconds']}s")
         lines.extend(f"#{r['pending_id']} {r.get('queue_state', r['status'])} {terminal_label(r['url'])} "
                      f"{terminal_label(r.get('last_error') or '')}".rstrip() for r in payload["queue"])
         return "\n".join(lines)
@@ -2305,6 +2392,28 @@ def main(argv=None):
             mcp_session = True
             return serve_mcp()
         text_mode = getattr(ns, "text_output", False) and not (ns.command == "research" and ns.json)
+        from uoink_core import study_cli
+        if (ns.command in study_cli.COMMANDS or
+                (ns.command in ("get", "search") and getattr(ns, "connected", False))):
+            with redirect_stdout(sys.stderr):
+                payload = study_cli.execute(ns, backend(), coverage_ids=_coverage_ids, usage=UsageError)
+            if text_mode and payload.get("ok"):
+                if hasattr(sys.stdout, "reconfigure"):
+                    sys.stdout.reconfigure(errors="replace")
+                for line in study_cli.describe(payload, text_timestamp):
+                    print(terminal_label(line))
+                status = EXIT_SUCCESS
+            else:
+                status = emit(payload, text_mode)
+            return EXIT_MISSING if study_cli.check_needed(payload) else status
+        if ns.command == "doctor":
+            from uoink_core import doctor
+            with redirect_stdout(sys.stderr):
+                payload = doctor.run()
+            if text_mode:
+                print(doctor.format_text(payload))
+                return doctor.exit_code(payload)
+            return emit(payload)
         if ns.command == "serve":
             with redirect_stdout(sys.stderr):
                 return backend().run_cli([*isolation.child_argv(), *ns.server_args])
@@ -2380,7 +2489,7 @@ def main(argv=None):
             return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
                         token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export",
                         comments=ns.comments, cues=ns.cues, audience_sample=ns.audience_sample,
-                        batches=ns.batches), text_mode)
+                        batches=ns.batches, **({"skip_sponsors": True} if ns.skip_sponsors else {})), text_mode)
         if ns.command == "audit" or (ns.command == "shelves" and ns.shelves_command == "counts" and ns.size):
             import library_lookup
             shelf = getattr(ns, "shelf", None)

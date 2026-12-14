@@ -136,6 +136,7 @@ async function request() {
     check(body && body.name === "get_uoink_corpus", "E5: the request calls get_uoink_corpus", body);
     check(body && body.arguments && body.arguments.slug === "a-saved-video",
       "E5: the slug is the card's folder name", body);
+    check(body?.arguments?.full === true, "E5: copying explicitly requests every byte of Markdown", body);
 
     check(env.clipboard.length === 1 && env.clipboard[0] === CORPUS_MD,
       "E5: the corpus markdown is copied to the clipboard", env.clipboard);

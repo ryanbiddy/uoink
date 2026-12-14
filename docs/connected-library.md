@@ -1,0 +1,143 @@
+# Connected library
+
+The connected library lets two of your computers search each other's saved
+text, and lets one phone read it. It is off until you turn it on. Each computer
+that turns it on can pair with one other computer and one phone. The phone is
+read only.
+
+The reader runs on your computer and listens only on its loopback address.
+Tailscale Serve gives your paired devices an HTTPS route to the reader on your
+private network. You control the Tailscale settings.
+
+## Before you start
+
+- Install Tailscale on each computer and on the phone, and sign in to the same
+  Tailscale network on all of them.
+- Tailscale Serve needs MagicDNS and HTTPS certificates turned on for that
+  network.
+- On each computer that shares, run this in a terminal:
+
+  ```sh
+  tailscale serve --bg --https=8443 http://127.0.0.1:5386
+  ```
+
+  Uoink's reader listens only on `127.0.0.1:5386`. Serve forwards your private
+  address to it. Settings shows the same command with the port in use. Run it
+  again if the phone or the other computer can't connect.
+- Don't use Tailscale Funnel. Funnel makes the address public.
+
+The address Uoink accepts looks like
+`https://computer.network.ts.net:8443`. Two paired computers must be on the
+same Tailscale network.
+
+## Turn it on
+
+1. Open Settings > Library and export > Connected library and choose
+   **Manage devices**.
+2. Paste this computer's private address.
+3. Tick the box that says you set up Tailscale Serve and want to share your
+   saved words with devices you pair, then choose **Turn on sharing**.
+
+Nothing is shared until you pair a device.
+
+## Pair another computer
+
+1. On the first computer, choose **Invite a computer** and copy the link.
+2. On the second computer, turn on sharing. Paste the link under **Link from the
+   other computer**, check the sharing permissions and choose **Join**.
+
+A link works once and expires after five minutes. Creating a new link cancels
+the old one. Anyone on your Tailscale network who has the link before then can
+use it, so send it only to your own device.
+
+Once paired, each computer updates the connected library about every 90
+seconds, and when you choose **Update now**.
+
+## Pair a phone
+
+Create a phone link on a computer and scan the QR code with the phone's camera.
+Tailscale must be running on the phone. The phone can search, read, copy and
+open media. It can't change shelves, notes, pins or hidden saves, and it never
+sees hidden saves. Pairing a new phone replaces the old one.
+
+**Remove phone** on the computer stops that phone's access right away. On its
+next request the phone clears its key and its offline copies.
+
+## What crosses the connection
+
+Each computer sends the other an allow-listed copy of each save:
+
+- title, channel or show, type, save time, public source link and completeness
+- transcript lines with their times, or the text body
+- comment text, with each comment's ID and parent, but no author names
+- shelves, pins with their notes, and notes added in the connected library
+- a list of media files, with a label, type and size for each
+
+Local file paths, transcript lines held for review, other sidecar fields, the
+queue, settings and keys are not sent. A save larger than 8 MiB of text is
+skipped. If a transcript becomes unreadable or held, its copy is removed.
+
+Media bytes never sync. Thumbnails, highlight images, screenshots, video and
+audio stay on the computer that saved them. They load in 256 KiB pieces only
+when someone opens them, and only while that computer is online. The phone
+asks the computer it paired with, which asks the other computer when the file
+lives there.
+
+## Where copies live
+
+- `connected/device.json` in the Uoink data folder holds this computer's
+  device ID, its private address and the pairing keys. Treat it like a
+  password. Uoink writes it readable only by your account where the system
+  supports that.
+- The text copies and connected-library edits live in `index.db`, in tables
+  kept apart from your own saves. They don't appear in the normal library,
+  search or MCP tools. The `--connected` option on `uoink search`, `get`,
+  `has` and `check` reads them, including while the other computer is offline.
+- On the phone, the key stays in the browser. Choose **Remember this phone** to
+  keep it after the tab closes.
+
+## Offline copies on the phone
+
+After you remember the phone, **Keep text offline** stores a save's text in that
+browser. Media isn't stored. Anyone who can open that browser can read those
+copies. **Forget phone** clears the key and every offline copy. If you
+disconnect on the computer while the phone is away, the phone keeps its
+offline copies until you choose Forget phone there.
+
+## Edits and deletes
+
+Shelves, pins, notes and Hide in the connected library change only the
+connected copies, on both computers. They don't move or change the original
+save. Hide removes a save from the connected library for both computers and
+the phone. Turn on **Show hidden saves** to find it and restore it.
+
+When you delete a save on its own computer, the next update removes its
+connected copy. If both computers saved the same item, the copy stays while
+either one still has it. A folder Uoink can't open for permission reasons
+doesn't count as a delete.
+
+## Pause and disconnect
+
+**Pause sharing** stops the reader and updates. Pairings, copies and edits stay,
+and you can still search the copies on this computer. **Resume sharing** starts
+them again.
+
+**Disconnect** first writes this computer's connected-library edits (shelves,
+pins, notes and hidden saves) to `connected/my-edits-<device>.jsonl` in the
+Uoink data folder. Uoink can't import that file yet. It then removes every
+connected copy on this computer and forgets both pairings. If the file can't
+be written, the pairing stays paused and nothing is removed.
+
+Disconnect doesn't reach the other devices. The other computer keeps its copies
+until you disconnect there too. Before it can pair with a different computer,
+it has to disconnect.
+
+## When something fails
+
+| Message | What to do |
+| --- | --- |
+| The other computer didn't answer | Wake that computer and check Tailscale there. Words it already sent stay searchable. |
+| The private reader port is busy | Close what is using port 5386, then choose Try again. The pairing is safe. |
+| This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
+| Uoink couldn't read the saved pairing | Check `connected/device.json` in the Uoink data folder. Uoink won't replace it. |
+| The other computer needs to pair again | Disconnect on both computers and pair again. |

@@ -78,7 +78,21 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
                         and response["error"].get("code") == "deadline_exceeded"):
                     return response
             if (isinstance(result, dict) and result.get("ok") is True
+                    and (not args.get("skip_sponsors") or result.get("skip_sponsors") is True)
                     and result.get("search_mode") in ("keyword", "semantic", "hybrid")):
+                # A 3.20 helper has no completeness fields. Preserve the ranked
+                # hits and say what is unknown, without reading the index again.
+                field = "hits" if name == "search_library" else "results"
+                rows = result.get(field)
+                if isinstance(rows, list):
+                    def legacy(hit):
+                        return isinstance(hit, dict) and ("completeness" not in hit or "missing" not in hit)
+
+                    if any(map(legacy, rows)):
+                        return {**result, field: [
+                            {**hit, "completeness": "unknown", "missing": []} if legacy(hit) else hit
+                            for hit in rows
+                        ]}
                 return result
     except TimeoutError:
         from library_resources import ResourceError
@@ -102,7 +116,10 @@ def call_tool(name, arguments, backend, *, running=None):
     if (remote_job or name in ("transcribe_podcast_episode", "add_podcast_feed")) and (
             running() if running is not None else helper_running(backend)):
         envelope = backend._call_http_registry_tool(name, arguments)
-        return envelope.get("result", envelope)
+        payload = envelope.get("result", envelope)
+        if name == "get_job_status" and isinstance(payload, dict):
+            return registry.bounded_job_status(arguments, payload, backend=backend)
+        return payload
     if name == "poll_monitored_playlist" and not (
             running() if running is not None else helper_running(backend)):
         return {"ok": False, "error": "Open Uoink first, then retry polling the monitored playlist. "

@@ -25,7 +25,7 @@ else
 fi
 
 # Agent subcommands run the agent CLI, as cli/uoink does. No arguments, helper
-# flags and the helper's own commands (doctor, rebuild-index, search, clips)
+# flags and the helper's own commands (--doctor, rebuild-index, search, clips)
 # still run server.py. Isolation flags may come before the subcommand.
 uoink_command=
 uoink_skip=
@@ -39,8 +39,18 @@ for uoink_arg do
         *) uoink_command=$uoink_arg; break ;;
     esac
 done
+# Keep bare multiword search on the historical running-helper route.
+if [ "$uoink_command" = search ]; then
+    for uoink_arg do
+        case $uoink_arg in
+            --connected|--skip-sponsors|--limit|--text|--offset|--shelf|--help|-h)
+                export PYTHONIOENCODING=utf-8 PYTHONUTF8=1
+                exec "$uoink_python" "$uoink_root/uoink_cli.py" "$@" ;;
+        esac
+    done
+fi
 case $uoink_command in
-    tools|call|has|check|audit|pack|export|capture|recent|queue|jobs|get|repair-captions|note|import|import-list|shelves|research|models|status|backfill|tidy-transcripts|cues|connect|skill|serve|mcp|--text|-h|--help)
+    tools|call|has|check|audit|coverage|verify-script|channels|sponsors|doctor|pack|export|capture|recent|queue|jobs|get|repair-captions|note|import|import-list|shelves|research|models|status|backfill|tidy-transcripts|cues|connect|skill|serve|mcp|--text|-h|--help)
         export PYTHONIOENCODING=utf-8 PYTHONUTF8=1
         exec "$uoink_python" "$uoink_root/uoink_cli.py" "$@" ;;
 esac

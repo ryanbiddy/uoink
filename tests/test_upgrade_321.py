@@ -1,0 +1,345 @@
+"""A populated 3.20 library (schema 44) upgrades to 3.21 (schema 46) intact.
+
+Offline, isolated fixtures only. The 3.20 library is built with the real
+migration files 0001-0044 and the same product calls 3.20 used (saves,
+shelf choices, the capture queue, pins, settings). Set
+UOINK_UPGRADE_FROM_SOURCE to an unpacked 3.20 source tree to also build the
+library with that release's own code in a child process.
+"""
+import inspect
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+OLD_SCHEMA = 44
+NEW_SCHEMA = 46
+NEW_TABLES = {"sponsor_reads", "connected_events", "connected_scans", "connected_items", "connected_edits"}
+NEW_INDEXES = {"connected_by_item", "connected_order", "connected_urls"}
+VIDEO = "abcdefghijk"
+QUEUED = "https://example.test/queued"
+CANCELLED = "https://example.test/cancelled"
+WORDS = "Zebrafish café naïve 東京 lighthouse notes."
+SETTINGS = {"agent_default_detail": "full", "youtube_pace_seconds": 120, "comment_intelligence_enabled": True}
+
+
+# --------------------------------------------------------------------------
+# Building the 3.20 library. Imports stay inside functions so a child process
+# can run this with the 3.20 source first on sys.path.
+# --------------------------------------------------------------------------
+def _patch(target, name, value, undo):
+    undo.append((target, name, getattr(target, name)))
+    setattr(target, name, value)
+
+
+def _save(idx, output, item_id, *, title, shelf, url, kind="video", words=WORDS, sidecar=None):
+    folder = output / item_id
+    folder.mkdir(parents=True, exist_ok=True)
+    corpus, side = folder / f"{item_id}.md", folder / f"{item_id}.json"
+    corpus.write_text(words + "\n", encoding="utf-8", newline="\n")
+    side.write_text(json.dumps(sidecar or {"url": url}), encoding="utf-8")
+    idx.upsert_yoink({
+        "video_id": item_id, "slug": item_id, "title": title, "topic": shelf, "channel": "Sample",
+        "source_type": kind, "platform": "youtube" if kind == "video" else "web",
+        "yoinked_at": "2026-12-01T12:00:00Z", "corpus_path": str(corpus), "sidecar_path": str(side),
+        "metadata_json": json.dumps({"url": url, "has_transcript_words": True, "has_body": True}),
+    }, content=words)
+
+
+def populate(root):
+    """Build a used library at whatever schema the importable code ships."""
+    import capture_queue
+    import index
+    import library_lookup
+    import moments
+    import server
+    import uoink_agent_runtime
+
+    root = Path(root)
+    output = root / "output"
+    output.mkdir(parents=True, exist_ok=True)
+    undo = []
+    idx = index.Index.open(root / "index.db")
+    try:
+        _patch(server, "DATA_ROOT", root, undo)
+        _patch(server, "_get_index", lambda: idx, undo)
+        _patch(server, "_settings_path", lambda: root / "settings.json", undo)
+        _patch(library_lookup.isolation, "data_root", lambda _=None: root, undo)
+        _patch(library_lookup, "sidecar_roots", lambda _: [output], undo)
+        _patch(uoink_agent_runtime, "helper_running", lambda _: False, undo)
+
+        # 3.20 stored the owner's choices from any settings save. 3.21 stores the
+        # video default only on an explicit owner choice.
+        choice = ({"agent_choice": SETTINGS["agent_default_detail"]}
+                  if "agent_choice" in inspect.signature(server._write_settings).parameters else {})
+        server._write_settings(dict(SETTINGS), **choice)
+        _save(idx, output, VIDEO, title="Café — 東京 lighthouse", shelf="Research",
+              url="https://www.youtube.com/watch?v=" + VIDEO, sidecar={
+                  "url": "https://www.youtube.com/watch?v=" + VIDEO,
+                  "transcript": [{"start": 0, "end": 4, "text": "Our first garden."},
+                                 {"start": 4, "end": 9, "text": "This episode is sponsored by Iris."},
+                                 {"start": 9, "end": 12, "text": "Garden after rain."}]})
+        _save(idx, output, "page_garden", title="Garden page", shelf="Garden",
+              url="https://example.test/garden", kind="page")
+        _save(idx, output, "page_water", title="Harbor page", shelf="Water",
+              url="https://example.org/harbor", kind="page")
+        _save(idx, output, "page_gone", title="Deleted page", shelf="Water",
+              url="https://example.org/gone", kind="page")
+        with idx.write_transaction() as db:
+            assert sorted(idx.add_capture_shelves(db, VIDEO, ["Clocks"])) == ["Clocks", "Research"]
+            db.execute("UPDATE yoinks SET deleted_at='2026-12-02T00:00:00Z' WHERE video_id='page_gone'")
+        assert idx.sync_capture_shelves(VIDEO)
+        assert moments.add(idx, VIDEO, 34) == {"pinned_seconds": 34}
+
+        for shelf in ("Research", "Clocks"):
+            assert capture_queue.add(server, [QUEUED], shelf, "full", "normal")["ok"]
+        cancelled = capture_queue.add(server, [CANCELLED], "Garden", "full", "normal")
+        assert cancelled["ok"]
+        assert capture_queue.control(idx, "cancel", [str(cancelled["results"][0]["pending_id"])])["changed"] == 1
+        assert capture_queue.control(idx, "pause")["ok"]
+        return {"schema": idx.schema_version(), "index_file": index.__file__}
+    finally:
+        idx.close()
+        for target, name, value in reversed(undo):
+            setattr(target, name, value)
+
+
+# --------------------------------------------------------------------------
+# Reading a database without product code, so comparisons cannot be fooled
+# by the code under test.
+# --------------------------------------------------------------------------
+def _connect(path):
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = None
+    return conn
+
+
+def _schema(conn):
+    return {(t, n): " ".join((s or "").split()) for t, n, s in conn.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_autoindex%'")}
+
+
+def _tables(conn):
+    return sorted(n for t, n in _schema(conn) if t == "table")
+
+
+def dump(path):
+    """Every row of every table, order independent."""
+    with _connect(path) as conn:
+        return {name: sorted(map(repr, conn.execute(f'SELECT * FROM "{name}"'))) for name in _tables(conn)}
+
+
+def _versions(path):
+    with _connect(path) as conn:
+        return [v for (v,) in conn.execute("SELECT version FROM schema_version ORDER BY version")]
+
+
+def _shipped(upto):
+    """Shipped migration numbers (some numbers were never used)."""
+    import index
+    return [v for v, _ in index._discover_migrations() if v <= upto]
+
+
+def _old_migrations(tmp_path, real):
+    folder = tmp_path / f"migrations-through-{OLD_SCHEMA}"
+    folder.mkdir()
+    for source in real.glob("*.sql"):
+        if int(source.name.split("_", 1)[0]) <= OLD_SCHEMA:
+            shutil.copy2(source, folder / source.name)
+    return folder
+
+
+@pytest.fixture
+def product(monkeypatch):
+    import index
+    import library_lookup
+    import server
+    import uoink_agent_runtime
+    return index, library_lookup, server, uoink_agent_runtime
+
+
+@pytest.fixture
+def library_320(tmp_path, monkeypatch, product):
+    index = product[0]
+    real = index._MIGRATIONS_DIR
+    assert index.latest_schema_version() == NEW_SCHEMA
+    root = tmp_path / "profile"
+    monkeypatch.setattr(index, "_MIGRATIONS_DIR", _old_migrations(tmp_path, real))
+    assert populate(root)["schema"] == OLD_SCHEMA
+    monkeypatch.setattr(index, "_MIGRATIONS_DIR", real)
+    return root
+
+
+def _bind(monkeypatch, product, root, idx):
+    _, library_lookup, server, runtime = product
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    monkeypatch.setattr(server, "_get_index", lambda: idx)
+    monkeypatch.setattr(server, "_settings_path", lambda: root / "settings.json")
+    monkeypatch.setattr(library_lookup.isolation, "data_root", lambda _=None: root)
+    monkeypatch.setattr(library_lookup, "sidecar_roots", lambda _: [root / "output"])
+    monkeypatch.setattr(runtime, "helper_running", lambda _: False)
+
+
+def check_upgrade(root, monkeypatch, product):
+    """Open a schema 44 library with 3.21 and prove nothing was lost."""
+    import capture_queue
+    import moments
+    from uoink_core.connected_store import Catalog
+    from uoink_core.sponsor_reads import dispatch
+
+    index, library_lookup, server, _ = product
+    db_path = root / "index.db"
+    assert _versions(db_path) == _shipped(OLD_SCHEMA)
+    assert index.schema_migration_status(db_path) == {
+        "database_exists": True, "current": OLD_SCHEMA, "latest": NEW_SCHEMA, "pending": True}
+    before = dump(db_path)
+    assert not NEW_TABLES & set(before)
+    stored_settings = json.loads((root / "settings.json").read_text("utf-8"))
+    files_before = {p.name for p in root.iterdir()}
+
+    idx = index.Index.open(db_path)
+    try:
+        assert idx.schema_version() == NEW_SCHEMA
+    finally:
+        idx.close()
+    after = dump(db_path)
+    assert _versions(db_path) == _shipped(NEW_SCHEMA)
+    for table, rows in before.items():
+        if table != "schema_version":
+            assert after[table] == rows, f"{table} changed during the upgrade"
+    assert NEW_TABLES <= set(after) and all(not after[t] for t in NEW_TABLES)
+    assert not [n for n in {p.name for p in root.iterdir()} - files_before if ".bak" in n]
+
+    # Restarting is a no-op: same rows, same schema, one version row each.
+    idx = index.Index.open(db_path)
+    idx.close()
+    assert dump(db_path) == after
+    with _connect(db_path) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        upgraded_schema = _schema(conn)
+    assert index.schema_migration_status(db_path)["pending"] is False
+
+    idx = index.Index.open(db_path)
+    _bind(monkeypatch, product, root, idx)
+    try:
+        # Saved text, ids, shelves and deletions read the same through the product.
+        assert idx.get_yoink(VIDEO)["title"] == "Café — 東京 lighthouse"
+        assert [r["video_id"] for r in idx.search("Zebrafish")] and {
+            r["video_id"] for r in idx.search("東京 lighthouse")} >= {VIDEO}
+        counts = library_lookup.lookup_library()
+        assert counts["total"] == 3
+        assert {r["shelf"]: r["count"] for r in counts["shelves"]} == {
+            "Research": 1, "Clocks": 1, "Garden": 1, "Water": 1}
+        for shelf in ("research", "CLOCKS"):
+            found = library_lookup.lookup_library(["https://youtu.be/" + VIDEO], shelf=shelf)
+            assert [i["item_id"] for i in found["results"][0]["items"]] == [VIDEO]
+        assert idx.get_yoink("page_gone")["deleted_at"]
+        assert [m["seconds"] for m in moments.for_item(idx, VIDEO)] == [34]
+
+        # Settings saved by 3.20 keep the owner's choices, even after a stale writer.
+        assert json.loads((root / "settings.json").read_text("utf-8")) == stored_settings
+        current = server._read_settings()
+        assert {k: current[k] for k in SETTINGS} == SETTINGS
+        server._write_settings(server._read_settings())
+        assert server._public_settings()["agent_default_detail"] == "full"
+
+        # The paused queue stays paused; the waiting save keeps both shelves.
+        rows = {r["url"]: r for r in idx.list_pending(include_terminal=True)}
+        assert rows[QUEUED]["status"] == "pending" and rows[CANCELLED]["status"] == "cancelled"
+        with idx.read_snapshot() as db:
+            assert db.execute("SELECT paused FROM capture_queue_control").fetchone()[0] == 1
+            assert idx.pending_capture_shelves(db, rows[QUEUED]["pending_id"]) == ["Research", "Clocks"]
+        assert capture_queue.control(idx, "resume")["changed"] == 1
+        output = root / "output"
+        _save(idx, output, "page_queued", title="Queued page", shelf="Uncategorized", url=QUEUED, kind="page")
+        row = idx.next_pending("9999")
+        assert row["pending_id"] == rows[QUEUED]["pending_id"]
+        assert idx.mark_pending_running(row["pending_id"])
+        assert capture_queue.settle(server, idx, row)
+        assert idx.pending_status(row["pending_id"]) == "succeeded"
+        for shelf in ("Research", "Clocks"):
+            assert library_lookup.lookup_library([QUEUED], shelf=shelf)["results"][0]["saved"]
+
+        # The new tables work on the upgraded library and survive a restart.
+        assert dispatch("add", {"item_id": VIDEO, "start": 4, "end": 9, "label": "Iris"}, idx=idx)["ok"]
+        catalog = Catalog(idx, root, (output,), "a" * 32)
+        assert catalog.refresh()["indexed"] == 4
+        assert {r["item_id"] for r in catalog.search()["items"]} == {
+            VIDEO, "page_garden", "page_water", "page_queued"}
+    finally:
+        idx.close()
+    with index.Index.open(db_path) as reopened:
+        listed = dispatch("list", {"item_id": VIDEO}, idx=reopened)
+        assert [(r["start"], r["end"], r["source"]) for r in listed["ranges"]] == [(4, 9, "manual")]
+        assert dispatch("count", {"item_id": VIDEO, "skip_sponsors": True}, idx=reopened)["cue_count"] == 2
+        assert reopened._conn.execute("SELECT count(*) FROM connected_items").fetchone()[0] == 4
+    return upgraded_schema
+
+
+def test_populated_320_library_upgrades_intact_and_restarts_cleanly(library_320, monkeypatch, product, tmp_path):
+    upgraded = check_upgrade(library_320, monkeypatch, product)
+    index = product[0]
+    fresh_path = tmp_path / "fresh" / "index.db"
+    fresh_path.parent.mkdir()
+    with index.Index.open(fresh_path) as fresh:
+        assert fresh.schema_version() == NEW_SCHEMA
+    assert _versions(fresh_path) == _shipped(NEW_SCHEMA)
+    with _connect(fresh_path) as conn:
+        fresh_schema = _schema(conn)
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert {n for t, n in fresh_schema if t == "index"} >= NEW_INDEXES
+    # A new install and an upgraded library end with the same tables, indexes,
+    # triggers and views.
+    assert fresh_schema == upgraded
+
+
+def test_interrupted_upgrade_keeps_the_library_and_finishes_next_start(library_320, tmp_path, monkeypatch, product):
+    index = product[0]
+    real = index._MIGRATIONS_DIR
+    broken = tmp_path / "migrations-broken"
+    shutil.copytree(real, broken)
+    last = broken / "0046_connected_library.sql"
+    last.write_text(last.read_text("utf-8") + "\nINSERT INTO no_such_table VALUES (1);\n", encoding="utf-8")
+    db_path = library_320 / "index.db"
+    before = dump(db_path)
+
+    monkeypatch.setattr(index, "_MIGRATIONS_DIR", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        index.Index.open(db_path)
+    assert _versions(db_path) == _shipped(OLD_SCHEMA + 1)
+    partial = dump(db_path)
+    assert "connected_events" not in partial and "sponsor_reads" in partial
+    assert {t: r for t, r in partial.items() if t in before and t != "schema_version"} == {
+        t: r for t, r in before.items() if t != "schema_version"}
+
+    monkeypatch.setattr(index, "_MIGRATIONS_DIR", real)
+    check_upgrade_from = _versions(db_path)
+    assert check_upgrade_from[-1] == OLD_SCHEMA + 1
+    with index.Index.open(db_path) as idx:
+        assert idx.schema_version() == NEW_SCHEMA
+    assert _versions(db_path) == _shipped(NEW_SCHEMA)
+
+
+@pytest.mark.skipif(not os.environ.get("UOINK_UPGRADE_FROM_SOURCE"),
+                    reason="set UOINK_UPGRADE_FROM_SOURCE to an unpacked 3.20 source tree")
+def test_library_built_by_the_320_release_upgrades_intact(tmp_path, monkeypatch, product):
+    source = Path(os.environ["UOINK_UPGRADE_FROM_SOURCE"]).resolve()
+    assert (source / "migrations" / "0044_capture_shelves.sql").is_file()
+    assert not (source / "migrations" / "0045_sponsor_reads.sql").exists()
+    root = tmp_path / "profile"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    code = ("import json, sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import test_upgrade_321 as t; "
+            "print(json.dumps(t.populate(sys.argv[3])))")
+    done = subprocess.run([sys.executable, "-c", code, str(source), str(Path(__file__).parent), str(root)],
+                          cwd=source, env=env, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-4000:]
+    built = json.loads(done.stdout.strip().splitlines()[-1])
+    assert built["schema"] == OLD_SCHEMA
+    assert Path(built["index_file"]).resolve().parent == source
+    check_upgrade(root, monkeypatch, product)

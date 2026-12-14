@@ -1,3 +1,3 @@
 """Single source of truth for the shipped Uoink helper version."""
 
-__version__ = "3.20.0"
+__version__ = "3.21.0"

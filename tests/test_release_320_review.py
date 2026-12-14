@@ -282,14 +282,42 @@ def test_second_shelf_keeps_video_result_keys(video_fixture, monkeypatch, tool, 
     assert set(first) <= set(reused)
 
 
-def test_second_shelf_keeps_generic_result_keys(generic, helper, monkeypatch):
+@pytest.mark.parametrize("options", [{}, {"detail": "light"}, {"detail": "full"}])
+def test_second_shelf_keeps_generic_result_keys(generic, helper, monkeypatch, options):
     monkeypatch.setattr(tools, "_backend", server)
     monkeypatch.setattr(server, "DATA_ROOT", Path(helper._path).parent)
     monkeypatch.setitem(tools.TOOL_REGISTRY, "uoink_url", replace(tools.TOOL_REGISTRY["uoink_url"], rate_limiter=None))
+    monkeypatch.setattr(helper, "corpus_root", server.DESKTOP_ROOT, raising=False)
+    # The full fixture gets text from metadata. Light reads the caption track.
     generic["cues"] = [{"start": 0, "text": "Fixture words."}]
-    first, reused = [tools.call_tool("uoink_url", {"url": GENERIC, "shelf": shelf}) for shelf in ("First", "Second")]
+    generic["captions"] = [(0, 1, "Fixture words.")]
+    first, reused = [tools.call_tool("uoink_url", {"url": GENERIC, "shelf": shelf, **options})
+                     for shelf in ("First", "Second")]
     assert first["ok"] and reused.get("already_saved"), (first, reused)
     assert set(first) <= set(reused)
+    assert first["completeness"] == reused["completeness"] == "complete"
+    assert first["item_id"] == reused["item_id"]
+    assert set(reused["shelves"]) == {"First", "Second"}
+    assert generic["caption_calls"] == (0 if options.get("detail") == "full" else 1)
+
+
+def test_second_shelf_does_not_reuse_a_generic_save_without_words(generic, helper, monkeypatch):
+    monkeypatch.setattr(tools, "_backend", server)
+    monkeypatch.setattr(server, "DATA_ROOT", Path(helper._path).parent)
+    monkeypatch.setattr(tools.TOOL_REGISTRY["uoink_url"].rate_limiter, "_calls", [])
+    monkeypatch.setattr(helper, "corpus_root", server.DESKTOP_ROOT, raising=False)
+    first = tools.call_tool("uoink_url", {"url": GENERIC, "shelf": "First"})
+    assert first["ok"] and first["completeness"] != "complete"
+    generic["captions"] = [(0, 1, "Restored words.")]
+    second = tools.call_tool("uoink_url", {"url": GENERIC, "shelf": "Second"})
+    assert second["ok"] and second["completeness"] == "complete"
+    saved = helper.get_yoink(second["item_id"])
+    assert "Restored words." in Path(saved["corpus_path"]).read_text(encoding="utf-8")
+    sidecar = json.loads(Path(saved["sidecar_path"]).read_text(encoding="utf-8"))
+    assert sidecar["transcript"][0]["text"] == "Restored words."
+    assert first["item_id"] == second["item_id"]
+    assert set(second["shelves"]) == {"First", "Second"}
+    assert generic["caption_calls"] == 2
 
 
 def test_privacy_names_pre_save_destinations_and_consent():

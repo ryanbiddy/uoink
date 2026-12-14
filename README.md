@@ -68,6 +68,12 @@ uoink pack --shelf Research --output ./research-evidence --cues --comments
 
 The [CLI guide](docs/cli.md) covers saving a list, resuming a paused queue and checking what’s missing. The [research guide](docs/research.md) covers finding candidates and checking citations.
 
+### Check a draft with the 3.21 source build
+
+In **Research**, choose **Check coverage** to see which videos a report left out. Choose **Check a script** to find a quote in your saved transcripts and play the passage at the cited time. The checker can find matching words. You still have to decide whether the source supports the claim.
+
+**Compare channels** shows how a video's views compare with earlier observations of other videos on that channel at a similar age. The [3.21 release notes](docs/release/RELEASE-NOTES-3.21.0.md) also cover captions-only saves, sponsor tags and the optional [connected library](docs/connected-library.md).
+
 ## Quick start
 
 1. **Install.** Download from **[uoink.app/get](https://uoink.app/get)**, or on a Mac run `brew install --cask ryanbiddy/uoink/uoink`. For Linux, see [the Linux guide](docs/linux.md).

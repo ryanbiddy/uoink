@@ -1,9 +1,9 @@
-"""Cross-file source-build version contract for v3.20.0.
+"""Cross-file source-build version contract for v3.21.0.
 
 Run: python -m pytest tests/test_release_version_v380.py
 
-The installer, GitHub release and uoink.app go live with v3.20.0. Download pointers are
-guarded separately by test_installer_download_accuracy.py.
+Check the version built into the app and its packages. Download links to the
+published release are checked separately by test_installer_download_accuracy.py.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED = "3.20.0"
+EXPECTED = "3.21.0"
 
 
 def match(path: str, pattern: str) -> str:
@@ -28,6 +28,9 @@ def match(path: str, pattern: str) -> str:
 def collect() -> dict:
     return {
         "VERSION": (ROOT / "VERSION").read_text(encoding="utf-8").strip(),
+        **{path: json.loads((ROOT / path).read_text(encoding="utf-8"))["version"] for path in (
+            "packaging/npm/package.json", "agent-kit/plugins/uoink/.claude-plugin/plugin.json", "server.json",
+        )},
         "helper/_version.py": match("helper/_version.py", r'__version__\s*=\s*"([^"]+)"'),
         "extension/manifest.json": json.loads(
             (ROOT / "extension" / "manifest.json").read_text(encoding="utf-8")

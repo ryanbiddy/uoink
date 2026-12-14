@@ -250,12 +250,13 @@ def ytdlp_js_runtime_args(bin_dir: Path | None = None) -> list[str]:
     return ["--js-runtimes", f"deno:{path}"]
 
 
-def video_format(default: str) -> str:
+def video_format(default: str, *, video_only: bool = False) -> str:
     if sys.platform != "darwin" or mac_bundle_contents() is None:
-        return default
+        return "worstvideo[height>=360]/worstvideo" if video_only else default
     # No unknown-codec or unrestricted fallback: AV1/HEVC have not been enabled.
     native = '[vcodec~="^(avc1|h264|vp0?8|vp0?9)"]'
-    return f"worst*{native}[height>=360]/worst*{native}"
+    stream = "worstvideo" if video_only else "worst*"
+    return f"{stream}{native}[height>=360]/{stream}{native}"
 
 
 def podcast_audio_format() -> str:

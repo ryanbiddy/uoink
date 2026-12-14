@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [3.21.0] - Unreleased
+
+### Added
+
+- **Check coverage** compares a report with a shelf by item ID. You can recover passages from omitted saves and preview which failed captures would retry.
+- **Check a script** locates quotes in saved transcripts and checks source links and times. Open the passage to review its context.
+- **Compare channels** records views, titles and thumbnail observations. It compares videos from the same channel at similar ages, shows opening lines and groups questions from saved comments.
+- **Connected library** lets two computers share searchable copies over Tailscale. You can pair a read-only phone and keep selected text offline. Sharing starts off.
+- YouTube saves can use captions only, require the original language or make a sheet of timestamped highlights. You can tag sponsor reads, correct chapter labels and skip tagged ranges in searches and exports.
+- `uoink doctor` checks the local setup. `uoink serve doctor` still prints the detailed helper report. Queue status includes active jobs and shows which ones you can cancel.
+
+### Changed
+
+- Agent and CLI video saves use light mode when no preference is stored. Upgrades keep saved settings. Manual saves still default to full.
+- Saved search results report what's missing. The default corpus v1 response keeps its existing fields for older clients.
+- The MCP server still offers 100 tools. Whole-item reads over 48 KiB require `full=true`. Finished jobs keep item identifiers so you can read a passage without fetching the whole result.
+- The library upgrades from schema 44 to 46. Windows builds check the staged database, modules and dashboard files before creating an installer.
+
+See the [3.21 release notes](docs/release/RELEASE-NOTES-3.21.0.md) for examples and upgrade details.
+
 ## [3.20.0] - 2026-12-11
 
 ### Added

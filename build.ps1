@@ -407,7 +407,10 @@ foreach ($f in @(
     'requirements-installer-lock.txt',
     'scripts\verify_installer_lock.py',
     'installer\verify_install.ps1',
-    'uoink_core\storage.py'
+    'uoink_core\storage.py',
+    'scripts\check_staged_payload.py',
+    'scripts\install_receipt\constants.py',
+    'scripts\install_receipt\launcher.py'
 )) {
     if (-not (Test-Path (Join-Path $RepoRoot $f))) {
         throw "Missing $f at repo root"
@@ -911,6 +914,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled embedding model staging failed; see th
 Write-Step 'Staged smoke'
 Push-Location $StagingDir
 try {
+    # Run the checker from the checkout with the staged interpreter and database code.
+    $payloadPy = Join-Path $RepoRoot 'scripts\check_staged_payload.py'
+    & '.\python\python.exe' $payloadPy --stage $StagingDir `
+        --receipt (Join-Path $RepoRoot 'scripts\install_receipt') --source $RepoRoot --open-db
+    if ($LASTEXITCODE -ne 0) {
+        throw 'staged payload check failed. See the payload messages above.'
+    }
+
     & '.\python\python.exe' -m py_compile `
         server.py index.py capture_queue.py moments.py clips.py provenance.py library_cards.py usage_meter.py migrate_install.py uoink_install_isolation.py uoink_usage.py uoink_setup_status.py uoink_client_apps.py uoink_store.py channels.py workspaces.py claims.py scripts.py voice_dna.py writing_studio.py corpus_contract.py corpus_provider.py corpus_intelligence.py page_extractor.py article_extractor.py writer_peer.py engagement_contract.py youtube_metadata.py media_handoff.py suite_service.py source_manifest.py openapi_bridge.py reddit_extractor.py hn_extractor.py x_extractor.py x_article_extractor.py list_imports.py show_capture.py timed_cues.py research_report.py notes.py images.py taste_scoring.py suggestions.py memory_layer.py podcasts.py mobile_playlists.py whisper_runner.py uoink_mcp.py uoink_mcp_tools.py uoink_agent_runtime.py uoink_cli.py uoink_connect.py agent_config_writer.py uoink_reliability.py yoink_mcp.py yt_extract.py caption_repair.py helper\_version.py x_fulltext.py x_text_repair.py research.py research_verify.py page_dom_capture.py shelf_router.py library_lookup.py library_pack.py local_embed.py uoink_browser.py asr_worker.py asr_models.py
     if ($LASTEXITCODE -ne 0) {

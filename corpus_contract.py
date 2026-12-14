@@ -500,6 +500,18 @@ def validate_data(operation: str, data: Any, *, search_details=False) -> None:
                 status=500,
             )
         for item in data["items"]:
+            # Older providers omit both fields. Half a pair would make an
+            # unknown save look complete to a client reading only "missing".
+            if search_details and isinstance(item, dict) and ("completeness" in item or "missing" in item):
+                state = item.get("completeness")
+                missing = item.get("missing")
+                if (state not in ("complete", "partial", "empty", "unknown")
+                        or not isinstance(missing, list)
+                        or any(v not in ("transcript", "thread", "body", "video") for v in missing)
+                        or len(set(missing)) != len(missing)
+                        or (state == "complete" and missing)):
+                    raise ContractError("provider_nonconformant", "invalid search completeness", status=500)
+                item = {key: value for key, value in item.items() if key not in ("completeness", "missing")}
             validate_item_ref(item, search_details=search_details)
         page = _exact_keys(
             data["page"],

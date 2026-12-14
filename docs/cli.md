@@ -6,23 +6,29 @@ Use `has` before a batch to find the links you still need to save. A single save
 
 | Command | What it does |
 |---|---|
-| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete`, `--strict` and `--text`. |
-| `check URL ...` | Looks up links without saving them: there or gone, what each is, its numbers and whether it is saved. Accepts `--file`, `--max`, `--fail-on-dead` and `--text`. |
+| `doctor` | Checks the launcher, settings, output folder, index, helper and capture tools without saving anything. |
+| `has URL ...` | Looks up links locally. Accepts `--file`, `--shelf`, `--complete`, `--strict`, `--connected` and `--text`. |
+| `check URL ...` | Looks up links without saving them: there or gone, what each is, its numbers and whether it is saved. Accepts `--file`, `--max`, `--fail-on-dead`, `--connected` and `--text`. |
 | `shelves counts` | Counts live items on each shelf, largest first. Add `--size` for file bytes and completeness. |
 | `audit [--shelf NAME]` | Counts items with words and reports completeness, file bytes and duplicate links without changing the library. |
 | `shelves tidy / apply / move / undo` | Proposes shelf changes, applies a group, moves named items, or reverses a batch. |
-| `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save or `--light` for a video without screenshots. |
-| `pack --shelf NAME --output DIR` | Writes cited Markdown parts and an index. Optional `--token-budget` bounds each part. |
+| `capture URL` | Selects the capture tool for a link. Use `--shelf NAME` for one save. A video takes `--light`, `--full` or `--captions-only`, plus `--original-language` or `--highlights` on YouTube. |
+| `pack --shelf NAME --output DIR` | Writes cited Markdown parts and an index. Optional `--token-budget` bounds each part. `--skip-sponsors` leaves out tagged sponsor reads. |
 | `export --shelf NAME --flat --output DIR` | Writes one text file per saved item and an index. |
 | `note TEXT` | Saves a note with an optional `--title`. |
 | `call TOOL` | Invokes a registry tool with typed arguments. |
 | `tools` | Lists the tools. Add `--json` for their input schemas or `--toolset` to select an inventory. |
-| `search QUERY` | Finds saved items and matching timestamps. |
+| `search QUERY` | Finds saved items and matching timestamps. Accepts `--skip-sponsors` or `--connected`. |
 | `recent` | Lists the newest saves. |
-| `get ID` | Reads an item by ID, or by slug with `--slug`. |
-| `cues [ID]` | Lists items by show or publish date, or returns timed cues for one item. |
+| `get ID` | Reads an item by ID, or by slug with `--slug`. `--connected` reads the connected library's copy. |
+| `cues [ID]` | Lists items by show or publish date, or returns timed cues for one item. Accepts `--skip-sponsors`. |
 | `queue` | Shows capture progress, retry times and the estimated time left. |
+| `queue status` | Shows queue rows, estimates and active jobs on this computer in one answer. |
 | `jobs [cancel ID]` | Lists active jobs or requests cancellation. |
+| `coverage` | Finds saves a digest or research run left out, then previews and confirms passage reads or retries. |
+| `verify-script FILE` | Compares quotes and times in a script or saved note with saved timed passages. |
+| `channels ACTION` | Records view snapshots, compares saved videos of similar ages and shows one video's timeline. Only `refresh` contacts YouTube. |
+| `sponsors ACTION ID` | Lists, suggests, adds, deletes or counts sponsor-read tags on a saved transcript. |
 | `import FILE` | Imports a supported saves file in batches. |
 | `import-list URL` | Previews or queues a batch of links. |
 | `research` | Starts a research run or lists, checks, opens and publishes runs. |
@@ -41,13 +47,25 @@ Use `has` before a batch to find the links you still need to save. A single save
 | Exit | Meaning | When to use it |
 |---|---|---|
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
-| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. |
+| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. `doctor` exits 1 when any check reports an error. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
-| 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. `audit --covered-by` exits 3 if an item is missing from the supplied files or the selection is empty. |
+| 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. `audit --covered-by` exits 3 if an item is missing from the supplied files or the selection is empty. `coverage`, `verify-script`, `channels snapshot`, `channels refresh` and `channels report` exit 3 when the answer needs your review. Each section below says when. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. `check` exits 4 when some link has `retryable: true`. |
 | 5 | Partly saved | The text landed and the video failed. Read `video.error` before trying again. |
 
 JSON commands print one object on stdout. Diagnostics go to stderr. Use `--text` for a terminal display. Connection recipes and the stdio server have their own output formats.
+
+## Check your setup
+
+```sh
+uoink doctor --text
+```
+
+`doctor` checks the process you run it from. It reads settings and tests a write in the output folder, which must already exist. It opens the index if there is one and checks up to 500 indexed files. It runs the local CLI with `--help`, yt-dlp with `--version`, and FFmpeg and FFprobe with `-version`. It sends no web request, loads no model, opens no credential store and creates no folder or index.
+
+Each row in `checks` has an `id`, `label`, `status`, `message` and `fix`. The status is `ok`, `warning`, `error`, `unknown` or `skipped`. Warnings, unknowns and skips exit 0. Any error exits 1 with `code: doctor_failed`, and the answer still lists every check. A helper warning can appear while local commands keep working. The `agent_saves` row shows the default video detail that agents and the CLI will use.
+
+`uoink serve doctor` still runs the older helper report, with index migration status and the stdio MCP check. It writes its JSON to stderr.
 
 ## Export a shelf as text
 
@@ -75,6 +93,12 @@ Both formats prefer saved media transcripts, retain timestamp links, and exclude
 held lines. Pages, posts and notes use their saved body. Local paths are redacted;
 remote images and HTML tags are removed. Nothing is fetched. Media, screenshots,
 raw comment files and the database are not copied.
+
+Add `--skip-sponsors` to leave out transcript lines inside the sponsor reads
+you tagged with [`uoink sponsors`](#skip-sponsor-reads). A line that overlaps a
+tag is dropped whole and the remaining times stay as saved. A video or episode
+without a timed transcript is skipped with `no_transcript`. `index.json` gives
+`excluded_cues` and `excluded_seconds` for the export and for each item.
 
 ### Keep quotes and audience reactions separate
 
@@ -260,10 +284,10 @@ script can stop. Check disk space and permissions, then run it again.
 ```sh
 uoink queue add --file links.txt --shelf Research --priority low --light
 uoink queue --shelf Research --all --text
-uoink jobs
+uoink queue status --text
 ```
 
-`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` adds a membership to a saved item or records it on the waiting capture. `--priority high|normal|low` defaults to normal. `--light` stores `detail: light` and passes it to a save tool when that tool accepts detail. A full request upgrades a waiting light video.
+`queue add [URL ...] [--file PATH]` reads links the same way as `has`. Saved links match across shelves and URL spellings. `--shelf NAME` adds a membership to a saved item or records it on the waiting capture. `--priority high|normal|low` defaults to normal. A video without a detail flag uses `agent_default_detail`, as described in [Save a video for research](#save-a-video-for-research). `--light`, `--full`, `--captions-only`, `--original-language` and `--highlights` work as they do for `capture`. Each row keeps its options, so a retry saves the same way. A full request upgrades a waiting light video. A YouTube link already waiting with other captions-only, original-language or highlights options comes back `rejected` with `capture_policy_conflict`. Let that row finish or cancel it first. An impossible combination comes back with `invalid_capture_options`.
 
 Read `results` in input order. Each `url` has a `status` of `queued`, `already_queued`, `already_saved` or `rejected`. Queued links include a `pending_id`. Rejections carry `invalid` for malformed links or `unsupported` for sources that need a different command. `summary` counts the outcomes. Adding works offline. If another writer keeps the library busy, the command returns `busy`. If `helper_running` is false, open Uoink or use `queue run`. Adding exits 0 on success, 1 for rejected links and 2 for a usage error.
 
@@ -276,8 +300,10 @@ Read `results` in input order. Each `url` has a `status` of `queued`, `already_q
 | `queue clear --done` | Forgets successful entries. Saved library items stay on their shelves. |
 | `queue run` | Drains the queue until empty or paused. Ctrl+C or cancelling its `queue_run` job leaves unfinished rows for the next run. |
 | `jobs [--text]` and `jobs cancel ID` | Shows active jobs and requests cancellation by the displayed ID. |
+| `queue status [--all] [--failed] [--shelf NAME] [--limit N] [--text]` | Shows the same rows as `queue` plus every active job on this computer. `--shelf` filters rows and keeps all jobs. |
+| `queue cancel --job ID` | Requests cancellation of one active job from `queue status`. It can't be combined with rows or `--all`. |
 
-Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their original meanings. `state_counts` counts waiting, running, done, failed and cancelled rows. `running` includes `elapsed_seconds`. `next.starts_at` estimates when the next eligible save can start. `eta_seconds` estimates the wait to start the last item at the current pace. Capture duration varies. When a waiting link has already been saved, its receipt includes `already_saved: true`. `paused_reason` reports `paused_by_user`, `helper_not_running`, `bot_check` or `rate_limited`. Read `pacer.until` for the end of a network pause. On `uoink status` and `/health`, the field is `youtube_pacer.until`.
+Queue status exits 0. `counts`, `queue` and `next_retry_at` retain their original meanings. `state_counts` counts waiting, running, done, failed and cancelled rows. `running` includes `elapsed_seconds`. `next.starts_at` estimates when the next eligible save can start. `eta_seconds` estimates the wait to start the last item at the current pace. Capture duration varies. When a waiting link has already been saved, its receipt includes `already_saved: true`. `paused_reason` reports `paused_by_user`, `helper_not_running`, `bot_check` or `rate_limited`. Read `pacer.until` for the end of a network pause. On `uoink status` and `/health`, the field is `youtube_pacer.until`. `queue status` adds `jobs`. Each job has `can_cancel`, which is false while Uoink writes a finished save into the library.
 
 A video queued from a session keeps its `session_id`. When it finishes, Uoink adds it to that session. If you already closed the session, open its saved notes to see the video. Cancelling the session cancels its waiting videos.
 
@@ -450,11 +476,140 @@ batch, `saved_keys` protects the saved picks while new videos can queue.
 
 ## Save a video for research
 
-Use `uoink capture https://youtu.be/abcdefghijk --light` for the metadata and full transcript. When comments are available, Uoink writes up to 20 to `top-comments.json`. Uoink tries captions first and uses the local transcription fallback allowed by your settings. Light saves skip screenshots, contact sheets and the raw comments dump. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
+Choose how much of a video Uoink keeps and downloads.
 
-With `uoink call` or MCP, pass `detail=light` to `uoink_video` or `uoink_url`. Every `uoink_video` and `uoink_url` answer carries `detail` as `light` or `full`, including `uoink_url` saves that are not videos, such as a Hacker News thread or an X post's text. There it repeats the request. Other save tools do not carry `detail`. To make light saves the default for agents and the CLI, set `"agent_default_detail": "light"` in `settings.json`. The default is `"full"`. An explicit `detail` or `long_video_mode` wins for that call: the setting applies only when the caller passes neither.
+```sh
+uoink capture https://youtu.be/abcdefghijk --light
+uoink capture https://youtu.be/abcdefghijk --captions-only --original-language
+uoink capture https://youtu.be/abcdefghijk --highlights
+```
+
+Pick one detail for a video save. Over `uoink call` or MCP, pass the same choice as `detail` to `uoink_video` or `uoink_url`.
+
+| Flag | `detail` | What the save keeps | What it downloads |
+|---|---|---|---|
+| `--light` | `light` | Metadata, the full transcript and up to 20 top comments in `top-comments.json`. No screenshots, contact sheet or raw comments dump. | Needs the local media runtime. When captions are missing it can download audio for the local transcription your settings allow. |
+| `--full` | `full` | Everything in a light save plus screenshots and the other full video files. | Needs the local media runtime and downloads a video file. |
+| `--captions-only` | `captions` | YouTube metadata and caption text. No comments. | No audio or video. Local transcription never runs. |
+
+A captions-only save of a video with no usable captions fails with "No captions for this video, and local transcription is off for this save." and saves nothing. A light save of a video already saved in full keeps its files. A later full save can add the missing files.
+
+When a call passes neither `detail` nor `long_video_mode`, agents and the CLI use `agent_default_detail` from `settings.json`. A new install uses `light`. Upgrading keeps a value already in the file, and versions before 3.21 wrote `full` there whenever settings were saved. The `agent_saves` row of `uoink doctor` shows the default in effect. Saves you start from the dashboard still default to full.
+
+Every `uoink_video` and `uoink_url` answer carries `detail` as `light`, `full` or `captions`, including `uoink_url` saves that are not videos, such as a Hacker News thread or an X post's text. There it repeats the request. Other save tools do not carry `detail`.
 
 On `uoink_url` for a site other than YouTube, X, TikTok or Instagram, a light save of a link already saved keeps that save as it is and only adds missing words or comments. A full save of a link already saved never marks it light. When the site lists a caption track, a full re-save reads the captions with the same reader a light save uses. If the new captions have no spoken words, every re-save keeps the stored words and held lines. Stored comments always stay. A first full save works as before: it records the caption tracks the site lists without reading them. If local transcription stalls, the save fails with `retryable: true` (code `busy`) and nothing is written.
+
+### Original language and highlights
+
+These options work only on a single YouTube video or Short. A live or upcoming stream returns `live_stream`.
+
+- `--original-language` (`original_language: true`) works with light, full and captions-only saves. YouTube has to name the video's original language. If it doesn't, the save fails before any download. Translated and dubbed tracks are refused. A light or full save without original captions can transcribe the original audio track locally when your settings allow it. A full save in this mode keeps a silent video file.
+- `--highlights` (`highlights: true`) needs a full save and makes `highlights.jpg`. The sheet holds up to 12 timestamped frames from the opening, up to five replay peaks and chapter starts. The saved note gains a Highlights section. The CLI flag implies `--full` and refuses `--light` or `--captions-only`. Over MCP, `highlights: true` with no `detail` also means full. Finish reviewing held transcript lines before you add highlights.
+
+The answer adds `original_language`, `highlights`, `caption_language`, `transcript_source`, `contact_sheet` (a file name in the save folder, or null) and `highlight_frames` (`seconds` and `reason` for each frame). If a saved copy already holds what you asked for, Uoink returns it with `already_saved: true` and `reused: true` and downloads nothing. `saved_detail` names that copy's detail. An impossible combination returns `invalid_capture_options`. A link already waiting in the queue with other options returns `capture_policy_conflict`.
+
+## Find evidence a digest left out
+
+```sh
+uoink coverage --shelf Editing --covered-by digest-ids.txt --text
+uoink coverage --shelf Editing --covered-by digest-ids.txt --include abcDEF01235 --retry 17
+uoink coverage --shelf Editing --covered-by digest-ids.txt --include abcDEF01235 --retry 17 --confirm PREVIEW_ID
+```
+
+`coverage` compares saves with the writing that should use them. Pass a digest with `--covered-by`, which reads the same files as `audit --covered-by`, or a research run with `--run-id`. A published run counts the saves its claims cite, including counterevidence. An unpublished run counts its returned excerpts. With neither, `coverage` reports which saves have timed text. Repeat `--shelf` to combine shelves, or add `--videos-only`.
+
+Each row in `items` has a `status`.
+
+| Status | Meaning |
+|---|---|
+| `represented` | The digest or report uses this save. |
+| `omitted` | It's missing from the digest, or the run selected it without evidence of reading it. |
+| `unused` | The run returned an excerpt from it, but no published claim cites it. |
+| `unchosen` | The run's shortlist left it out. |
+| `no_timed_text` | It has no usable timed lines. |
+| `ready` | It has timed text. Used when there is no digest or run. |
+| `unchecked` | The scan reached its 1 GiB limit before this save. `partial` is then true. |
+
+`queue` lists capture rows in the same scope as `queued`, `waiting` or `failed`, with a `reason` such as `bot_check` or `rate_limited`. `pacer` says whether YouTube requests are paused. `coverage` exits 3 when the selection is empty or when any save is `omitted`, `no_timed_text` or `unchecked`, or a queue row is waiting, queued or failed.
+
+To act on the gaps, add `--include ITEM` for an `omitted` or `unused` save and `--retry ROW` for a failed queue row. Select up to 100 in total. Uoink first returns a preview with a `preview_id` and the reason it would skip anything. Run the same command with `--confirm PREVIEW_ID` to carry it out. If the selection changed in between, the answer is `stale_preview`. Run `coverage` again before you confirm another preview. A confirmed read returns saved passages in `evidence`. Each passage's `selection` is `question_terms` when it shares words with the research question, or `sample`. Reading passages never changes a report's claims. A confirmed retry puts the failed rows back on the normal paced queue, and that is the only step that can lead to network requests. Rows owned by a session or another research run stay with their owner.
+
+## Check quotes in a script
+
+```sh
+uoink verify-script draft.md --shelf Editing --text
+uoink verify-script --note note_05db097b9cb
+uoink verify-script - < draft.md
+```
+
+`verify-script` reads a UTF-8 file, standard input (`-`) or a saved note by ID, up to 100,000 characters. It checks each line against timed transcripts on the selected shelves and returns up to three `matches` with the title, the time, the surrounding context and a playback link. It reads only saved files. Quoted text is a `quote`. Other lines are a `claim`.
+
+Cite a time as `[02:10]`, `(02:10)`, `[ID 02:10]` or a range such as `[00:30-00:40]`, or paste a playback link with `t=`. A typed time has to fall inside the matched lines. A link may start up to two seconds earlier, as Uoink's own links do. Stage tags such as `[VO]` and `[B-roll]` are ignored.
+
+| `status` | Meaning |
+|---|---|
+| `exact` | The same words appear once, after case and punctuation are evened out. |
+| `approximate` | Similar words appear. Treat it as a lead. |
+| `ambiguous` | The words appear in more than one place. |
+| `missing` | No saved line matches. |
+| `redacted` | The line looks like it holds a credential, so Uoink didn't search it. |
+
+`flags` can include `uncited`, `unsupported`, `wrong_time`, `wrong_source`, `check_numbers_or_negation` and `incomplete_scan`. Every claim also gets `verify_claim`, since matching words can't show that a claim is true. Read the flags on exact matches too. An exact quote can still carry the wrong time. When `partial` is true, the scan stopped at its 1 GiB limit and later saves went unchecked. The command exits 3 when any line is not `exact` or carries a flag, which is normal for a first draft.
+
+## Compare videos from the same channel
+
+```sh
+uoink channels snapshot --shelf Editing
+uoink channels report --shelf Editing --text
+uoink channels timeline --video abcdefghijk --text
+uoink channels refresh --shelf Editing --limit 10
+```
+
+- `snapshot` records the views, title and thumbnail hash from each saved capture. Run it before the first report and again after new saves. Repeats skip unchanged evidence. It sends nothing.
+- `report` reads that history and compares videos. It sends nothing.
+- `timeline --video ID` lists one video's dated observations, newest first.
+- `refresh` is the only action that contacts YouTube. It checks public metadata for 10 videos per run by default, or one with `--video ID`. It uses your YouTube Data API key when one is configured, and the paced yt-dlp lookup otherwise. A failed API request never switches to reading the page. Hidden saves never reach YouTube. `--thumbnails` also downloads one thumbnail per video from YouTube's image host, which receives the video ID again.
+
+Follow `next_offset` with `--offset` until it is null. A quota limit or cooldown leaves `next_offset` at the first video still to check, so wait before you run the same page again. `snapshot` and `refresh` exit 3 when they skip a video, report an `issue` or are cancelled. Read `issues` and `skipped` even when `ok` is true.
+
+The report compares a video with 3 to 20 others from the same channel and format. Each peer contributes one observation. When the upload time and capture time zone are known, ages must be within 10% in hours. Otherwise the report estimates ages in calendar days (`estimate`). Estimates under seven days carry `uncertain`. If the newest observation lacks enough peers, `comparison_is_historical` marks an earlier comparison. The title and views belong to that observation. `latest_title`, `latest_views` and `latest_observed_at` describe the newer one. `local_title` records your own rename.
+
+An outlier has at least twice the median views of its peers. Uoink uses exact counts to decide, then rounds the displayed ratio down to two decimal places. A null `ratio` means there isn't enough evidence. A Short needs a Short tag or a `/shorts/` link. Other videos need a length over three minutes to confirm the format. A missing channel ID, an unconfirmed format or an estimated age of three days or less prevents an outlier label. For a ratio of 2 or more, `outlier_suppressed` and `suppression_reasons` explain why. A report that runs out of comparisons sets `comparison_limited`, keeps finished results and exits 3. Try a smaller shelf.
+
+Each report covers the first 1,000 videos in ID order. `changes` can list `title`, `local_title` (you renamed the save), `thumbnail` (two checked YouTube images differ) and `thumbnail_file` (two saved files differ, which can come from re-encoding alone). `creator_changed_count` counts only `title` and `thumbnail`. `caveats` repeats these limits in plain words. Opening labels describe the first 30 seconds of timed words, and comment questions come from saved comments only. Neither explains why a video did well.
+
+## Skip sponsor reads
+
+```sh
+uoink sponsors suggest abcdefghijk --text
+uoink sponsors add abcdefghijk --start 4 --end 10 --label Sponsor
+uoink sponsors count abcdefghijk --skip-sponsors
+uoink sponsors dismiss abcdefghijk --start 30 --end 55
+uoink sponsors restore abcdefghijk --start 30 --end 55
+uoink search "orbital" --skip-sponsors
+uoink cues abcdefghijk --skip-sponsors
+```
+
+A sponsor tag is a time range on a saved video or episode. Tags never edit the saved words. Chapters titled as a sponsor, ad or paid promotion count as ranges on their own. `suggest` returns lines that sound like a disclosure. A suggestion changes nothing until you add it, and it covers only the disclosure line, so set its real end first. `add` takes `--start` and `--end` in seconds and an optional `--label`. Adding the same range again is safe. `delete` takes the start and end of a range you added. `list` and `count` show `ranges` with `cue_count`, `word_count`, `excluded_cues` and `excluded_seconds`. Add `--skip-sponsors` to `count` to see what remains.
+
+If a chapter called “Ads - why they work” is part of the discussion, choose **Keep chapter** in Reader or use `dismiss` with the start and end from `list`. Use `--label` with its exact title if two chapters share the same times. `restore` turns automatic skipping back on for that range. Manual tags still apply. A change to the chapter title or timing ends the exception. `list` shows the old choice in `dismissed_chapters` with `active: false`. Use `restore` to clear it.
+
+If the chapter is missing (`chapter_not_found`) or several match (`ambiguous_chapter`), run `list` again and check the times and title. `range_not_found` means there is no matching manual tag to delete or chapter choice to restore.
+
+`--skip-sponsors` on `search`, `cues`, `pack` and `export`, and `skip_sponsors: true` on the `search_library`, `search_uoinks` and `search_clips` MCP tools, leave out any transcript line that overlaps a range. Times are not shifted. Filtered search answers add `excluded_cues`, `excluded_seconds`, `candidates_checked`, `skipped_items` and `candidates_truncated`, and omit pins. Treat the results as partial when `skipped_items` or `candidates_truncated` is above zero, even with no hits. `cues` refuses `--skip-sponsors` together with `--include-held`. Other reads, such as `get` and `get_transcript`, still return the original words.
+
+## Read the connected library
+
+The connected library shares saved text with another computer and a read-only phone over your own Tailscale network. Turn it on in Settings first. Each device needs Tailscale signed in to the same network. The computer that shares its library publishes its private `https://NAME.NETWORK.ts.net:8443` address with Tailscale Serve. Uoink never changes your Tailscale settings. Don't use Funnel, which makes the address public.
+
+```sh
+uoink search "tide tables" --connected --shelf Research --text
+uoink get abcdefghijk --connected --text
+uoink has https://youtu.be/abcdefghijk --connected
+```
+
+`--connected` on `search`, `get`, `has` and `check` reads the connected copy stored on this computer, so it works while the other computer is offline. A connected search needs every word to match, accepts up to 20 words and pages with `--offset`. `--shelf` and `--offset` work on `search` only with `--connected`. `has` and `check` mark connected matches with `connected: true`, and `local` says whether this computer has the same item. `get --connected` takes an item ID. Without setup, these commands return `disabled` and exit 1. `--skip-sponsors` stays local, so it can't be combined with `--connected`.
 
 ## Single-save results
 
@@ -573,8 +728,8 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 
 | Tool | Possible codes |
 |---|---|
-| `uoink_video` | `blocked`, `bot_check`, `busy`, `failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
-| `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed`, `x_login_wall` |
+| `uoink_video` | `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
+| `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed`, `x_login_wall` |
 | `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `parse_failed`, `rate_limited`, `save_failed`, `x_login_wall` |
 | `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_blocked`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `port_not_allowed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
 | `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
@@ -590,6 +745,7 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `blocked` | The source requires access it did not grant. Check the page in your own browser. |
 | `bot_check` | YouTube asked for a bot check. Retry after the reported cooldown, or back off if no wait is known. |
 | `busy` | Another capture or a storage lock prevented this save, or agents already have 4 page saves running. Try again later. |
+| `capture_policy_conflict` | The same video is already waiting with other captions-only, original-language or highlights options. Let it finish or cancel it, then save again. |
 | `disabled` | The owner switched off this capture type. Check the capture setting. |
 | `empty` | The note, image or post contains nothing to save. Supply content. |
 | `failed` | Read the message for the specific failure before submitting the call again. |
@@ -598,8 +754,10 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `host_blocked` | The site is on the blocked sites list in settings. Nothing was fetched. Remove it from that list to save it. |
 | `host_not_allowed` | Check the message. If saved site rules are unreadable, repair the settings file before retrying. Otherwise this capture requires a listed site. Agents keep to the list by default; the message names `agent_page_capture`, which the owner can set to `public` to let agents save any public page. In Settings > Capture > Sites Uoink works on, choose Any public site under Pages agents save. Choosing Listed sites only under Pages you save also limits agents. Or add the hostname in the dashboard under Settings > Capture > Sites Uoink works on. |
 | `invalid_arguments` | Correct the tool arguments, including base64 image data. |
+| `invalid_capture_options` | These video options can't be combined, or they need a single YouTube video. Highlights need a full save. |
 | `invalid_shelf` | Use a folder-safe name of 1–64 characters. Reserved device names such as CON are invalid. |
 | `invalid_url` | A link is missing or malformed. Supply the full URL. |
+| `live_stream` | Captions-only, original-language and highlights saves need a finished YouTube video. Save it after the stream ends. |
 | `media_requires_ffmpeg` | The media runtime is unavailable. Follow the platform instructions in the error. |
 | `network` | The connection failed or timed out (a page save stops after 45 seconds in all). Retry when the source is reachable. |
 | `not_found` | The source returned 404 or 410. Check whether the link still opens. |

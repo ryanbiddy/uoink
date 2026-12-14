@@ -351,7 +351,7 @@ def test_generic_light_preserves_stored_words_when_captions_disappear(helper, mo
     monkeypatch.setattr(server, "_extract_generic_transcript",
                         lambda meta: [{"start": 0, "end": 1, "text": "Archived words."}])
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
-    full = tools.call_tool("uoink_url", {"url": url})
+    full = tools.call_tool("uoink_url", {"url": url, "detail": "full"})
     assert full["ok"] and full["completeness"] == "complete"
     monkeypatch.setattr(server, "_capture_caption_entries", lambda *a, **kw: ([], None, None))
     monkeypatch.setattr(server, "_read_settings", lambda: {"asr_fallback_enabled": False})
@@ -496,8 +496,8 @@ def test_generic_light_stall_is_retryable(generic, monkeypatch, helper):
 
 @pytest.mark.parametrize("tool", ["uoink_video", "uoink_url"])
 @pytest.mark.parametrize("setting,explicit,expected", [
-    (None, None, "full"), ("light", None, "light"), ("light", "full", "full"),
-    ("full", "light", "light"), ("bogus", None, "full"),
+    (None, None, "light"), ("light", None, "light"), ("light", "full", "full"),
+    ("full", "light", "light"), ("bogus", None, "light"), ("full", None, "full"),
 ])
 def test_agent_video_detail(media, monkeypatch, tool, setting, explicit, expected):
     server.SETTINGS_PATH.write_text(json.dumps({"agent_default_detail": setting}), encoding="utf-8")
@@ -568,7 +568,7 @@ def test_overlapping_full_upgrade_owns_the_extraction_slot(helper, monkeypatch):
         assert owner.ok and owner.process_lock_held
 
 
-def test_dashboard_capture_ignores_agent_detail(media, monkeypatch):
+def test_dashboard_defaults_to_full_and_honors_explicit_light(media, monkeypatch):
     server.SETTINGS_PATH.write_text('{"agent_default_detail":"light"}', encoding="utf-8")
     handler = object.__new__(server.Handler)
     handler._send_json = lambda status, reply: (status, reply)
@@ -580,15 +580,18 @@ def test_dashboard_capture_ignores_agent_detail(media, monkeypatch):
         return save(*args, **kwargs)
 
     monkeypatch.setattr(server, "_run_extraction", record)
-    handler._handle_extract({"url": YT, "detail": "light"})
+    handler._handle_extract({"url": YT})
     assert modes == ["full"]
+    handler._handle_extract({"url": YT, "detail": "light"})
+    assert modes == ["full", "agent_light"]
     status, _ = handler._handle_extract({"url": YT, "long_video_mode": "agent_light"})
     assert status == 400
 
 
 def test_agent_detail_setting_on_upgrade():
     for stored in ({}, {"agent_default_detail": "invalid"}):
-        assert server._normalize_settings(stored)["agent_default_detail"] == "full"
+        assert server._normalize_settings(stored)["agent_default_detail"] == "light"
+    assert server._normalize_settings({"agent_default_detail": "full"})["agent_default_detail"] == "full"
     assert server._normalize_settings({"agent_default_detail": "light"})["agent_default_detail"] == "light"
 
 
@@ -656,7 +659,9 @@ def test_light_and_complete_stdio(stdio):
     listing = stdio.request(11, "tools/list")["result"]["tools"]
     schemas = {item["name"]: item["inputSchema"]["properties"] for item in listing}
     for name in ("uoink_video", "uoink_url"):
-        assert set(schemas[name]["detail"]["enum"]) == {"full", "light"}
+        assert set(schemas[name]["detail"]["enum"]) == {"full", "light", "captions"}
+        for policy in ("original_language", "highlights"):
+            assert schemas[name][policy]["type"] == "boolean"
     assert schemas["uoink_has"]["strict"]["type"] == "boolean"
     for request_id, extra, missing in [(12, {}, 0), (13, {"strict": True}, 1)]:
         args = {"urls": [YT], "complete_only": True, **extra}
@@ -746,7 +751,7 @@ def test_generic_video_transcript_facts(helper, tmp_path, monkeypatch, segments,
     monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Clip", "description": description})
     monkeypatch.setattr(server, "_extract_generic_transcript", lambda meta: segments)
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
-    result = tools.call_tool("uoink_url", {"url": PAGE})
+    result = tools.call_tool("uoink_url", {"url": PAGE, "detail": "full"})
     assert_saved_facts(result, PAGE, status, missing, tmp_path, monkeypatch)
 
 

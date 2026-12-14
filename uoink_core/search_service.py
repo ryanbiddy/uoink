@@ -38,7 +38,9 @@ def corpus_body_ranges(text):
 MODES = ("auto", "keyword", "semantic", "hybrid")
 MODE_SCHEMA = {"type": "string", "enum": list(MODES), "default": "auto",
                "description": "Auto uses hybrid when the local semantic index is ready, otherwise keyword."}
-META_FIELDS = ("search_mode", "requested_mode", "fallback_reason")
+META_FIELDS = ("search_mode", "requested_mode", "fallback_reason", "skip_sponsors",
+               "excluded_cues", "excluded_seconds", "skipped_items", "candidates_checked",
+               "candidates_truncated")
 CITATION_FIELDS = ("passage", "source_id", "passage_id", "span", "timestamp_seconds",
                    "passage_verified", "citation_reason")
 _COORDINATE_FIELDS = frozenset(("passage", "passage_id", "span", "timestamp_seconds",
@@ -171,29 +173,68 @@ def _hydrate(index, hits, *, clips_only=False):
     return result
 
 
+def redact_search_rows(index, rows):
+    from library_resources import LibraryReader
+    reader = LibraryReader(index, data_root=index._path.parent)
+    return [reader.redact_search_row(row) for row in rows]
+
+
 def search(index, query, *, mode="auto", limit=50, offset=0, filters=None,
-           source_types=None, source_id=None, clips_only=False, keyword, passages=True, match="forgiving"):
+           source_types=None, source_id=None, clips_only=False, keyword, passages=True, match="forgiving",
+           skip_sponsors=False):
     """Keyword callback accepts (limit, offset, match override) for existing contracts.
 
     Hybrid fuses 100 forgiving keyword and 100 semantic candidates with k=60.
     Counts describe that candidate pool. Exact titles retain the pass 1 guard.
     """
+    if not isinstance(skip_sponsors, bool):
+        raise ValueError("skip_sponsors must be true or false")
+    if skip_sponsors:
+        from uoink_core.sponsor_reads import SEARCH_CANDIDATES, SearchViews, filter_search_results
+        views = SearchViews(index)
     actual, reason = select_mode(index, mode, filters=filters)
     if not (query or "").strip():
         actual, reason = "keyword", None
+        if skip_sponsors:
+            # Browsing returns no snippets. Preserve the complete library and its paging.
+            return {**keyword(limit, offset, None), "search_mode": actual, "requested_mode": mode,
+                    "fallback_reason": reason, "skip_sponsors": True, "excluded_cues": 0,
+                    "excluded_seconds": 0, "skipped_items": 0, "candidates_checked": 0,
+                    "candidates_truncated": False}
+
+    def finish(result, passage_match):
+        if skip_sponsors:
+            result = filter_search_results(index, result, query, match=passage_match, views=views)
+        rows = result["results"]
+        if skip_sponsors or result["search_mode"] != "keyword":
+            rows = rows[offset:offset + limit]
+        if query and passages and not clips_only:
+            # Clean cues have no pending FTS content. Only unaffected items
+            # can still require hydration here.
+            rows = index._search_passages(rows, query, passage_match)
+        if skip_sponsors and (passages or clips_only):
+            rows = redact_search_rows(index, rows)
+        return {**result, "results": rows}
+
     if actual != "keyword":
         try:
             from index import _search_title_key
             from uoink_core.local_search import rrf_merge
-            hits = index._local_search.embedding_search(
-                query, limit=100, filters=filters, source_types=source_types,
-                source_id=source_id, clips_only=clips_only)
+            options = dict(limit=100, filters=filters, source_types=source_types,
+                           source_id=source_id, clips_only=clips_only)
+            hits = (views.embedding_search(index._local_search, query, **options) if skip_sponsors
+                    else index._local_search.embedding_search(query, **options))
             semantic = _hydrate(index, hits, clips_only=clips_only)
             key = "clip_id" if clips_only else "video_id"
             rows = {row[key]: row for row in semantic}
             ranking = [(row[key], -row["_score"]) for row in semantic]
+            if skip_sponsors:
+                views.truncated |= len(hits) >= 100
             if actual == "hybrid":
-                lexical = keyword(100, 0, "forgiving")["results"]
+                candidates = keyword(100, 0, "forgiving")
+                lexical = candidates["results"]
+                if skip_sponsors:
+                    views.truncated |= len(lexical) >= 100 or candidates.get("total", 0) > len(lexical)
                 for row in lexical:
                     if row[key] not in rows or (not rows[row[key]].get("passage_verified") and
                                                (row.get("passage_verified") or "_content" in row)):
@@ -203,16 +244,12 @@ def search(index, query, *, mode="auto", limit=50, offset=0, filters=None,
             ranking.sort(key=lambda pair: _search_title_key(rows[pair[0]].get("title") or "") != title_key)
             results = [{**rows[identity], "_score": -score, "_search_order": rank}
                        for rank, (identity, score) in enumerate(ranking)]
-            page = results[offset:offset + limit]
-            if passages and not clips_only:
-                page = index._search_passages(page, query, "forgiving")
-            return {"total": len(results), "results": page,
-                    "search_mode": actual, "requested_mode": mode, "fallback_reason": None}
+            return finish({"total": len(results), "results": results, "search_mode": actual,
+                           "requested_mode": mode, "fallback_reason": None}, "forgiving")
         except Exception:
             reason = "Semantic search is temporarily unavailable. Keyword search still works."
-    result = keyword(limit, offset, None)
-    rows = result["results"]
-    if query and passages and not clips_only:
-        rows = index._search_passages(rows, query, match)
-    return {**result, "results": rows,
-            "search_mode": "keyword", "requested_mode": mode, "fallback_reason": reason}
+    candidates = keyword(SEARCH_CANDIDATES, 0, None) if skip_sponsors else keyword(limit, offset, None)
+    if skip_sponsors and len(candidates["results"]) >= SEARCH_CANDIDATES:
+        # Clip and whole-item callbacks can have no exact count.
+        views.truncated = True
+    return finish({**candidates, "search_mode": "keyword", "requested_mode": mode, "fallback_reason": reason}, match)

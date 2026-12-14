@@ -326,7 +326,7 @@ const groups = {
         "/recent": () => jsonResponse({ ok: true, recent: [{ video_id: text.video_id,
           title: text.title, source_type: "x_thread", url: postUrl, folder: "/fixture/x-post-1" }] }),
         "/mcp/v1/tools/call": (_u, init) => {
-          assert.deepEqual(JSON.parse(init.body), { name: "get_uoink_corpus", arguments: { slug: "x-post-1" } });
+          assert.deepEqual(JSON.parse(init.body), { name: "get_uoink_corpus", arguments: { slug: "x-post-1", full: true } });
           return jsonResponse({ result: { structuredContent: { ok: true, corpus_md: "# Saved thread" } } });
         },
       } });

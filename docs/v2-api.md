@@ -17,6 +17,8 @@ All new endpoints use the same local-server auth model as v1:
 - All other endpoints in this document require `X-Uoink-Token: <token>`.
 - POST endpoints require `Content-Type: application/json`.
 - POST request bodies must be top-level JSON objects and remain under the existing 64 KB body limit.
+- `POST /workbench` (3.21) is the dashboard's owner-only action route. Besides the token it requires an `Origin` equal to the dashboard's own origin, and it accepts bodies up to 1 MiB.
+- The connected library's reader is a separate listener on `127.0.0.1:5386`. Tailscale Serve forwards your private address to it. It doesn't use `X-Uoink-Token`. See [connected-library.md](connected-library.md).
 
 Protocol/validation failures use non-200 HTTP status codes:
 
@@ -229,7 +231,7 @@ Fields:
 | `migration_pending` | boolean | `true` if the checkout contains a newer migration than the running helper opened. |
 | `last_successful_tick_at` | string or null | RFC 3339 UTC time of the last source-scheduler pass in which no feed poll failed; `null` before the first such pass. |
 | `transcription_worker` | object | Reports `running` while either slot is busy, `loaded` while a model stays warm, and `not_loaded` after both children exit. |
-| `heartbeat` | object | Scheduler heartbeat with separate stamps: `last_tick_completed_at` (a pass finished, any outcome), `last_successful_tick_at` (zero failed polls), `last_successful_poll_at`, `last_failed_poll_at` + `last_poll_error` (a failed poll never advances a success stamp), `last_ingest_completed_at` (an episode was published into the corpus by the watch pipeline), `last_tick` and `counts` tallies, `tick_interval_sec`, and `freshness` (`state` is `never` / `fresh` / `stale`, with `age_sec` since the last completed pass and the `stale_after_sec` bound). `uoink doctor` reports the same block and fails on `stale`. |
+| `heartbeat` | object | Scheduler heartbeat with separate stamps: `last_tick_completed_at` (a pass finished, any outcome), `last_successful_tick_at` (zero failed polls), `last_successful_poll_at`, `last_failed_poll_at` + `last_poll_error` (a failed poll never advances a success stamp), `last_ingest_completed_at` (an episode was published into the corpus by the watch pipeline), `last_tick` and `counts` tallies, `tick_interval_sec`, and `freshness` (`state` is `never` / `fresh` / `stale`, with `age_sec` since the last completed pass and the `stale_after_sec` bound). `uoink serve doctor` reports the same block and fails on `stale`. The offline `uoink doctor` doesn't contact the helper and marks its Scheduler row `skipped`. |
 | `whisperx_available` | boolean | Whether the Whisper transcription runtime can be imported. |
 | `whisper_model` | string | Normalized model selected in settings. |
 | `whisper_model_downloaded` | boolean | Whether the selected model's files are on this computer. It does not say whether a model is in memory; see `transcription_worker`. |
@@ -1189,8 +1191,10 @@ Query parameters:
 | `published_to` | string | no | Inclusive upper bound on the original publish date, `YYYY-MM-DD`. A `published_from` after `published_to` returns 400 with `state: "invalid_range"`. |
 | `limit` | integer | no | Defaults to 50. Clamped to 1-200. |
 | `offset` | integer | no | Defaults to 0. Must be 0 or greater. |
+| `skip_sponsors` | string | no | `true` or `false` (default). `true` leaves out transcript lines inside tagged sponsor reads. Any other value returns 400. |
 
 Filters combine with AND logic. With `q`, rows are ranked by FTS5 `bm25`; without `q`, rows sort by `yoinked_at DESC`.
+With `skip_sponsors=true`, the response adds the filtered search fields `skip_sponsors`, `excluded_cues`, `excluded_seconds`, `skipped_items`, `candidates_checked` and `candidates_truncated`.
 A publish-date bound uses keyword search (semantic and hybrid requests fall back with `fallback_reason`). Library rows carry `published_at` (`YYYY-MM-DD` or null), read from the stored `published_at` or yt-dlp `upload_date` (YYYYMMDD) or an RSS `pubDate`.
 
 Success response: HTTP 200
@@ -1229,6 +1233,7 @@ Success response: HTTP 200
 Behavior:
 
 - Results use the same enriched row shape as `/recent`.
+- Since 3.21 each row from `/recent` and `/memory/search` also carries `completeness` (`complete`, `partial`, `empty` or `unknown`) and `missing` (any of `transcript`, `body`, `thread`, `video`), read from the index. Items from the timed-cues search route `GET /api/cues/v1/items` carry the same two fields.
 - Soft-deleted rows are filtered out with `deleted_at IS NULL`.
 - `thumbnail_path` is an absolute local path. The extension loads it through token-gated `GET /file?path=<absolute-path>`.
 - The endpoint does not return corpus markdown; use MCP `get_uoink_corpus` or open the folder for the full corpus.

@@ -24,3 +24,8 @@ with server._YoinkHTTPServer(("127.0.0.1", server.PORT), server.Handler) as http
     finally:
         httpd.shutdown()
         worker.join(timeout=5)
+        assert not worker.is_alive()
+        # The startup check can still own a subprocess with its working
+        # directory in this profile. Let it finish before the parent cleans up.
+        assert server._diagnose_lock.acquire(timeout=7), "startup diagnostics did not finish"
+        server._diagnose_lock.release()

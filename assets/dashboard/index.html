@@ -3652,7 +3652,7 @@
     @media (max-width: 600px) {
       .activity-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
       .activity-row-actions .button:focus-visible { outline-offset: -2px !important; }
-      #pageCaptureSites:focus-visible, #agentPageCapture:focus-visible { outline-offset: -2px !important; }
+      #agentDefaultDetail:focus-visible, #pageCaptureSites:focus-visible, #agentPageCapture:focus-visible { outline-offset: -2px !important; }
       .activity-drawer { padding: 20px; }
     }
 
@@ -5820,6 +5820,11 @@
       .for-you-pod-card { flex: 0 0 auto; }
     }
   </style>
+  <link rel="stylesheet" href="/dashboard/workbench.css">
+  <script src="/dashboard/workbench.js" defer></script>
+  <script src="/dashboard/evidence.js" defer></script>
+  <script src="/dashboard/channel-history.js" defer></script>
+  <script src="/dashboard/connected-library.js" defer></script>
 </head>
 <body>
   <div class="app">
@@ -6150,6 +6155,7 @@
                   <div class="compute-indicator hidden" id="writingComputeIndicator">Generated using your Anthropic key (no agent)</div>
                   <div class="hidden" id="writingGenerateStatus" role="status" aria-live="polite"></div>
                   <div class="writing-output markdown-rendered" id="writingOutput"></div>
+                  <button type="button" class="hook-help-link study-check-draft" data-study-open="script" data-study-from="writing">Check quotes against saved transcripts</button>
                   <div class="generate-research-panel hidden" id="generateResearchPanel"></div>
                   <div class="warning-panel hidden" id="voiceWarningPanel">
                     <strong>Canned-phrase check</strong>
@@ -6328,7 +6334,9 @@
                 <button class="button primary hidden" type="button" id="libraryCaptureButton" disabled>Uoink it</button>
               </div>
               <p class="library-capture-note" id="libraryCaptureNote" role="status" aria-live="polite"></p>
+              <div id="libraryVideoOptions" data-video-options hidden></div>
               <p class="library-capture-note" id="librarySearchMode" role="status"></p>
+              <p class="library-capture-note" id="sponsorSearchStatus" role="status"></p>
             </div>
             <div class="library-kinds" id="libraryKinds" role="group" aria-label="Show">
               <button class="kind-chip" type="button" data-library-kind="" aria-pressed="true">All</button>
@@ -6361,6 +6369,10 @@
                 <select class="control video-facet" id="formatFilter" aria-label="Filter by format"><option value="">Format</option></select>
                 <select class="control video-facet" id="performanceFilter" aria-label="Filter by performance"><option value="">Performance</option></select>
                 <select class="control video-facet" id="lengthFilter" aria-label="Filter by length"><option value="">Length</option></select>
+                <select class="control" id="sponsorFilter" aria-label="Sponsor reads in search">
+                  <option value="">Include sponsor reads</option>
+                  <option value="skip">Skip tagged sponsor reads</option>
+                </select>
                 <input class="control" id="dateFrom" type="date" aria-label="Date from">
                 <input class="control" id="dateTo" type="date" aria-label="Date to">
               </div>
@@ -6382,7 +6394,7 @@
             <span id="resultSummary" aria-live="polite">Loading library...</span>
             <span class="library-count hidden" id="searchModeLabel" role="status"></span>
             <div class="library-filter-chips hidden" id="activeFilters" aria-live="polite"></div>
-            <span class="library-summary-actions"><button class="hook-help-link library-tidy-entry hidden" type="button" id="libraryTidyEntry" data-tidy-open title="Find shelves for the saves on Uncategorized">Tidy Uncategorized</button> <button class="hook-help-link hidden" type="button" id="librarySelectToggle" aria-pressed="false" title="Pick saves and move them to a shelf">Select</button> <span id="facetStatus" class="facet-status hidden" title="">?</span></span>
+            <span class="library-summary-actions"><button type="button" class="hook-help-link" data-study-open="connected">Connected library</button><button class="hook-help-link library-tidy-entry hidden" type="button" id="libraryTidyEntry" data-tidy-open title="Find shelves for the saves on Uncategorized">Tidy Uncategorized</button> <button class="hook-help-link hidden" type="button" id="librarySelectToggle" aria-pressed="false" title="Pick saves and move them to a shelf">Select</button> <span id="facetStatus" class="facet-status hidden" title="">?</span></span>
             <span class="health-legend" title="A row names its state in words; the dot only repeats it.">
               <span class="warn"><i></i>still working</span>
               <span class="fail"><i></i>needs attention</span>
@@ -6704,7 +6716,12 @@
               </div>
               <p class="soft-note" id="yoinkXCutOffStatus" role="status" aria-live="polite"></p>
             </div>
-            <article class="reader-doc" id="yoinkDetail" aria-label="Transcript"></article>
+            <div id="studyReaderTools" class="study-tools" hidden>
+                <button type="button" class="button ghost" data-study-open="highlights" hidden>View highlights</button>
+                <button type="button" class="button ghost" data-study-open="sponsors" hidden>Tag sponsor reads</button>
+                <button type="button" class="button ghost" data-study-open="script" data-study-from="note" hidden>Check quotes in this note</button>
+              </div>
+              <article class="reader-doc" id="yoinkDetail" aria-label="Transcript"></article>
             <details class="reader-section hidden" id="yoinkCommentsSection">
               <summary class="reader-section-title">Comments <span class="reader-section-meta" id="yoinkCommentsMeta"></span></summary>
               <div class="reader-section-body" id="yoinkComments"></div>
@@ -6731,6 +6748,11 @@
           <div class="page-head">
             <div><div class="eyebrow">Video deep research</div><h1 id="researchHeading">Ask a question. Follow the receipts.</h1>
               <p class="lede">Find talks and episodes, capture their transcripts, then give your AI the evidence.</p></div>
+          </div>
+          <div class="study-tools" aria-label="Check saved research" role="group">
+            <button type="button" class="button" data-study-open="coverage">Check coverage</button>
+            <button type="button" class="button" data-study-open="channels">Compare channels</button>
+            <button type="button" class="button ghost" data-study-open="script">Check a script</button>
           </div>
           <form class="research-form" id="researchForm">
             <label for="researchQuestion">Research question</label>
@@ -6822,6 +6844,7 @@
               <button class="button primary" type="button" id="universalCaptureButton" disabled>Uoink it</button>
               <button class="button permission-hidden" type="button" id="universalCaptureAllow" aria-describedby="universalCaptureNote">Allow</button>
             </div>
+            <div id="sourceVideoOptions" data-video-options hidden></div>
             <p class="universal-capture-note" id="universalCaptureNote">Detection runs as you paste. Nothing gets captured until you click Uoink it.</p>
           </div>
           <!-- Phase 3: Standing subscriptions panel -->
@@ -7211,6 +7234,18 @@
             </div>
 
             <div class="setting-block">
+              <h2>Videos agents save</h2>
+              <div class="field-group">
+                <label for="agentDefaultDetail">Default for AI tools and the CLI</label>
+                <select class="field" id="agentDefaultDetail" aria-describedby="agentDefaultDetailHelp agentDefaultDetailSaveStatus">
+                  <option value="light">Light save</option>
+                  <option value="full">Full save</option>
+                </select>
+                <p class="setting-copy" id="agentDefaultDetailHelp">Light saves keep the transcript and up to 20 top comments when available. Choose Full for screenshots and more comments. You can choose a different option for any save.</p>
+                <div class="setting-feedback"><span class="setting-status" id="agentDefaultDetailSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="agentDefaultDetailSaveRetry" type="button" data-setting-retry="agentDefaultDetail">Retry save</button></div>
+              </div>
+            </div>
+            <div class="setting-block">
               <h2>Sites Uoink works on</h2>
               <div class="field-group">
                 <label for="pageCaptureSites">Pages you save</label>
@@ -7438,6 +7473,11 @@
           <section class="settings-section" id="settings-library" aria-labelledby="settingsLibraryTitle">
           <h2 class="settings-section-title" id="settingsLibraryTitle" tabindex="-1">Library and export</h2>
           <div class="settings-grid">
+            <div class="setting-block" id="settings-connected-library">
+              <h2>Connected library</h2>
+              <p class="setting-copy">Search two computers together and open saved text on your phone. Each device needs Tailscale. Sharing starts only when you turn it on and pair a device.</p>
+              <button type="button" class="button" data-study-open="devices">Manage devices</button>
+            </div>
             <div class="setting-block library-health" id="settings-library-health">
               <h2>Library health</h2>
               <p class="setting-copy">Repairs for saves that came in without everything. Each one starts only when you start it.</p>
@@ -7661,6 +7701,11 @@
           <section class="settings-section" id="settings-app" aria-labelledby="settingsAppTitle">
           <h2 class="settings-section-title" id="settingsAppTitle" tabindex="-1">App</h2>
           <div class="settings-grid">
+            <div class="setting-block" id="settings-doctor">
+              <h2>Check this computer</h2>
+              <p class="setting-copy">Check the app, its save folder and the capture queue. You can see what needs attention before a long run.</p>
+              <button type="button" class="button" data-study-open="doctor">Run checks</button>
+            </div>
             <div class="setting-block" id="settings-appearance">
               <h2>Appearance</h2>
               <div class="inline-row">
@@ -7928,6 +7973,14 @@
       </div>
     </div>
   </div>
+  <dialog id="study" aria-labelledby="studyTitle">
+    <header class="study-header">
+      <div><p id="studyContext" class="eyebrow"></p><h2 id="studyTitle" tabindex="-1"></h2></div>
+      <button class="button ghost" id="studyClose" type="button" aria-label="Close window">Close</button>
+    </header>
+    <p id="studyStatus" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+    <div id="studyContent"></div>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/dashboard/qrcode.js"></script>
@@ -7970,6 +8023,7 @@
         length: "",
         date_from: "",
         date_to: "",
+        skip_sponsors: "",
         sort: "newest",
         match: "strict",
         // Re-haul type chips: "" (All), videos, posts, notes, podcasts.
@@ -8277,6 +8331,8 @@
       helperOfflineFix: document.getElementById("helperOfflineFix"),
       librarySplit: document.getElementById("librarySplit"),
       sidebarTopics: document.getElementById("sidebarTopics"),
+      libraryVideoOptions: document.getElementById("libraryVideoOptions"),
+      sourceVideoOptions: document.getElementById("sourceVideoOptions"),
       libraryCaptureButton: document.getElementById("libraryCaptureButton"),
       libraryCaptureNote: document.getElementById("libraryCaptureNote"),
       libraryKinds: document.getElementById("libraryKinds"),
@@ -8328,6 +8384,8 @@
       lengthFilter: document.getElementById("lengthFilter"),
       dateFrom: document.getElementById("dateFrom"),
       dateTo: document.getElementById("dateTo"),
+      sponsorFilter: document.getElementById("sponsorFilter"),
+      sponsorSearchStatus: document.getElementById("sponsorSearchStatus"),
       dateRangeError: document.getElementById("dateRangeError"),
       sortFilter: document.getElementById("sortFilter"),
       matchFilter: document.getElementById("matchFilter"),
@@ -10387,6 +10445,7 @@
       els.yoinkOpenFolder.disabled = !hasRow || !folderPathOf(row);
       els.yoinkOpenMarkdown.disabled = !hasRow || !videoIdOf(row);
       els.yoinkRetryCapture.disabled = !hasRow || !videoIdOf(row) || isNote;
+      document.getElementById("studyReaderTools")?.showFor?.(row, sidecar, isNote);
       els.yoinkEvidence.disabled = !hasRow || !evidenceVideoIdOf(row, sidecar);
       renderYoinkWriteFrom();
       document.getElementById("yoinkRestoreTranscript").hidden = !hasRow || !sidecar.transcript_backup;
@@ -13721,6 +13780,7 @@
       universalState.canonical = "";
       universalState.label = "";
       universalState.lastRaw = null;
+      els.sourceVideoOptions?.showFor?.(null);
       setUniversalAllowHost("");
       setCaptureChip("empty", "Paste a link");
       if (els.universalCaptureButton) els.universalCaptureButton.disabled = true;
@@ -13733,6 +13793,7 @@
     function applyDetection(result) {
       const supported = Boolean(result && result.ok && result.endpoint);
       universalState.source = result && result.source;
+      els.sourceVideoOptions?.showFor?.(supported ? result : null);
       universalState.endpoint = supported ? result.endpoint : null;
       universalState.payloadKey = supported ? (result.payload_key || "url") : null;
       universalState.canonical = (result && result.canonical) || "";
@@ -13833,6 +13894,7 @@
       if (!url) return;
       const body = {};
       body[universalState.payloadKey || "url"] = url;
+      Object.assign(body, els.sourceVideoOptions?.selection?.());
       // /extract and /playlist/start expect an interval; the others ignore it.
       if (universalState.endpoint === "/extract" || universalState.endpoint === "/playlist/start") {
         body.interval = dashboardScreenshotInterval();
@@ -15833,6 +15895,7 @@
       const params = new URLSearchParams();
       const q = state.filters.q.trim();
       if (q) params.set("q", q);
+      if (q && state.filters.skip_sponsors === "skip") params.set("skip_sponsors", "true");
       if (state.filters.platform) params.set("platform", state.filters.platform);
       if (state.filters.source_type) params.set("source_type", state.filters.source_type);
       if (state.filters.author) params.set("author", state.filters.author);
@@ -15871,10 +15934,12 @@
         length: "Length",
         date_from: "From",
         date_to: "To",
+        skip_sponsors: "Sponsor reads",
       })[key] || key;
     }
 
     function libraryFilterValue(key, value) {
+      if (key === "skip_sponsors") return "Skip in search";
       if (["platform", "source_type", "author", "topic", "hook_type", "format", "performance", "length"].includes(key)) {
         return facetLabelForValue(key, value);
       }
@@ -15884,7 +15949,7 @@
     // Everything inside the Filters disclosure; its badge counts these.
     const ADVANCED_LIBRARY_FILTER_KEYS = new Set([
       "platform", "source_type", "author", "topic",
-      "hook_type", "format", "performance", "length", "date_from", "date_to",
+      "hook_type", "format", "performance", "length", "date_from", "date_to", "skip_sponsors",
     ]);
 
     // The type and availability chips show their own state.
@@ -15926,6 +15991,7 @@
         length: els.lengthFilter,
         date_from: els.dateFrom,
         date_to: els.dateTo,
+        skip_sponsors: els.sponsorFilter,
       })[key] || null;
     }
 
@@ -16056,7 +16122,8 @@
       [els.searchInput, els.platformFilter, els.sourceTypeFilter, els.channelFilter, els.topicFilter, els.hookFilter, els.formatFilter, els.performanceFilter, els.lengthFilter, els.dateFrom, els.dateTo].forEach((el) => { el.value = ""; });
       els.sortFilter.value = "newest";
       els.matchFilter.value = "strict";
-      state.filters = { q: "", platform: "", source_type: "", author: "", topic: "", hook_type: "", format: "", performance: "", length: "", date_from: "", date_to: "", sort: "newest", match: "strict", kind: "", availability: "" };
+      if (els.sponsorFilter) els.sponsorFilter.value = "";
+      state.filters = { q: "", platform: "", source_type: "", author: "", topic: "", hook_type: "", format: "", performance: "", length: "", date_from: "", date_to: "", skip_sponsors: "", sort: "newest", match: "strict", kind: "", availability: "" };
       setLibraryDateError("");
       els.libraryMoreFilters.removeAttribute("open");
       resetLibraryCapture();
@@ -16180,6 +16247,7 @@
       }
       setLibraryDateError("");
       els.resultSummary.textContent = "Loading library...";
+      if (els.sponsorSearchStatus) els.sponsorSearchStatus.textContent = "";
       try {
         if (jobs && (!state.jobsLoaded || reset)) {
           await refreshJobs();
@@ -16194,6 +16262,14 @@
         if (params.get("q") && params.get("match") === "strict") params.set("mode", "keyword");
         const data = await authFetch(`/memory/search?${params.toString()}`);
         if (request !== state.libraryRequest) return;
+        if (params.has("skip_sponsors")) {
+          if (data.skip_sponsors !== true) throw new Error("Update Uoink to skip tagged sponsor reads.");
+          const count = Number(data.excluded_cues) || 0;
+          const partial = data.skipped_items || data.candidates_truncated;
+          if (els.sponsorSearchStatus) els.sponsorSearchStatus.textContent =
+            (partial ? "Partial results. " : "") + count + " tagged " + (count === 1 ? "line" : "lines") +
+            " skipped. Reader keeps the full transcript." + (partial ? " Try a narrower search." : "");
+        }
         const actualMode = data.search_mode || "keyword";
         if (!reset && state.searchMode && actualMode !== state.searchMode) {
           state.loading = false;
@@ -16659,6 +16735,7 @@
       const btn = els.libraryCaptureButton;
       if (!btn) return;
       const detected = libraryCapture.detected;
+      els.libraryVideoOptions?.showFor?.(detected);
       const linkInBox = Boolean(libraryCapture.raw);
       const ready = Boolean(detected && detected.ok && detected.endpoint);
       btn.classList.toggle("hidden", !linkInBox || Boolean(detected && !ready));
@@ -16733,7 +16810,7 @@
         ? time : `${when.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
     }
 
-    async function startLibraryCapture() {
+    async function startLibraryCapture(retryOptions) {
       const raw = String(els.searchInput.value || "").trim();
       if (!looksLikeLink(raw)) return;
       if (libraryCapture.timer) {
@@ -16745,9 +16822,10 @@
       if (!detected || !detected.ok || !detected.endpoint) return;
       if (String(els.searchInput.value || "").trim() !== raw) return;
       const url = detected.canonical || raw;
+      const options = retryOptions || els.libraryVideoOptions?.selection?.();
       els.searchInput.value = "";
       resetLibraryCapture();
-      await runLibraryCapture(detected, url);
+      await runLibraryCapture(detected, url, options);
     }
 
     // The video half of an X post in the Library box: its own row, sent to
@@ -16757,12 +16835,14 @@
         source: "x_video", platform: detected.platform || "" };
     }
 
-    async function runLibraryCapture(detected, url) {
+    async function runLibraryCapture(detected, url, options) {
       const body = { [detected.payload_key || "url"]: url };
+      if (detected.endpoint === "/extract") Object.assign(body, options);
       if (detected.endpoint === "/extract" || detected.endpoint === "/playlist/start") body.interval = dashboardScreenshotInterval();
       const isXText = detected.source === "x_video" && detected.endpoint === "/extract/x";
       const run = {
         id: `run${++libraryCapture.runs}`,
+        options,
         url,
         label: detected.label || "Link",
         source: detected.source || "",
@@ -16898,13 +16978,18 @@
     // failed job steps aside for the fresh capture (Activity keeps it).
     function retryLibraryCapture(url, key = "") {
       if (!url) return;
+      const run = (state.libraryRuns || []).find((item) => item.id === key);
+      const previous = (state.jobs || []).find((job) => "job:" + job.id === key);
+      const mode = previous?.requested_long_video_mode || previous?.long_video_mode;
+      let options = run?.options;
+      if (!options && mode) options = mode === "agent_light" ? {detail:"light"} : {long_video_mode:mode};
       if (key) {
         dropLibraryCaptureRow(key);
         if (key.startsWith("job:")) state.libraryDismissed.add(key);
       }
       els.searchInput.value = url;
       syncLibraryBox();
-      startLibraryCapture();
+      startLibraryCapture(options);
     }
 
     function urlHostname(value) {
@@ -18995,7 +19080,11 @@
       document.getElementById("removeCaptureFailure").disabled = state.activityActionBusy;
       const raw = row.error_detail || row.last_error || row.error || "";
       const phase = row.failure_phase || row.current_video_phase || row.phase || "";
-      const actions = (url && shouldOfferChunkedRetry(raw, phase) ? '<button class="button ghost" type="button" data-activity-retry-mode="lite">Retry, captions only</button>' : "");
+      const prior = row.requested_long_video_mode || row.long_video_mode || "";
+      const youtube = /^(?:https?:\/\/)?(?:[a-z]+\.)?(?:youtube\.com|youtu\.be)\//i.test(url);
+      const actions = !url || !shouldOfferChunkedRetry(raw, phase) || prior.startsWith("save_") ? ""
+        : youtube ? '<button class="button ghost" type="button" data-activity-retry-mode="captions">Retry, captions only</button>'
+        : '<button class="button ghost" type="button" data-activity-retry-mode="lite">Retry with fewer screenshots</button>';
       const alternates = document.getElementById("captureFailureAlternateActions");
       // Leave focused buttons in place when an unrelated stream event arrives.
       if (alternates.innerHTML !== actions) alternates.innerHTML = actions;
@@ -19059,7 +19148,10 @@
           const body = { [detected.payload_key || "url"]: detected.canonical || url };
           if (["/extract", "/playlist/start"].includes(endpoint)) {
             body.interval = mode === "lite" ? 120 : (entry.pending && entry.pending.interval_seconds) || 30;
-            body.long_video_mode = mode === "lite" ? "lite" : entry.row.long_video_mode || "full";
+            const prior = entry.row.requested_long_video_mode || entry.row.long_video_mode || "full";
+            if (mode === "captions") body.detail = "captions";
+            else if (!mode && prior === "agent_light") body.detail = "light";
+            else body.long_video_mode = mode === "lite" ? "lite" : prior;
           }
           // An alternate retry replaces the scheduled attempt, so it cannot
           // start a second copy while the explicit request is in progress.
@@ -21897,6 +21989,7 @@
       sourceAvailabilityToggle: ["source_availability_check_enabled", true],
       fxtwitterToggle: ["fxtwitter_enrichment_enabled", false],
       fxtwitterThreadToggle: ["fxtwitter_thread_lookup", false],
+      agentDefaultDetail: ["agent_default_detail", "light"],
       pageCaptureSites: ["page_capture_sites", "public"],
       agentPageCapture: ["agent_page_capture", "listed"],
       rediscoverShelvesToggle: ["rediscover_shelves_enabled", true],
@@ -23543,10 +23636,10 @@
           method: "POST",
           body: JSON.stringify({ url, interval: 120, long_video_mode: "lite" }),
         });
-        showToast("Retry queued for captions only.");
+        showToast("Retry queued with fewer screenshots.");
         refreshActivity();
       } catch (err) {
-        showToast("Couldn't queue the captions-only retry.");
+        showToast("Couldn't queue the retry.");
       }
     }
 
@@ -24015,6 +24108,7 @@
         state.filters.length = els.lengthFilter.value;
         state.filters.date_from = els.dateFrom.value;
         state.filters.date_to = els.dateTo.value;
+        state.filters.skip_sponsors = els.sponsorFilter?.value || "";
         state.filters.sort = els.sortFilter.value;
         state.filters.match = els.matchFilter.value || "strict";
         updateVideoFacetVisibility();
@@ -24022,7 +24116,7 @@
         state.libraryResetPending = true;
         reload();
       };
-      [els.platformFilter, els.sourceTypeFilter, els.channelFilter, els.topicFilter, els.hookFilter, els.formatFilter, els.performanceFilter, els.lengthFilter, els.dateFrom, els.dateTo, els.sortFilter, els.matchFilter].forEach((el) => {
+      [els.platformFilter, els.sourceTypeFilter, els.channelFilter, els.topicFilter, els.hookFilter, els.formatFilter, els.performanceFilter, els.lengthFilter, els.dateFrom, els.dateTo, els.sortFilter, els.matchFilter, els.sponsorFilter].filter(Boolean).forEach((el) => {
         el.addEventListener(el.tagName === "INPUT" ? "input" : "change", invalidateAndReload);
       });
       // Re-haul: the one box searches or, holding a link, offers to capture
@@ -24037,7 +24131,7 @@
         startLibraryCapture();
       });
       bindSearchPlaceholderFit();
-      if (els.libraryCaptureButton) els.libraryCaptureButton.addEventListener("click", startLibraryCapture);
+      if (els.libraryCaptureButton) els.libraryCaptureButton.addEventListener("click", () => startLibraryCapture());
       els.yoinkCopyMarkdown.addEventListener("click", () => copySelectedMarkdown());
       els.yoinkSendClaude.addEventListener("click", () => copySelectedMarkdown({ openClaude: true }));
       document.getElementById("clearFilters").addEventListener("click", resetLibraryFilters);

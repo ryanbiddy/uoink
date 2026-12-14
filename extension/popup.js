@@ -1021,7 +1021,7 @@ async function copyCaptureMarkdown(row, button, destination = null) {
     if (slug) {
       const res = await UoinkUI.authedJson("/mcp/v1/tools/call", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug } }),
+        body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug, full: true } }),
       });
       const data = res?.result?.structuredContent;
       markdown = data?.ok ? data.corpus_md : "";

@@ -85,7 +85,7 @@ const groups = {
       const send = button(tools, "Send to ChatGPT");
       assert.ok(send, "Send to ChatGPT is a reachable native button");
       send.click(); await settle();
-      assert.deepEqual(calls, [{ name: "get_uoink_corpus", arguments: { slug: "saved-video" } }]);
+      assert.deepEqual(calls, [{ name: "get_uoink_corpus", arguments: { slug: "saved-video", full: true } }]);
       if (outcome === "success") {
         assert.equal(env.clipboard.at(-1), "# This saved video");
         assert.equal(env.tabsCreated.at(-1).url, "https://chatgpt.com/");

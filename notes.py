@@ -123,6 +123,19 @@ def build_note(text: str, title: str | None = None,
     }
 
 
+def saved_text(idx, item_id: str, *, storage_root) -> str | None:
+    """The user's text alone, without the export title, date or attribution."""
+    from uoink_core.storage import read_checked_json
+    row = idx.get_yoink(item_id) if idx else None
+    if not row or row.get("source_type") != SOURCE_TYPE or row.get("deleted_at"):
+        return None
+    try:
+        data = read_checked_json(storage_root, Path(row["sidecar_path"]))
+        return data["note"] if isinstance(data, dict) and isinstance(data.get("note"), str) else None
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        return None
+
+
 def compute_note_health(sidecar: dict) -> dict:
     """Check actual note text; type tags and fixture markers are not content."""
     def has_text(value):

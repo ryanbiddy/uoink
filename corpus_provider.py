@@ -148,12 +148,17 @@ class UoinkCorpusProvider:
             state = "no_matches"
         else:
             state = "empty_corpus"
+        items = [
+            self._item_ref(dict(row), search_details=request.search_details and bool(request.q))
+            for row in podcasts.repair_corpus_titles(
+                self.idx, result.get("results") or [], data_root=self.data_root)
+        ]
+        # Existing v1 readers (including Writer) require the original exact keys.
+        if request.search_details:
+            from library_lookup import add_search_completeness
+            add_search_completeness(self.idx, items, key="id")
         return {
-            "items": [
-                self._item_ref(dict(row), search_details=request.search_details and bool(request.q))
-                for row in podcasts.repair_corpus_titles(
-                    self.idx, result.get("results") or [], data_root=self.data_root)
-            ],
+            "items": items,
             **({key: result[key] for key in ("search_mode", "requested_mode", "fallback_reason") if key in result} if request.search_details else {}),
             "page": {
                 "state": state,

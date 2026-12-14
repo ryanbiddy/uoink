@@ -67,7 +67,8 @@ def test_url_uses_handler_status(monkeypatch, helper, http_status, code):
     assert result["code"] == code and result["retryable"] is (http_status == 429)
 
 
-def test_video_uses_exception_class(helper, monkeypatch):
+@pytest.mark.parametrize("options", [{}, {"detail":"light"}, {"detail":"full"}])
+def test_video_uses_exception_class(helper, monkeypatch, options):
     from contextlib import nullcontext
     from types import SimpleNamespace
     import server
@@ -76,10 +77,11 @@ def test_video_uses_exception_class(helper, monkeypatch):
     monkeypatch.setattr(server, "_manual_extraction_ownership", lambda _: nullcontext(owner))
     monkeypatch.setattr(server, "_record_single_extract_job", lambda *a, **kw: None)
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
-    def timeout(_):
+    def timeout(_, *, light=False):
+        assert light is (options.get("detail") != "full")
         raise TimeoutError("fixture")
     monkeypatch.setattr(server, "_fetch_metadata", timeout)
-    result = tools.call_tool("uoink_video", {"url": YT})
+    result = tools.call_tool("uoink_video", {"url": YT, **options})
     assert result["code"] == "network" and result["retryable"]
 
 
@@ -90,20 +92,34 @@ def test_video_schema_requires_failure_detail_or_completed_capture(payload):
         jsonschema.validate(payload, tools.OUTPUT_SCHEMAS["uoink_video"])
 
 
-@pytest.mark.parametrize("resave", [False, True])
-def test_generic_index_write_failure_is_a_failed_save(helper, monkeypatch, resave):
+# A light save reuses an existing complete item without a new upsert. Keep
+# the original full re-save check and exercise both ways to make a light save.
+@pytest.mark.parametrize("options,resave", [
+    ({"detail":"full"}, False), ({"detail":"full"}, True), ({}, False), ({"detail":"light"}, False),
+])
+def test_generic_index_write_failure_is_a_failed_save(helper, monkeypatch, options, resave):
     import server
-    monkeypatch.setattr(server, "_fetch_metadata", lambda _: {"title": "Fixture clip"})
-    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+    attempts = []
+    def metadata(_, *, light=False):
+        assert light is (options.get("detail") != "full")
+        return {"title": "Fixture clip"}
 
+    monkeypatch.setattr(server, "_fetch_metadata", metadata)
+    monkeypatch.setattr(server, "_capture_caption_entries",
+                        lambda *a, **kw: ([(0, 4, "Spoken line.")], "manual", None))
+    monkeypatch.setattr(server, "_light_comments", lambda *a, **kw: [])
+    monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
+    request = {"url": PAGE, **options}
     if resave:
-        assert tools.call_tool("uoink_url", {"url": PAGE})["ok"]
+        assert tools.call_tool("uoink_url", request)["ok"]
 
     def locked(*args, **kwargs):
+        attempts.append(True)
         raise sqlite3.OperationalError("fixture index is locked")
 
     monkeypatch.setattr(helper, "upsert_yoink", locked)
-    result = tools.call_tool("uoink_url", {"url": PAGE})
+    result = tools.call_tool("uoink_url", request)
+    assert attempts
     assert result["ok"] is False and result["code"] == "save_failed"
     assert all(result[field] is None for field in ("item_id", "title", "shelf", "source_type"))
 

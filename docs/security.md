@@ -107,8 +107,8 @@ other diagnostic errors still affect it. The dashboard's Settings > Local app st
 Anthropic key checks; key status still appears in the dashboard's own key
 section, which reads authenticated `/settings`.
 
-The local `uoink doctor` / `--doctor` console report keeps its detailed
-diagnostics: output and index paths, tool versions, probe and credential-store
+Use `uoink doctor` for a local setup check. The detailed `uoink serve doctor`
+report (`--doctor`) includes output and index paths, tool versions, probe and credential-store
 errors, migration details and Anthropic key status. HTTP callers always get
 the redacted form, including callers with a token or query parameters asking
 for console details.

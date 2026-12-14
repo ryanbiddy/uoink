@@ -1,6 +1,7 @@
 // Offline Library search and timestamp navigation in the shipped dashboard.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { dashboardAsset } from "./dashboard_assets.mjs";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +33,7 @@ const rows = [
   author: "Space Research", yoinked_at: `2026-11-0${i + 1}T12:00:00Z`,
   passage_verified: true, passage: { text: i === 2 ? "A rover detects an asteroid." : quote, start: row.timestamp_seconds },
   source_url: `https://www.youtube.com/watch?v=${row.video_id}`, has_transcript: true, transcript_source: "captions" }));
-const browser = await playwright.chromium.launch({ headless: true });
+const browser = await playwright.chromium.launch({ headless: true, args: ["--disable-gpu"] });
 const errors = [];
 const remote = [];
 let combinations = 0;
@@ -50,9 +51,8 @@ try {
         return route.abort();
       }
       if (url.pathname === "/dashboard") return route.fulfill({ contentType: "text/html", body: html });
-      if (url.pathname === "/dashboard/qrcode.js") return route.fulfill({
-        contentType: "application/javascript", body: readFileSync(resolve(root, "assets/dashboard/qrcode.js")),
-      });
+      const asset = dashboardAsset(url.pathname);
+      if (asset) return route.fulfill(asset);
       if (url.pathname.startsWith("/brand/fonts/")) return route.fulfill({ contentType: "font/woff", body: readFileSync(resolve(root, "assets/brand/fonts", basename(url.pathname))) });
       let body = { ok: true, token: "fixture", jobs: [], pending: [] };
       if (url.pathname === "/writing/style-anchors") {

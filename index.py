@@ -1637,7 +1637,7 @@ class Index:
     @uoink_usage.search(query_arg="query")
     def search_mode(self, query: str, limit: int = 50, *, mode="auto", offset=0,
                     match="forgiving", filters=None, clips_only=False, video_id=None,
-                    source_types=None, keyword=None, passages=True) -> dict:
+                    source_types=None, keyword=None, passages=True, skip_sponsors=False) -> dict:
         from uoink_core.search_service import search
         filters = dict(filters or {})
         # An unset availability filter must not reach the semantic engine's
@@ -1659,13 +1659,14 @@ class Index:
                                                      match=override or match, passages=False, **filters)
         return search(self, query, mode=mode, limit=limit, offset=offset, filters=filters,
                       source_types=source_types, source_id=video_id,
-                      clips_only=clips_only, keyword=keyword, passages=passages, match=match)
+                      clips_only=clips_only, keyword=keyword, passages=passages, match=match,
+                      skip_sponsors=skip_sponsors)
 
-    def search_embedding(self, query: str, limit: int = 10, **filters) -> dict:
-        return self.search_mode(query, limit, mode="semantic", filters=filters)
+    def search_embedding(self, query: str, limit: int = 10, *, skip_sponsors=False, **filters) -> dict:
+        return self.search_mode(query, limit, mode="semantic", filters=filters, skip_sponsors=skip_sponsors)
 
-    def search_hybrid(self, query: str, limit: int = 10, **filters) -> dict:
-        return self.search_mode(query, limit, mode="hybrid", filters=filters)
+    def search_hybrid(self, query: str, limit: int = 10, *, skip_sponsors=False, **filters) -> dict:
+        return self.search_mode(query, limit, mode="hybrid", filters=filters, skip_sponsors=skip_sponsors)
 
     def _claim_capture_publication(self, db):
         pending_id = getattr(self._capture_writer, "pending_id", None)
@@ -1702,10 +1703,16 @@ class Index:
     @staticmethod
     def add_pending_shelf(db, pending_id, url, detail, *, preserve_light=False):
         from shelf_router import current_capture_shelf
+        from uoink_core.capture_options import CaptureOptions
+        options = CaptureOptions.from_mode(detail)
+        row = db.execute("SELECT long_video_mode,detail FROM pending_yoinks WHERE pending_id=?",
+                         (pending_id,)).fetchone()
+        if row:
+            options.check_join(row)
         shelf = current_capture_shelf(url)
         if shelf:
             Index.remember_pending_shelf(db, pending_id, shelf)
-        if detail != "agent_light" and not preserve_light:
+        if not options.special and detail != "agent_light" and not preserve_light:
             db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=? WHERE pending_id=? "
                        "AND (detail='light' OR long_video_mode='agent_light')", (detail, pending_id))
 
@@ -3730,6 +3737,11 @@ class Index:
                 (url, int(interval or 30), _now_iso(), retry_after,
                  str(long_video_mode or "full"), url, json.dumps({"require_transcript": True}) if require_transcript else None),
             )
+            from uoink_core.capture_options import CaptureOptions
+            options = CaptureOptions.from_mode(long_video_mode)
+            if options.special:
+                self._conn.execute("UPDATE pending_yoinks SET source='youtube_video',detail=? WHERE pending_id=?",
+                                   (options.detail, cur.lastrowid))
             self.add_pending_shelf(self._conn, cur.lastrowid, url, long_video_mode)
             self._conn.commit()
             return cur.lastrowid

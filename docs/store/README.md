@@ -1,11 +1,11 @@
-# Uoink 3.20.0 store submission
+# Uoink 3.21.0 store submission
 
 Start with [SUBMIT-NOW.md](SUBMIT-NOW.md). The owner creates the developer account,
 pays the fee, uploads the zip and submits it.
 
-The package and form answers are prepared. Submission still needs the draft
-item ID in the released helper, current screenshots, and a published Limited
-Use statement. See [SUBMISSION-CHECKLIST.md](SUBMISSION-CHECKLIST.md).
+For an update, use the existing listing. Confirm the setup tab links to the
+published installers, check the screenshots against the new app and verify the
+privacy disclosure. See [SUBMISSION-CHECKLIST.md](SUBMISSION-CHECKLIST.md).
 
 - [Listing fields](listing.md)
 - [Permission justifications](permissions-justification.md)

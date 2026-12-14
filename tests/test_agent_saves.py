@@ -69,14 +69,17 @@ def test_bad_shelf_precedes_extraction(name, helper, monkeypatch):
     assert tools.call_tool(name, {"url": PAGE, "shelf": "CON"})["code"] == "invalid_shelf"
 
 
-def test_generic_url_can_replace_a_hand_shelf(helper, monkeypatch):
-    monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Fixture clip"})
+@pytest.mark.parametrize("options", [{}, {"detail": "full"}, {"detail": "light"}])
+def test_generic_url_can_replace_a_hand_shelf(helper, monkeypatch, options):
+    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: {"title": "Fixture clip"})
+    monkeypatch.setattr(server, "_capture_caption_entries", lambda *a, **kw: ([], None, None))
+    monkeypatch.setattr(server, "_read_settings", lambda: {"asr_fallback_enabled": False})
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
-    first = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "First"})
+    first = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "First", **options})
     assert first["ok"] and first["shelf"] == "First"
     assert helper.shelf_hand_seq(first["item_id"]) > 0
     server._reshelve([(first["item_id"], "Moved")])
-    again = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "Last"})
+    again = tools.call_tool("uoink_url", {"url": PAGE, "shelf": "Last", **options})
     assert again["item_id"] == first["item_id"] and again["shelf"] == "Last"
 
 

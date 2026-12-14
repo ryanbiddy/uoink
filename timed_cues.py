@@ -34,7 +34,7 @@ VERSION = 1
 ITEM_PREFIX = "/api/cues/v1/items"
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50
-ITEM_PARAMS = frozenset({"start", "end", "limit", "offset", "include_words", "include_held"})
+ITEM_PARAMS = frozenset({"start", "end", "limit", "offset", "include_words", "include_held", "skip_sponsors"})
 # Cues per item response: a multi-hour episode with word timings is several MB.
 CUE_DEFAULT_LIMIT = 1000
 CUE_MAX_LIMIT = 5000
@@ -290,11 +290,31 @@ def get_item(idx, item_id: str, query: dict | None = None) -> dict:
     include_held = params.get("include_held", "0").lower()
     if include_held not in ("0", "1", "true", "false"):
         raise CuesError("invalid_request", "include_held is 0 or 1", 400)
+    valid_held = isinstance(held, list) and all(
+        isinstance(h, dict) and isinstance(h.get("reason"), str) and
+        type(h.get("line")) is int and h["line"] > 0 and isinstance(h.get("segment"), dict)
+        for h in held)
     if held and include_held in ("1", "true"):
+        if not valid_held:
+            raise CuesError("invalid_transcript", "Held lines cannot be restored from this copy.", 400)
         flagged = [dict(h, segment=dict(h["segment"], held_line=h["line"], held_reason=h["reason"]))
                    for h in held]
         sidecar = dict(sidecar, transcript=transcript_review.all_rows(sidecar.get("transcript", []), flagged))
-    every = cues_of(sidecar)
+    skip_sponsors = params.get("skip_sponsors", "0").lower()
+    if skip_sponsors not in ("0", "1", "true", "false"):
+        raise CuesError("invalid_request", "skip_sponsors is 0 or 1", 400)
+    stats = {}
+    if skip_sponsors in ("1", "true"):
+        if include_held in ("1", "true"):
+            raise CuesError("invalid_request", "Choose either sponsor filtering or held lines.", 400)
+        from uoink_core.sponsor_reads import filtered_transcript
+        result = filtered_transcript(idx, item_id, skip_sponsors=True)
+        if not result["ok"]:
+            raise CuesError(result["code"], result["error"], 404 if result["code"] == "not_found" else 400)
+        every = result["cues"]
+        stats = {name: result[name] for name in ("excluded_seconds", "excluded_cues")}
+    else:
+        every = cues_of(sidecar)
     window = [cue for cue in every
               if (start is None or cue["end"] >= start) and (end is None or cue["start"] <= end)]
     cues = window[offset:offset + limit]
@@ -303,8 +323,11 @@ def get_item(idx, item_id: str, query: dict | None = None) -> dict:
     shown = offset + len(cues)
     return {
         "item": item_of(row, sidecar),
-        **({"held_count": len(held), "review_note": transcript_review.notice(held)} if held else {}),
+        **({"held_count": len(held) if isinstance(held, list) else None,
+            "review_note": (transcript_review.notice(held) if valid_held else
+                            "Held lines have incomplete review details and were omitted.")} if held else {}),
         "timing": timing_of(sidecar, row, every),
+        **stats,
         "range": {"start": start, "end": end},
         "cue_count": len(cues),
         "page": {"limit": limit, "offset": offset, "total": len(window),
@@ -334,12 +357,15 @@ def search(idx, query: dict | None = None) -> dict:
         published_from=bounds["published_from"], published_to=bounds["published_to"],
         limit=limit, offset=offset, passages=False)
     rows = result.get("results") or []
+    from library_lookup import add_search_completeness
+    items = [ref_of(dict(row)) for row in rows]
+    add_search_completeness(idx, items, key="id")
     total = int(result.get("total") or 0)
     return {
         "filters": {"q": params.get("q"), "channel": params.get("channel"), **bounds},
         "page": {"limit": limit, "offset": offset, "total": total,
                  "next_offset": offset + len(rows) if offset + len(rows) < total else None},
-        "items": [ref_of(dict(row)) for row in rows],
+        "items": items,
     }
 
 
@@ -406,14 +432,20 @@ def openapi_paths() -> dict:
             "word_timings": {"type": "boolean"}}},
         "range": {"type": "object"},
         "cue_count": {"type": "integer", "description": "Cues in this response."},
+        "excluded_cues": {"type": "integer", "description": "Cues skipped before paging with skip_sponsors=1."},
+        "excluded_seconds": {"type": "number", "description": "Seconds omitted with skip_sponsors=1."},
         "held_count": {"type": "integer", "description": "Total held lines in this saved item."},
         "review_note": {"type": "string", "description": "Why transcript lines were held back."},
         "page": {"type": "object", "description": "limit, offset, total cues in the window, next_offset."},
         "cues": {"type": "array", "items": _CUE_SCHEMA},
     }}
+    ref = {k: v for k, v in _ITEM_SCHEMA["properties"].items() if k != "description"}
+    ref.update(cues_url={"type": "string"},
+               completeness={"type": "string", "enum": ["complete", "partial", "empty", "unknown"]},
+               missing={"type": "array", "items": {"type": "string"}})
     list_data = {"type": "object", "properties": {
         "filters": {"type": "object"}, "page": {"type": "object"},
-        "items": {"type": "array", "items": {"type": "object"}}}}
+        "items": {"type": "array", "items": {"type": "object", "properties": ref}}}}
     day = {"type": "string", "format": "date"}
     return {
         ITEM_PREFIX: {"get": {
@@ -453,6 +485,8 @@ def openapi_paths() -> dict:
                 _query_param("offset", "Start position in the window. Use page.next_offset.",
                              {"type": "integer", "minimum": 0}),
                 _query_param("include_words", "0 leaves word timings out (default 1).",
+                             {"type": "string", "enum": ["0", "1", "true", "false"]}),
+                _query_param("skip_sponsors", "1 omits tagged sponsor reads before paging (default 0).",
                              {"type": "string", "enum": ["0", "1", "true", "false"]}),
                 _query_param("include_held", "1 includes held lines in this export (default 0).",
                              {"type": "string", "enum": ["0", "1", "true", "false"]}),

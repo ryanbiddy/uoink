@@ -266,6 +266,8 @@ class HttpClient:
 
     def __exit__(self, *exc):
         self.child.close()
+        if exc[0] is None:
+            assert self.child.proc.returncode == 0, self.child.stderr_lines[-10:]
 
 
 def registry_golden(toolset="full", *, structured_results=False):

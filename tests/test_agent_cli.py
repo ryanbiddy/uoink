@@ -316,7 +316,14 @@ def test_legacy_launcher_unchanged_and_serve_forwards(monkeypatch):
 
 
 @pytest.mark.parametrize("args, script", [
-    ([], "server.py"), (["--doctor"], "server.py"), (["doctor"], "server.py"),
+    ([], "server.py"), (["--doctor"], "server.py"), (["doctor"], "uoink_cli.py"),
+    (["doctor", "--text"], "uoink_cli.py"), (["serve", "doctor"], "uoink_cli.py"),
+    (["coverage", "--shelf", "Writing tips"], "uoink_cli.py"),
+    (["channels", "report"], "uoink_cli.py"), (["sponsors", "list", "ITEM"], "uoink_cli.py"),
+    (["verify-script", "-"], "uoink_cli.py"),
+    (["search", "two words", "--connected"], "uoink_cli.py"),
+    (["search", "--skip-sponsors", "two words"], "uoink_cli.py"),
+    (["--isolated-profile", "p q", "--isolated-port", "18090", "search", "two", "--text"], "uoink_cli.py"),
     (["rebuild-index"], "server.py"), (["search", "working memory"], "server.py"),
     (["clips", "hook"], "server.py"), (["mirror", "status"], "server.py"),
     (["--isolated-stop"], "server.py"), (["--show-dashboard"], "server.py"),

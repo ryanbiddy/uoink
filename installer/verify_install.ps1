@@ -135,6 +135,10 @@ $requiredFiles = @(
     'uoink_browser.py',
     'extension\store-config.json',
     'defaults\style_anchors.json',
+    # 3.21: the newest migrations. tests\test_release_payload_321.py requires
+    # the install receipt's CURRENT_SCHEMA_TARGET migration to be named here.
+    'migrations\0045_sponsor_reads.sql',
+    'migrations\0046_connected_library.sql',
     # 3.16.1: yt-dlp's JavaScript runtime for YouTube.
     'bin\deno.exe',
     # 3.12: the bundled transcription model (scripts\whisper_model_pin.json).
@@ -147,12 +151,57 @@ $requiredFiles = @(
 )
 foreach ($rf in $requiredFiles) {
     $rfPath = Join-Path $appDir $rf
-    if (-not (Test-Path $rfPath)) {
+    if (-not (Test-Path -LiteralPath $rfPath -PathType Leaf)) {
         Write-VerifyLog ("MISSING bundled file: {0}" -f $rf)
         exit 23
     }
 }
 Write-VerifyLog ("bundled files present: {0}" -f ($requiredFiles -join ', '))
+
+# Check the files directly. The build checks imports and the tests compare these
+# lists with the source folders, including files a damaged install cannot name.
+$coreModules = @(
+    'capture_options.py',
+    'channel_history.py',
+    'connected.py',
+    'connected_store.py',
+    'connected_text.py',
+    'doctor.py',
+    'local_search.py',
+    'research_review.py',
+    'script_check.py',
+    'search_service.py',
+    'sponsor_reads.py',
+    'storage.py',
+    'study_cli.py',
+    'workbench.py',
+    'x_evidence.py'
+)
+$dashboardFiles = @(
+    'channel-history.js',
+    'connected-library.js',
+    'evidence.js',
+    'index.html',
+    'offline.js',
+    'phone.css',
+    'phone.html',
+    'phone.js',
+    'qrcode.js',
+    'workbench.css',
+    'workbench.js'
+)
+$payloadFiles = @('uoink_core\__init__.py')
+$payloadFiles += $coreModules | ForEach-Object { 'uoink_core\' + $_ }
+$payloadFiles += $dashboardFiles | ForEach-Object { 'assets\dashboard\' + $_ }
+$missingPayload = $false
+foreach ($file in $payloadFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $appDir $file) -PathType Leaf)) {
+        Write-VerifyLog ("MISSING payload file: {0}" -f $file)
+        $missingPayload = $true
+    }
+}
+if ($missingPayload) { exit 25 }
+Write-VerifyLog ("payload references present: {0} uoink_core modules, {1} dashboard files" -f $coreModules.Count, $dashboardFiles.Count)
 
 # deno.exe must also run. yt-dlp uses it to solve YouTube's player challenges.
 try {

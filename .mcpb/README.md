@@ -64,6 +64,11 @@ The bundle starts `uoink_mcp.py` with `UOINK_MCP_TOOLSET=core`. Claude gets
 36 tools, five library resource templates and eleven prompts. The [manifest](manifest.json)
 lists the 36 tools in the order returned by the server.
 
+Search, recent and mention results report each save's `completeness` and
+`missing` content. A whole-item read over 48 KiB returns `full_required`
+unless the call passes `full: true`, and stdio still trims replies at 60 KiB.
+See [Large whole-item reads](../docs/v2-mcp.md#large-whole-item-reads).
+
 Resources and prompts are advertised on **stdio** (templates under
 `uoink://library/v1/`). Claude Desktop can attach listed resources through
 its `@` picker. Claude Code CLI 2.1.261 has no native resource reader; that
@@ -76,19 +81,19 @@ client uses `read_library_resource(uri)` instead
 
 | Tool | Role |
 |---|---|
-| `uoink_video` | Extract a single YouTube video into a Uoink corpus. |
+| `uoink_video` | Save a single YouTube video. A new install saves light by default. `detail=captions` downloads no audio or video. |
 | `uoink_playlist` | Start asynchronous extraction for a YouTube playlist. |
-| `get_job_status` | Return the full status object for an async Uoink job. |
+| `get_job_status` | Return the status object for an async Uoink job. Playlist text over 48 KiB needs `full: true`. |
 | `cancel_job` | Cancel an async Uoink job and leave partial outputs on disk. |
 | `list_recent_uoinks` | List recent saved Uoink corpora. |
-| `search_uoinks` | Keyword search across saved Uoink markdown corpora. |
+| `search_uoinks` | Keyword search across saved Uoink markdown corpora. `skip_sponsors` leaves out tagged sponsor reads. |
 | `search_clips` | Full-text search over transcript windows, each hit with a deep link. |
 | `get_evidence_card` | Evidence card: metadata, source URL, summary hint, quotable clips. |
-| `get_uoink_corpus` | Full markdown corpus for a saved uoink by slug (legacy; not a library overflow fallback). |
+| `get_uoink_corpus` | Markdown corpus for a saved uoink by slug (legacy; not a library overflow fallback). Over 48 KiB needs `full: true`. |
 | `analyze_comments` | Comment Intelligence on an existing uoink (uses your Anthropic key). |
 | `classify_hook` | Classify the hook type for an existing uoink. |
 | `get_taxonomy` | Return captured Hook Type taxonomy rows, optionally filtered. |
-| `get_citation_map` | Transcript + screenshot citation map for a saved uoink. |
+| `get_citation_map` | Transcript + screenshot citation map for a saved uoink. Over 48 KiB needs `full: true`. |
 | `get_uoink_health` | Per-section extraction health score for a saved uoink. |
 | `find_mentions` | Mentions of an entity across saved uoinks, with timestamped links. |
 | `get_transcript_reliability` | Stored transcript reliability spans for a saved uoink. |

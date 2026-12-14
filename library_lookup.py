@@ -151,6 +151,41 @@ def saved_item_completeness(row, get_index, *, db=None):
     return item_completeness(row, meta, indexed_words=words)
 
 
+def add_search_completeness(idx, rows, *, key="video_id", query=None):
+    """Decorate a result page in place. Repeated clips share one evidence lookup.
+
+    A bounded reader can supply its own deadline-aware SQL executor. Keep
+    metadata and paths out of the public rows, including on a lookup miss.
+    """
+    ids = tuple(dict.fromkeys(row[key] for row in rows if row.get(key)))
+    facts = {}
+    if ids:
+        # Drive the join from the page. An IN list plus deleted_at IS NULL
+        # can make SQLite scan the entire live library via the deletion index.
+        sql = f"""WITH page(id) AS (VALUES {','.join('(?)' for _ in ids)})
+                  SELECT y.video_id, y.source_type, y.metadata_json, y.health_score_json,
+                         {_INDEXED_WORDS} AS indexed_words
+                  FROM page CROSS JOIN yoinks y ON y.video_id=page.id
+                  WHERE y.deleted_at IS NULL"""
+        if query is not None:
+            evidence = query(sql, ids)
+        else:
+            read = getattr(idx, "search_read", None) or getattr(idx, "read_snapshot", None)
+            evidence = []
+            if read:
+                try:
+                    with read() as db:
+                        evidence = db.execute(sql, ids).fetchall()
+                except (OSError, sqlite3.Error):
+                    # An old or unavailable index cannot prove a save complete.
+                    pass
+        for item in evidence:
+            facts[item["video_id"]] = item_completeness(
+                item, _object(item["metadata_json"]), indexed_words=bool(item["indexed_words"]))
+    for row in rows:
+        row.update(facts.get(row.get(key), {"completeness": "unknown", "missing": []}))
+
+
 def item_completeness(row, metadata=None, *, indexed_words=False):
     """Assess the indexed evidence, using the same rules after a save and on lookup."""
     if not row:
@@ -415,8 +450,45 @@ def link_completeness(url, get_index):
     return {"completeness": best["completeness"], "missing": best["missing"]}
 
 
+def _add_connected(root, db, matches, shelf):
+    """Use only the opted-in replica. Match saved URLs using the same rules as local saves."""
+    from uoink_core.storage import read_checked_bytes
+    from uoink_core.connected_text import device_id
+    try:
+        config_path = root / "connected" / "device.json"
+        cfg = json.loads(read_checked_bytes(root, config_path, limit=8192))
+        if not isinstance(cfg, dict) or not device_id(cfg.get("device")):
+            raise FileNotFoundError()
+        sql = "SELECT summary FROM connected_items WHERE hidden=0 ORDER BY saved DESC,item_id"
+        rows = db.execute(sql).fetchall() if db is not None else _lookup_rows(root / "index.db", sql, ())
+        for record in rows:
+            row = json.loads(record[0])
+            key = shelf_router.lookup_key(row.get("url"))
+            if key not in matches:
+                continue
+            names = row["shelves"]
+            # A connected hand edit can add or remove a shelf without moving local files.
+            hits = matches[key]
+            previous = next((i for i in hits if i["item_id"] == row["item_id"]), None)
+            if previous is not None:
+                hits.remove(previous)
+            if shelf is not None and not any(_shelf_match_key(name) == _shelf_match_key(shelf) for name in names):
+                continue
+            item = dict(item_id=row["item_id"], title=row["title"], source_type=row["kind"], saved_at=row["saved"],
+                        shelf=names[0] if names else shelf_router.FALLBACK, shelves=names,
+                        completeness=row["completeness"], missing=row["missing"],
+                        connected=True, local=previous is not None)
+            if previous and _best_match([previous, item]) is previous:
+                item.update(completeness=previous["completeness"], missing=previous["missing"])
+            hits.append(item)
+    except FileNotFoundError:
+        return {"ok": False, "code": "disabled", "error": "Set up the connected library in Settings first."}
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, RecursionError, AttributeError):
+        return {"ok": False, "code": "library_unreadable", "error": "Could not read the connected library."}
+
+
 def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
-                   data_root=None, db=None, resolve_sidecar_roots=sidecar_roots):
+                   data_root=None, db=None, resolve_sidecar_roots=sidecar_roots, connected=False):
     """Look up links in input order, or count items per shelf when urls is None.
 
     A link's ``complete`` is true when a match is complete, null when every
@@ -439,6 +511,10 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
         return {"ok": True, "total": len(rows), "shelves": shelf_counts(row_shelves(row) for row in rows)}
     keys = [shelf_router.lookup_key(url) for url in urls]
     matches = _lookup_items(rows, keys, shelf, root, resolve_sidecar_roots)
+    if connected:
+        failure = _add_connected(root, db, matches, shelf)
+        if failure:
+            return failure
     results = []
     distinct = {item["item_id"]: item["shelves"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
@@ -456,7 +532,8 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     # their best match and are reported whatever the counting mode.
     partial = sum(r["saved"] and r["complete"] is False for r in results)
     unknown = sum(r["complete"] is None for r in results)
-    return {"ok": True, "results": results, "summary": {"checked": len(urls), "saved": saved,
+    return {"ok": True, "results": results, **({"connected": True} if connected else {}),
+            "summary": {"checked": len(urls), "saved": saved,
             "missing": len(urls) - saved, "partial": partial, "unknown": unknown, "items": len(distinct),
             "by_shelf": {r["shelf"]: r["count"] for r in shelf_counts(distinct.values())}}}
 

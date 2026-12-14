@@ -1025,7 +1025,7 @@
     const res = await _authedFetch("/mcp/v1/tools/call", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug } }),
+      body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug, full: true } }),
     });
     const body = await res.json().catch(() => null);
     const data = body && body.result && body.result.structuredContent;
