@@ -208,3 +208,57 @@ def test_restored_file_with_error_stays_off_and_can_be_replaced(desk, machines):
     settings.write_bytes(backup)
     assert desk(action="resume")[1]["enabled"]
     assert desk()[1]["device"] == original["device"]
+
+
+@pytest.mark.parametrize("cleared", [None, b"{}"])
+def test_cleared_bad_pairing_returns_to_setup_without_losing_edits(desk, machines, cleared):
+    from uoink_core import workbench
+    settings = machines[0].root / "connected" / "device.json"
+    options = {"address": A, "confirm": True}
+    assert desk(action="enable", params=options)[1]["enabled"]
+    workbench._reader.catalog.refresh()
+    assert desk(action="edit", params={"operation": "note", "item_id": VIDEO,
+                                       "value": "A note to recover."})[1]["ok"]
+    workbench.close()
+    settings.write_bytes(b"{unfinished")
+    for _ in range(2):
+        assert desk()[1]["warning_code"] == "pairing_unreadable"
+        assert settings.read_bytes() == b"{unfinished"
+    if cleared is None:
+        settings.unlink()
+    else:
+        settings.write_bytes(cleared)
+    off = desk()[1]
+    assert off["warning_code"] is None and off["warning"] is None
+    assert not off["enabled"] and not off["configured"] and off["port"] is None
+    assert desk(action="resume")[1]["code"] == "disabled"
+    assert desk(action="enable", params=options)[1]["code"] == "stale_copies"
+    assert not list(settings.parent.glob("my-edits-*.jsonl"))
+    assert (settings.read_bytes() if settings.exists() else None) == cleared
+    new = desk(action="enable", params=dict(options, clear=True))[1]
+    assert new["enabled"]
+    assert "A note to recover." in (settings.parent / new["archive"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("try_enable", [False, True])
+def test_pairing_restored_after_empty_start_waits_for_explicit_resume(desk, machines, try_enable):
+    """Checking status must not expose restored copies, even before the first setup attempt."""
+    import server
+    from uoink_core import workbench
+    settings = machines[0].root / "connected" / "device.json"
+    options = {"address": A, "confirm": True}
+    original = desk(action="enable", params=options)[1]
+    workbench.close()
+    saved = settings.read_bytes()
+    settings.unlink()
+    workbench.boot(server)
+    assert workbench._reader is None and not desk()[1]["enabled"]
+    settings.write_bytes(saved)
+    if try_enable:
+        assert desk(action="enable", params=options)[1]["code"] == "already_configured"
+    state = desk()[1]
+    assert state["device"] == original["device"] and state["configured"]
+    assert state["paused"] and not state["enabled"] and state["port"] is None
+    assert settings.read_bytes() == saved
+    assert desk(action="resume")[1]["enabled"]
+    assert desk()[1]["device"] == original["device"]

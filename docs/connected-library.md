@@ -147,6 +147,9 @@ Uoink keeps sharing paused until then. If the pairing file is gone but old
 copies remain, choose **Keep existing copies** and restore
 `connected/device.json` from a backup. Choose **Check status**. Check the
 private address and paired devices before you choose **Resume sharing**.
+If Uoink started without the file, checking a restored pairing leaves sharing
+paused. If you set the unreadable file aside, **Check status** takes you
+back to setup and keeps your edits.
 
 If you want to start over, **Archive edits and start sharing** writes recovered
 edits to `connected/my-edits-recovered-<id>.jsonl`, clears those old copies

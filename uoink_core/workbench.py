@@ -14,6 +14,7 @@ from uoink_core.connected_text import LinkError, require
 
 _lock = threading.RLock()
 _reader = None
+_pairing_was_missing = False
 _jobs: dict[str, threading.Event] = {}
 _slots = threading.BoundedSemaphore(3)
 _CHANNEL = {"snapshot", "report", "timeline", "refresh"}
@@ -37,23 +38,28 @@ def _new_reader(backend):
 
 def boot(backend):
     """Default-off. Don't initialize the index or listen until explicitly enabled."""
-    global _reader
+    global _reader, _pairing_was_missing
     with _lock:
         if _reader is not None:
             return
         try:
             path = backend.DATA_ROOT / "connected" / "device.json"
-            if path.is_file():
-                _reader = _new_reader(backend)
-                _reader.boot()
+            if not path.is_file():
+                # A file appearing later in this session is a restore, even if
+                # the owner has never tried to enable a new reader.
+                _pairing_was_missing = True
+                return
+            _reader = _new_reader(backend)
+            _reader.boot(restored=_pairing_was_missing)
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
             _reader = None  # Never keep a half-started reader. The next request retries.
             backend.log.warning("Private library unavailable. Check its settings.")
 
 
 def close():
-    global _reader
+    global _reader, _pairing_was_missing
     with _lock:
+        _pairing_was_missing = False
         for stop in _jobs.values():
             stop.set()
         service, _reader = _reader, None
@@ -65,7 +71,7 @@ def _device(backend, action, params):
     global _reader
     require(action in _DEVICE and params.keys() <= _DEVICE[action])
     with _lock:
-        if _reader is None and action != "enable":
+        if _reader is None and (action != "enable" or _pairing_was_missing):
             boot(backend)  # Retry a reader whose start failed, e.g. a busy index.
         if _reader is None:
             if (backend.DATA_ROOT / "connected" / "device.json").is_file():

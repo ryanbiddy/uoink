@@ -280,6 +280,10 @@ class Service:
                 if cfg.get("disconnecting"):
                     self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
                     self._code = "disconnect_pending"
+            elif self._code == "pairing_unreadable":
+                # An absent or cleared file returns to setup. Enabling still
+                # requires explicit approval to archive any leftover edits.
+                self._error = self._code = None
 
     def _listen(self):
         try:
