@@ -186,7 +186,14 @@ def test_deleted_item_is_not_exists(env, tmp_path):
     assert len(tools.calls) == 1
 
 
-def test_video_is_queued_then_job_resolves_saved(env):
+@pytest.mark.parametrize("saved,expected", [
+    ({}, {"url": YOUTUBE, "detail": "full"}),
+    ({"agent_default_detail": "light"}, {"url": YOUTUBE, "detail": "full"}),
+    ({"agent_default_detail": "full"}, {"url": YOUTUBE}),
+])
+def test_video_is_queued_then_job_resolves_saved(env, monkeypatch, saved, expected):
+    # Sibling apps keep the full capture on both new and upgraded profiles.
+    monkeypatch.setattr(server, "_read_stored_settings", lambda: saved.copy())
     port, _idx, tools = env
     tools.gate = threading.Event()
     status, body = _post(port, {"url": YOUTUBE})
@@ -206,7 +213,7 @@ def test_video_is_queued_then_job_resolves_saved(env):
         time.sleep(0.05)
     assert status == 200 and polled["status"] == "saved"
     assert polled["source"] == "youtube_video" and polled["canonical"] == YOUTUBE
-    assert tools.calls == [("uoink_video", {"url": YOUTUBE})]
+    assert tools.calls == [("uoink_video", expected)]
 
 
 def test_background_failure_reports_error_status(env):
