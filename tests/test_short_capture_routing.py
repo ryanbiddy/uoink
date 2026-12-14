@@ -346,3 +346,77 @@ def test_captions_pin_respects_the_pending_policy(keep_clips, mode, compatible):
     assert idx.get_pending(pid)["status"] == "succeeded"
     assert [p["seconds"] for p in idx.get_pins(VIDEO)] == ([21] if compatible else [])
     check_saved(keep_clips, short=compatible)
+
+
+@pytest.mark.parametrize("request_url,retry_url,seconds", [
+    (PASTE + "&t=4s", SHORT + "?t=4s", 4),
+    (SHORT + "?start=0&si=ignored", SHORT + "?t=0s", 0),
+    (URL + "&si=ignored&start=1m2s", URL + "&t=62s", 62),
+    ("https://youtu.be/" + VIDEO + "?t=2h1s", URL + "&t=7201s", 7201),
+])
+def test_failed_pin_can_retry_from_helper_history_after_restart(
+        keep_clips, monkeypatch, request_url, retry_url, seconds):
+    """A second popup or Activity has only the job, not the first browser's URL."""
+    idx = keep_clips.idx
+    handler = object.__new__(server.Handler)
+    monkeypatch.setattr(server, "_jobs", {})
+    monkeypatch.setattr(server, "_record_single_extract_job", record_job)
+
+    def fail(*a, **kw):
+        raise RuntimeError("fixture interruption before download")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_fetch_metadata", fail)
+        status, failed = server._handler_reply(handler, handler._handle_extract, {"url": request_url})
+        assert status == 200 and not failed["ok"]
+        assert not idx.get_yoink(VIDEO) and not idx.get_pins(VIDEO)
+    server._jobs.clear()
+    server._restore_jobs_from_disk()
+    job, = server._list_public_jobs("single")
+    assert job["id"] == failed["job_id"] and job["state"] == "failed"
+    assert job["source_url"] == retry_url
+    # A stale publication must not supersede the failed retry, in either spelling.
+    for spelling in (SHORT, URL):
+        assert server._publication_retry_superseded_locked(spelling, "old-receipt", {})
+        assert not server._publication_retry_superseded_locked(
+            spelling, "own-receipt", {"job_id": job["id"]})
+    status, saved = server._handler_reply(handler, handler._handle_extract, {"url": job["source_url"]})
+    assert status == 200 and saved["ok"] and saved["pinned_seconds"] == seconds
+    assert [pin["seconds"] for pin in idx.get_pins(VIDEO)] == [seconds]
+    check_saved(keep_clips, short=retry_url.startswith(SHORT), kept=retry_url.startswith(SHORT))
+    server._jobs.clear()
+    server._restore_jobs_from_disk()
+    completed, = server._list_public_jobs("single")
+    assert completed["state"] == "completed" and completed["source_url"] == URL
+    assert idx.get_job(failed["job_id"]) is None
+
+
+@pytest.mark.parametrize("link", [SHORT + "?t=4s", URL + "&start=4"])
+def test_pacer_busy_after_ownership_keeps_the_pending_pin(keep_clips, monkeypatch, link):
+    def busy(*a, **kw):
+        raise capture_queue.PacerWait("busy")
+
+    handler = object.__new__(server.Handler)
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_fetch_metadata", busy)
+        status, response = server._handler_reply(handler, handler._handle_extract, {"url": link})
+    assert status == 200 and response["queued"]
+    assert response["pinned_seconds"] == 4
+    pid = response["pending_id"]
+    idx = keep_clips.idx
+    assert idx.get_pending(pid)["url"] == (SHORT if link.startswith(SHORT) else URL)
+    assert capture_queue.worker_pass(server)
+    assert idx.get_pending(pid)["status"] == "succeeded"
+    assert [p["seconds"] for p in idx.get_pins(VIDEO)] == [4]
+    check_saved(keep_clips, short=link.startswith(SHORT), kept=link.startswith(SHORT))
+
+
+def test_retry_identity_never_merges_other_query_fields_or_platforms(keep_clips, monkeypatch):
+    jobs = {}
+    monkeypatch.setattr(server, "_jobs", jobs)
+    others = (SHORT + "?t=2s&v=other000001", URL + "&feature=share", SHORT + "?t=oops",
+              "https://x.com/example/status/123?t=2s", "https://x.com/example/status/123",
+              "https://www.youtube.com/shorts/other000001?t=2s")
+    for link in others + (URL, SHORT + "?t=4s", URL + "&t=0s"):
+        record_job(link, server._now_iso(), error="test")
+    assert {job["source_url"] for job in jobs.values()} == {*others, URL + "&t=0s"}

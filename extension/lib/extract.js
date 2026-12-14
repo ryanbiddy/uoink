@@ -394,11 +394,14 @@
   // POST /extract with a 10-minute timeout. Returns the server's JSON body
   // (success or {ok: false, error: ...}). Throws only for network failures
   // (server unreachable / aborted).
-  async function postExtract(url, interval) {
+  async function postExtract(url, interval, retryMode) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     const targetUrl = `${SERVER}/extract`;
     const requestBody = { url, interval };
+    // Agent light uses detail on /extract. Other retry modes are validated by the helper.
+    if (retryMode === "agent_light") requestBody.detail = "light";
+    else if (retryMode) requestBody.long_video_mode = retryMode;
     try {
       let res;
       try {

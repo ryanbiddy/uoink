@@ -165,6 +165,99 @@ const groups = {
       assert.deepEqual(sent,[short]);
     }
   },
+  async retry_options() {
+    const short = "https://www.youtube.com/shorts/abc123def45?t=4s";
+    for (const mode of ["save_captions", "save_captions_original", "save_full_highlights",
+      "save_full_original_highlights", "save_light_original", "agent_light", "lite", "chunked"]) {
+      const bodies = [];
+      const worker = makeEnv({fetch: (u, init) => {
+        const path = new URL(u).pathname;
+        if (path === "/token") return jsonResponse({token:"fixture"});
+        if (path === "/health") return jsonResponse({ok:true});
+        if (path === "/queue/status") return jsonResponse({pending_count:0});
+        if (path === "/extract") {
+          bodies.push(JSON.parse(init.body));
+          return jsonResponse(bodies.length === 1 ? {ok:false, error:"Temporary failure",
+            failure_phase:"metadata"} : {ok:true, queued:true, pending_id:3});
+        }
+        throw new Error("Unexpected request " + path);
+      }});
+      worker.load("background.js"); await settle();
+      const options = {store: worker.store, onSend: msg => worker.dispatch(msg, sender)};
+      const click = async (data) => {
+        const popup = await popupEnv(options);
+        popup.setData({recent:[], ...data});
+        const button = popup.rows()[0].querySelector("button");
+        assert.equal(button.textContent, "Retry now");
+        button.click();
+        await settle();
+        popup.events.unload();
+      };
+      // The first retry knows only the helper job. The next has only the
+      // popup's recent failure without the helper's job history.
+      await click({jobs:[{kind:"single", state:"failed", id:"job1", source_url:short,
+        requested_long_video_mode:mode, long_video_mode:"full", failure_phase:"metadata"}]});
+      const policy = mode === "agent_light" ? {detail:"light"} : {long_video_mode:mode};
+      const want = {url:short, interval:30, ...policy};
+      assert.deepEqual(bodies,[want]);
+      const failure = worker.store.local.yoink_recent_failures[0];
+      assert.equal(failure.requested_long_video_mode,mode);
+      await click({jobs:[],worker:{},failures:[failure]});
+      assert.deepEqual(bodies,[want,want]);
+      assert.equal(worker.store.local.yoink_recent_failures.length,0);
+    }
+  },
+  async retry_history() {
+    const short = "https://www.youtube.com/shorts/abc123def45?t=4s";
+    const older = {id:"failed-older", url, route:"video", failed_at:"2026-08-01T12:00:00Z"};
+    const helper = {id:"job-later", kind:"single", state:"failed", source_url:short,
+      requested_long_video_mode:"save_captions", completed_at:"2026-08-01T12:10:00Z"};
+    const newer = {id:"failed-newer", url:url+"&t=7s", route:"video", failed_at:"2026-08-01T12:20:00Z"};
+    for (const [local, link, mode] of [[older,short,"save_captions"], [newer,newer.url,undefined]]) {
+      const sent = [];
+      const popup = await popupEnv({onSend: msg => { if (msg.type==="popupCapture") sent.push(msg.job);
+        return {ok:true,id:"ok"}; }});
+      popup.setData({jobs:[helper], failures:[local], recent:[]});
+      assert.equal(popup.rows().length,1);
+      popup.rows()[0].querySelector("button").click(); await settle();
+      assert.equal(sent.length,1);
+      assert.equal(sent[0].url,link);
+      assert.equal(sent[0].retryMode,mode);
+      assert.equal(sent[0].retryOf,local.id);
+      popup.events.unload();
+    }
+  },
+  async retry_conflicts() {
+    for (const first of [null,"save_captions"]) {
+      let release;
+      const busy = new Promise(resolve => { release = resolve; });
+      const sent = [];
+      const worker = makeEnv({fetch: (u, init) => {
+        const path = new URL(u).pathname;
+        if (path === "/token") return jsonResponse({token:"fixture"});
+        if (path === "/health") return jsonResponse({ok:true});
+        if (path === "/playlist/start") return busy;
+        if (path === "/queue/status") return jsonResponse({pending_count:0});
+        if (path === "/extract") {
+          sent.push(JSON.parse(init.body));
+          return jsonResponse({ok:true, queued:true, pending_id:2});
+        }
+        throw new Error("Unexpected request " + path);
+      }});
+      worker.load("background.js"); await settle();
+      const queue = job => worker.dispatch({type:"popupCapture",job},sender);
+      await queue({route:"playlist",url:playlist}); await settle();
+      const initial = {route:"video",url, retryMode:first};
+      const saved = await queue(initial);
+      const conflict = await queue({...initial,retryMode:first ? null : "save_captions"});
+      assert.equal(conflict.ok,false);
+      assert.match(conflict.error,/different save options/i);
+      const twin = await queue(initial);
+      assert.ok(twin.duplicate && twin.id === saved.id);
+      release(jsonResponse({ok:true,job_id:"held"})); await settle();
+      assert.deepEqual(sent,[{url,interval:30, ...(first ? {long_video_mode:first} : {})}]);
+    }
+  },
   async routing() {
     const calls = [];
     const env = await popupEnv({ onSend: msg => { calls.push(msg); return { ok: true, id: "accepted" }; } });

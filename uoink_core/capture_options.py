@@ -27,6 +27,18 @@ def capture_aliases(url):
     return url, short_watch_url(url) or capture_url("short_video", url)
 
 
+def single_job_source(url):
+    """Compare jobs by video. Only strip the pin generated for a failed retry."""
+    if not isinstance(url, str):
+        return url
+    timed = re.fullmatch(
+        r"(https://www\.youtube\.com/(?:shorts/[A-Za-z0-9_-]{6,}\?|watch\?v=[A-Za-z0-9_-]{6,}&))"
+        r"t=([0-9]{1,10})s", url)
+    if timed and int(timed[2]) <= 2147483647:
+        url = timed[1][:-1]
+    return short_watch_url(url) or url
+
+
 class PolicyConflict(ValueError):
     def __init__(self):
         super().__init__("This video already has a save with different options. Let it finish or cancel it first.")

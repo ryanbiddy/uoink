@@ -9596,11 +9596,11 @@ def _publication_retry_superseded_locked(url: str, receipt_id: str, record: dict
     it. A running or queued job is always newer. With no job listed at all
     (a playlist attempt records no single-video job), the outcome may be
     recorded."""
-    from uoink_core.capture_options import capture_aliases
+    from uoink_core.capture_options import single_job_source
     owner = record.get("job_id")
-    aliases = capture_aliases(url)
+    source = single_job_source(url)
     jobs = [job for job in _jobs.values()
-            if job.get("kind") == "single" and job.get("source_url") in aliases]
+            if job.get("kind") == "single" and single_job_source(job.get("source_url")) == source]
     if any(job.get("state") not in _JOB_TERMINAL_STATES for job in jobs):
         return True
     if any((owner and job.get("id") == owner) or receipt_id in str(job.get("error") or "")
@@ -13871,13 +13871,13 @@ def _supersede_terminal_single_jobs_locked(source_url: str, keep_id: str) -> Non
     the source. Running/queued jobs are never touched -- they're live."""
     if not source_url:
         return
-    from uoink_core.capture_options import capture_aliases
-    aliases = capture_aliases(source_url)
+    from uoink_core.capture_options import single_job_source
+    source = single_job_source(source_url)
     stale = [
         jid for jid, j in _jobs.items()
         if jid != keep_id
         and j.get("kind") == "single"
-        and j.get("source_url") in aliases
+        and single_job_source(j.get("source_url")) == source
         and (j.get("state") or "") in _JOB_TERMINAL_STATES
     ]
     for jid in stale:
@@ -30021,7 +30021,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send_json(503, {"ok": False, "code": "busy" if e.reason == "pace" else e.reason,
                                                 "retryable": True, "error": str(e), "retry_after_seconds": e.seconds})
                 if isinstance(e, capture_queue.PacerWait) and e.reason == "busy":
-                    return self._send_json(*_queue_busy_capture(retry_url, interval, long_video_mode, str(e)))
+                    status, reply = _queue_busy_capture(retry_url, interval, long_video_mode, str(e))
+                    if video_id and reply.get("pending_id"):
+                        reply.update(moments.add(_get_index(), video_id, pin,
+                                                 pending_id=reply["pending_id"]))
+                    return self._send_json(status, reply)
                 # Sprint 19 / C4: YouTube 429 or bot check -> queue for retry
                 # instead of surfacing an error. The retry worker takes over.
                 if _is_youtube_block(e) and getattr(self, "agent_single", False):
@@ -30094,6 +30098,10 @@ class Handler(BaseHTTPRequestHandler):
                           else machine_error_detail(e))
                 failure_phase = _failure_phase(e, current_phase)
                 log.error("POST /extract -> error: %s", msg)
+                # A retry from Activity or another browser only has the job link.
+                # Keep the validated pin there, never the original query string.
+                if video_id:
+                    retry_url += ("&" if "?" in retry_url else "?") + f"t={pin}s"
                 job = _record_single_extract_job(
                     retry_url,
                     started_at,

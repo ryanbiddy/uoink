@@ -711,6 +711,7 @@ function renderFailureRow(failure) {
         title: failure.title || "",
         saveOnly: !!failure.saveOnly,
         retryOf: failure.id,
+        retryMode: failure.requested_long_video_mode || failure.long_video_mode,
       });
       return;
     }
@@ -1001,7 +1002,8 @@ async function retryCapture(key, button) {
       const source = STC.classifyCaptureUrl(url);
       const route = row.route || (source.action === "x_article" ? "page"
         : source.action === "x_video" ? "x_post" : source.action);
-      const accepted = await handOffCapture({ route, url: STC.captureRequestUrl(source), title: row.title, saveOnly: !!row.saveOnly },
+      const accepted = await handOffCapture({ route, url: STC.captureRequestUrl(source), title: row.title,
+        saveOnly: !!row.saveOnly, retryMode: row.requested_long_video_mode || row.long_video_mode },
         { xArticle: source.action === "x_article" });
       if (!accepted.ok) throw new Error(accepted.message);
       showToast("Retry accepted. Captures will update as it runs.");
