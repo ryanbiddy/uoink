@@ -71,7 +71,11 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
         if running() if running is not None else helper_running(backend):
             # The HTTP transport wraps the registry result. Allow the tool's
             # two-second deadline plus a small local transport margin.
-            envelope = backend._call_http_registry_tool(name, args, timeout=2.5)
+            # 3.20 rejects unknown fields, even when the option is off.
+            request = args
+            if args.get("skip_sponsors") is False:
+                request = {k: v for k, v in args.items() if k != "skip_sponsors"}
+            envelope = backend._call_http_registry_tool(name, request, timeout=2.5)
             result = envelope.get("result") if envelope.get("ok") is True else None
             for response in (result, envelope):
                 if (isinstance(response, dict) and isinstance(response.get("error"), dict)
@@ -106,6 +110,23 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
     return result
 
 
+def _remote_job_status(arguments, backend):
+    full = arguments.get("full", False)
+    if not isinstance(full, bool):
+        return {"ok": False, "code": "invalid_arguments", "error": "full must be a boolean."}
+    # An older /tools route rejects "full" before it reads the job. Retry
+    # just that read once, keeping the caller's choice for the local limit.
+    basic = {k: v for k, v in arguments.items() if k != "full"}
+    envelope = backend._call_http_registry_tool("get_job_status", arguments if full else basic)
+    if (full and envelope.get("ok") is False and envelope.get("status") == 400
+            and envelope.get("error") == "unexpected field: full"):
+        envelope = backend._call_http_registry_tool("get_job_status", basic)
+    payload = envelope.get("result", envelope)
+    if isinstance(payload, dict):
+        return registry.bounded_job_status(arguments, payload, backend=backend)
+    return payload
+
+
 def call_tool(name, arguments, backend, *, running=None):
     # CLI and stdio processes can exit immediately after this call. Only the
     # resident helper owns the speech worker and its live cancellation event.
@@ -115,11 +136,10 @@ def call_tool(name, arguments, backend, *, running=None):
                   and job_id not in backend._jobs)
     if (remote_job or name in ("transcribe_podcast_episode", "add_podcast_feed")) and (
             running() if running is not None else helper_running(backend)):
+        if name == "get_job_status":
+            return _remote_job_status(arguments, backend)
         envelope = backend._call_http_registry_tool(name, arguments)
-        payload = envelope.get("result", envelope)
-        if name == "get_job_status" and isinstance(payload, dict):
-            return registry.bounded_job_status(arguments, payload, backend=backend)
-        return payload
+        return envelope.get("result", envelope)
     if name == "poll_monitored_playlist" and not (
             running() if running is not None else helper_running(backend)):
         return {"ok": False, "error": "Open Uoink first, then retry polling the monitored playlist. "
