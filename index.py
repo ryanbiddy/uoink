@@ -932,6 +932,17 @@ def _register_shelf_filter(conn):
     conn.create_function("capture_shelf_matches", 3, has_capture_shelf, deterministic=True)
 
 
+def _register_index_functions(conn):
+    """A reader promoted to a writer needs the same SQL functions as a fresh index."""
+    from functools import lru_cache
+    from shelf_router import lookup_key
+
+    _register_shelf_filter(conn)
+    conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
+    conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
+    conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+
+
 def facet_column(name: str) -> str:
     """SQL for an internal library facet, including the shelf shown on cards."""
     if name == "topic":
@@ -1201,13 +1212,8 @@ class Index:
     instance is usable as a context manager."""
 
     def __init__(self, conn: sqlite3.Connection, path: Path):
-        from functools import lru_cache
-        from shelf_router import lookup_key
         self._conn = conn
-        _register_shelf_filter(conn)
-        conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
-        conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
-        conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+        _register_index_functions(conn)
         self._path = path
         self._lock = threading.RLock()
         self._insert_count = 0
@@ -1261,16 +1267,13 @@ class Index:
         Readers share this Index lock, so no read can observe the connection
         swap. Keep the original connection usable if initialization fails.
         """
-        from functools import lru_cache
         with self._lock:
             if not self._existing_read_only:
                 return
             previous = self._conn
             conn = sqlite3.connect(str(self._path), check_same_thread=False)
             try:
-                _register_shelf_filter(conn)
-                conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
-                conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+                _register_index_functions(conn)
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA foreign_keys=ON")

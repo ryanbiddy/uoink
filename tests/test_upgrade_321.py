@@ -343,3 +343,107 @@ def test_library_built_by_the_320_release_upgrades_intact(tmp_path, monkeypatch,
     assert built["schema"] == OLD_SCHEMA
     assert Path(built["index_file"]).resolve().parent == source
     check_upgrade(root, monkeypatch, product)
+
+
+@pytest.mark.parametrize("tool", ["search_library", "search_uoinks", "search_clips", "cli_text"])
+@pytest.mark.parametrize("filtered", [False, True], ids=["keyword", "old_helper_refused_filter"])
+def test_saved_search_leaves_an_open_320_library_at_44(
+        tool, filtered, tmp_path, monkeypatch, product, capsys):
+    """Neither a local search nor a fallback after a refused filter should migrate the DB."""
+    import uoink_cli
+
+    index, lookup, server, runtime = product
+    root = tmp_path / "profile"
+    output = root / "output"
+    path = root / "index.db"
+    url = "https://www.youtube.com/watch?v=" + VIDEO
+    ad = "Tidal voucher for this week."
+    clean = "Tidal pools at low water."
+    text = ad + " " + clean
+    with monkeypatch.context() as old:
+        old.setattr(index, "_MIGRATIONS_DIR", _old_migrations(tmp_path, index._MIGRATIONS_DIR))
+        resident = index.Index.open(path)
+    monkeypatch.setattr(server, "DATA_ROOT", root)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", output)
+    monkeypatch.setattr(server, "INDEX_PATH", path)
+    monkeypatch.setattr(server, "_index_singleton", None)
+    monkeypatch.setattr(lookup, "sidecar_roots", lambda _: [output])
+    monkeypatch.setattr(lookup.isolation, "data_root", lambda _=None: root)
+    monkeypatch.setattr(runtime.registry, "_backend", server)
+    monkeypatch.setattr(runtime, "helper_running", lambda _: True)
+    calls = []
+
+    def old_search(name, args, *, timeout):
+        calls.append((name, args.get("skip_sponsors")))
+        return {"ok": False, "status": 400, "error": "unexpected field: skip_sponsors"}
+
+    monkeypatch.setattr(server, "_call_http_registry_tool", old_search)
+    try:
+        _save(resident, output, VIDEO, title="At the shore", url=url, shelf="Research", words=text,
+              sidecar={"video_id": VIDEO, "url": url,
+                       "source_chapters": [{"title": "Sponsor", "start_time": 0, "end_time": 5}],
+                       "transcript": [{"start": 0, "end": 5, "text": ad},
+                                      {"start": 5, "end": 9, "text": clean}]})
+        resident.insert_citations(VIDEO, [{"kind": "transcript_chunk", "seq": 0,
+                                           "timestamp_start": 0, "timestamp_end": 9, "text": text}])
+        if filtered:
+            (root / "search-settings.json").write_text('{"enabled":true,"paused":true}', encoding="utf-8")
+        assert resident.schema_version() == OLD_SCHEMA
+        before = dump(path)
+        if tool == "cli_text":
+            args = ["search", "tidal", "--text"]
+            if filtered:
+                args.append("--skip-sponsors")
+            assert uoink_cli.main(args) == 0
+            result = capsys.readouterr().out
+            if filtered:
+                assert clean in result and ad not in result
+            else:
+                assert "voucher" in result
+        else:
+            options = {"skip_sponsors": True} if filtered else {"mode": "keyword"}
+            result = runtime.call_tool(tool, {"query": "tidal", **options}, server)
+            assert result["ok"]
+            hit, = result["hits" if tool == "search_library" else "results"]
+            if filtered:
+                assert result["skip_sponsors"] and "voucher" not in str(result)
+                assert hit["timestamp_seconds"] == 5 and hit["passage"]["text"] == clean
+            else:
+                assert "voucher" in str(hit)
+        expected = "search_library" if tool == "cli_text" else tool
+        assert calls == ([(expected, True)] if filtered else [])
+        assert resident.schema_version() == OLD_SCHEMA
+        assert dump(path) == before
+    finally:
+        if server._index_singleton is not None:
+            server._index_singleton.close()
+        resident.close()
+
+
+def test_first_write_after_a_reader_upgrades_and_joins_a_pending_capture(
+        library_320, monkeypatch, product):
+    """One stdio process can search first and then queue the next save."""
+    index, _, server, _ = product
+    path = library_320 / "index.db"
+    monkeypatch.setattr(server, "DATA_ROOT", library_320)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", library_320 / "output")
+    monkeypatch.setattr(server, "INDEX_PATH", path)
+    monkeypatch.setattr(server, "_index_singleton", None)
+    watch = "https://www.youtube.com/watch?v=tidal000001"
+    short = "https://www.youtube.com/shorts/tidal000001"
+    retry = "2026-12-03T00:00:00Z"
+    reader = server._get_existing_index()
+    try:
+        assert reader.schema_version() == OLD_SCHEMA
+        assert reader.get_yoink(VIDEO)["channel"] == "Sample"
+        writer = server._get_index()
+        assert writer.schema_version() == NEW_SCHEMA
+        pending, added = writer.enqueue_pending_once(watch, 30, retry, "save_captions")
+        assert added
+        assert writer.enqueue_pending_once(short, 30, retry, "save_captions") == (pending, False)
+    finally:
+        reader.close()
+    with index.Index.open(path) as reopened:
+        assert reopened.schema_version() == NEW_SCHEMA
+        assert reopened.enqueue_pending_once(short, 30, retry, "save_captions") == (pending, False)
+        assert reopened.get_yoink(VIDEO)["channel"] == "Sample"

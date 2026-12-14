@@ -2601,8 +2601,14 @@ def main(argv=None):
                     jid = payload["job_id"]
                     capture_queue.watch_playlist_cancel(server, jid, server._job_cancel_event(jid))
                 finish_call_work(existing_threads)
-        return emit(payload, text_mode, index=(server._get_index() if text_mode
-                    and ("hits" in payload or "yoinks" in payload or "card" in payload) else None))
+        display_index = None
+        if text_mode and ("hits" in payload or "yoinks" in payload or "card" in payload):
+            # Adding titles for display must not upgrade an older helper's library.
+            try:
+                display_index = getattr(server, "_get_existing_index", server._get_index)()
+            except (OSError, sqlite3.Error):
+                pass
+        return emit(payload, text_mode, index=display_index)
     except UsageError as exc:
         print(f"uoink: {exc}", file=sys.stderr)
         return EXIT_USAGE

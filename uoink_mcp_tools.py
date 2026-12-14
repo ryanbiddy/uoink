@@ -663,6 +663,16 @@ def _item_pins(idx, video_id):
     return read(video_id) if read and video_id else []
 
 
+def _saved_search_index():
+    # A 3.20 helper may still own this library when a 3.21 client searches
+    # locally, including when the helper refused the sponsor filter.
+    backend = _b()
+    try:
+        return getattr(backend, "_get_existing_index", backend._get_index)()
+    except FileNotFoundError:
+        return backend._get_index()  # Normal first-use setup for an empty profile.
+
+
 def _search_source_availability(idx, rows) -> dict:
     """One local lookup per search page; availability never blocks saved text."""
     try:
@@ -694,7 +704,7 @@ def search_uoinks(args: dict[str, Any]) -> dict[str, Any]:
     channel = channel.strip() if isinstance(channel, str) and channel.strip() else None
     hook_type = args.get("hook_type")
     hook_type = hook_type.strip() if isinstance(hook_type, str) and hook_type.strip() else None
-    idx = _b()._get_index()
+    idx = _saved_search_index()
     page = idx.search_mode(query, limit, mode=mode, match=match,
                            **({"skip_sponsors": True} if skip else {}),
                            filters={"channel": channel, "hook_type": hook_type},
@@ -906,7 +916,7 @@ def search_clips(args: dict[str, Any]) -> dict[str, Any]:
     limit = _limit_int(args.get("limit"), default=20, low=1, high=50)
     video_id = _clean_text(args.get("video_id"))
     channel = _clean_text(args.get("channel"))
-    idx = _b()._get_index()
+    idx = _saved_search_index()
     page = idx.search_mode(query, limit, mode=mode, clips_only=True,
                            **({"skip_sponsors": True} if skip else {}),
                            video_id=video_id, filters={"channel": channel}, match=match)
