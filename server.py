@@ -14031,9 +14031,13 @@ def _legacy_extension_retry(body: dict) -> dict:
     short = capture_url("short_video", watch)
     pin = moments.requested_time(raw)
     if pin is not None:
+        # Old popups keep the pasted time spelling (90, 90s or 1m30s).
+        # Accept one literal t field only, then compare the parsed second.
+        if not re.fullmatch(re.escape(watch) + r"&t=[0-9hms]+", raw):
+            return body
         watch = moments.citation_link(watch, pin, youtube=True, lead=0)
         short = moments.citation_link(short, pin, youtube=True, lead=0)
-    if raw != watch:
+    elif raw != watch:
         return body
     _, link, mode = _failed_video_attempt(watch, short)
     if not link:

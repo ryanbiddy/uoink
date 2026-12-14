@@ -557,6 +557,35 @@ def test_only_matching_implicit_extension_retry_uses_previous_choices(keep_clips
     assert any("-f" in cmd for cmd in keep_clips.calls)
 
 
+@pytest.mark.parametrize("spelling", ["4", "04s", "0m4s", "00h00m04s"])
+def test_legacy_paste_matches_the_saved_pin_after_restart(keep_clips, extension_capture, spelling):
+    # An old popup keeps the spelling of the pasted timestamp, even for start=.
+    record_job(SHORT + "?t=4s", server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    server._jobs.clear()
+    server._restore_jobs_from_disk()
+    status, result = extension_capture(URL + "&t=" + spelling)
+    assert status == 200 and result["ok"] and result["pinned_seconds"] == 4
+    assert not any("-f" in cmd or "--write-comments" in cmd for cmd in keep_clips.calls)
+    side = check_saved(keep_clips, short=True, kept=False)
+    assert side["detail"] == "captions"
+    assert [pin["seconds"] for pin in keep_clips.idx.get_pins(VIDEO)] == [4]
+    job, = server._list_public_jobs("single")
+    assert job["state"] == "completed"
+
+
+@pytest.mark.parametrize("suffix", [
+    "&t=4&t=5", "&t=4&feature=share", "&feature=x&t=0m4s", "&t=4#other", "&t=4%73",
+    "&t=invalid", "&t=2147483648", "&t=", "&t=4s&start=4", "&start=4", "&t=0m5s",
+])
+def test_legacy_paste_rejects_unrelated_or_ambiguous_pins(keep_clips, extension_capture, suffix):
+    record_job(SHORT + "?t=4s", server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    request = {"url": URL + suffix, "interval": 30}
+    assert server._legacy_extension_retry(request) is request
+    # A malformed timestamp also must not match a failed save with no pin.
+    record_job(SHORT, server._now_iso(), error="interrupted", long_video_mode="save_captions")
+    assert server._legacy_extension_retry(request) is request
+
+
 def test_old_extension_light_retry_preserves_the_pin_and_light_save(keep_clips, extension_capture):
     record_job(SHORT + "?t=4s", server._now_iso(), error="interrupted", long_video_mode="agent_light")
     status, result = extension_capture(URL + "&t=4s")
