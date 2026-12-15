@@ -1,4 +1,4 @@
-# Submit Uoink 3.21.0 to the Chrome Web Store
+# Publish the approved Chrome 3.21.0 update
 
 Open **Uoink** in the [developer dashboard](https://chrome.google.com/webstore/devconsole).
 Use item `jfboebelijdejhffkiklkfpikonmkfhi`. Keeping the same item lets
@@ -9,42 +9,26 @@ working with the ID it already recognizes.
 submission is already with Google. Leave it there. The public version stays
 available while the update is under review.
 
-## 1. Check the package and installer links
+## Identify the submitted package
 
-Google received the ZIP built from `9467e31`. To reproduce it, run
-`python scripts/build_cws.py` from that revision and compare the result
-with [the verification receipt](VERIFICATION.md). The extension bundled
-with desktop 3.21 points to the 3.21 installers. Rebuilding from the
-desktop tag produces a different ZIP. Keep the existing submission.
+The submitted `uoink-extension-3.21.0-cws.zip` came from `9467e31`.
+Its setup page offers the public desktop 3.20.0 installers for Windows
+and Apple silicon Macs. To reproduce that ZIP, run `python scripts/build_cws.py`
+at that revision and compare the result with [the receipt](VERIFICATION.md).
 
-The extension version is 3.21.0. Setup points to the **published desktop
-3.20.0** for Windows and the Apple silicon Mac preview. Both support this
-Store ID. Verify the setup links, the GitHub backup downloads and one
-capture with the public desktop app. The extension can ship separately.
-A later desktop version needs working public installers before it can
-replace those links.
+Desktop 3.21 bundles a copy with different installer links. Its setup page
+offers desktop **3.21.0**. A build from the desktop tag produces a different
+ZIP with the same extension version. **Do not upload it over this submission.**
 
-## 2. Update the existing draft
+## Check the existing item
 
-1. In **Package**, upload the ZIP. Confirm the detected name is **Uoink**, version **3.21.0**.
-   Compare permissions and host access with the published package.
-2. In **Store listing**, check the summary and use the
-   [detailed description](listing.md). Keep the four
-   [screenshots](SCREENSHOTS.md) in order, including the reused YouTube image.
-3. Compare **Privacy practices** with the [data disclosures](privacy-practices.md),
-   [permissions](permissions-justification.md) and [public policy](https://uoink.app/privacy).
-   Keep the listing's distribution and support details unless they need a separate update.
-4. In **Test instructions**, paste the short [reviewer paragraph](reviewer-test-instructions.md).
-   Save, reopen the fields and check the saved text and images.
+Google received the package, [listing](listing.md), four
+[screenshots](SCREENSHOTS.md) and [test instructions](reviewer-test-instructions.md).
+Automatic publication was off when submitted. Compare **Package** and
+**Status** with the receipt. If 3.21.0 is already public, go straight to
+[verification](SUBMISSION-CHECKLIST.md#after-approval).
 
-## 3. Submit and hold for manual publishing
-
-Click **Submit for review**. In the confirmation dialog clear the option
-to publish automatically after review, then submit. Check that the dashboard
-shows **Pending review**. Record the package checksum, item ID, public and
-draft versions, and the publication setting.
-
-## 4. After approval
+## After approval
 
 For this submission Google gave a 30-day window **from approval** to
 publish a staged item. Check the dashboard for the actual expiry. When

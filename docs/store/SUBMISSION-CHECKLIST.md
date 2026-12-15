@@ -2,7 +2,9 @@
 
 Use [the existing item](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
 for every Chrome update. Keep this checklist with the package receipt.
-A completed submission can still be waiting for review.
+Google already has the 3.21.0 package built from `9467e31`. Use the
+[receipt](VERIFICATION.md) to identify it and resume at **After approval**.
+The checks below document how the submission was prepared.
 
 ## Before upload
 

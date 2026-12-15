@@ -14,8 +14,13 @@ from test_connected_transport import A
 def desk(machines, monkeypatch):
     import server
     from uoink_core import workbench
+    from uoink_install_isolation import IsolationBinding
     machine = machines[0]
     capture(machine)
+    # Hosted runners have no process-wide binding. The fixture's dashboard
+    # and private reader must still use their own profile and loopback ports.
+    binding = IsolationBinding(profile=machine.root, port=18121)
+    monkeypatch.setattr(server, "_isolated_binding", lambda: binding)
     monkeypatch.setattr(server, "_get_index", lambda: machine.idx)
     monkeypatch.setattr(server, "_get_existing_index", lambda: machine.idx)
     monkeypatch.setattr(server, "TOKEN", "fixture")
@@ -25,20 +30,20 @@ def desk(machines, monkeypatch):
     monkeypatch.setattr(workbench, "_reader", None)
     import library_lookup
     monkeypatch.setattr(library_lookup, "sidecar_roots", lambda root: [root / "output"])
-    origin = "http://127.0.0.1:18121"
+    origin = binding.base_url
     def request(group="connected", action="status", params=None, *, owner=origin, auth=True, raw=None, token="fixture"):
         handler = object.__new__(server.Handler)
         handler.path, handler.command = "/workbench", "POST"
-        handler.server = SimpleNamespace(server_address=("127.0.0.1", 18121))
+        handler.server = SimpleNamespace(server_address=(binding.host, binding.port))
         doc = json.dumps({"group":group, "action":action, "params":params if params is not None else {}}).encode()
         payload = raw if raw is not None else doc
-        handler.headers = {"Host":"127.0.0.1:18121","Sec-Fetch-Site":"same-origin",
+        handler.headers = {"Host":f"{binding.host}:{binding.port}","Sec-Fetch-Site":"same-origin",
                            "Content-Length":str(len(payload)),"Content-Type":"application/json"}
         if owner is not None:
             handler.headers["Origin"] = owner
         if auth:
             handler.headers["X-Uoink-Token"] = token
-        handler.client_address = ("127.0.0.1", 18121)
+        handler.client_address = (binding.host, binding.port)
         handler.wfile, handler.rfile = BytesIO(), BytesIO(payload)
         handler.connection = SimpleNamespace(gettimeout=lambda: None, settimeout=lambda timeout: None)
         res = {}

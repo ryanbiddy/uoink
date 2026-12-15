@@ -7,7 +7,7 @@ who already have the extension a short instruction.
 > Keep your Chrome extension. Install and open the desktop app, then go
 > back to your video and click Uoink.
 
-The Chrome 3.21.0 setup page offers desktop 3.20.0. Check the public
+The submitted Chrome 3.21.0 setup page offers desktop 3.20.0. Check the public
 listing and both installer destinations after publication. Until those
 checks pass, leave `addToChrome` off in the site's `content/flags.json`.
 The site checks the **desktop version** offered by the Store setup page.

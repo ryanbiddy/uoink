@@ -218,7 +218,7 @@ function backend(only) {
     if (action === "join") {
       require_(p.confirm === true && typeof p.link === "string" && p.link.includes("/#") && !s.cfg.peer);
       const [address, code] = p.link.split("/#");
-      require_(address !== s.cfg.address && address.endsWith(".tail1234.ts.net:8443"), "Choose a different device on this private network.", "invalid_address");
+      require_(address === OTHER && address !== s.cfg.address, "Choose a different device on this private network.", "invalid_address");
       require_(/^[A-Za-z0-9_-]{43}$/.test(code));
       if (s.expired) fail("This connection needs a valid invitation or device key.", "not_paired");
       s.cfg.peer = { address, id: PEER };
@@ -687,6 +687,15 @@ try {
 // Reply shapes from the real service (tests/test_connected_desktop.py) must
 // match the fake, so the browser run cannot pass against an invented contract.
 if (!base && input.contract) {
+  // Only the simulated laptop can answer a join in this two-device fixture.
+  const pair = backend();
+  const request = (action, params) => pair.handle({ group: "connected", action, params })[1];
+  assert.equal(request("enable", { address: ADDRESS, confirm: true }).ok, true);
+  const join = address => request("join", { link: address + "/#" + JOIN_CODE, confirm: true });
+  assert.equal(join(ADDRESS).code, "invalid_address");
+  assert.equal(join("https://unrelated.tail1234.ts.net:8443").code, "invalid_address");
+  assert.equal(join(OTHER).computer, OTHER);
+
   const be = backend();
   const keys = (body) => Object.keys(be.handle({ group: "connected", action: body[0], params: body[1] })[1]).filter(k => k !== "ok").sort();
   const shapes = {

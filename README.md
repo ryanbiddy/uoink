@@ -80,7 +80,7 @@ In **Research**, choose **Check coverage** to see which videos a report left out
 2. **Connect your AI.** Choose your desktop app in Uoink setup and click **Connect**. Reopen the app. When it reaches Uoink, setup gives you a question about your latest save. For terminal clients, run `uoink connect --list`.
 3. **Ask.** Try *“Find ‘size of Mars’ in my astronomy lectures and link to the exact passage.”* Use a phrase from a video you’ve saved.
 
-Good to know: the Windows installer is unsigned, so SmartScreen asks first (choose **More info → Run anyway**). The Mac app is signed and notarized. The browser button loads from the app's setup screen while the Chrome Web Store listing is pending.
+Good to know: the Windows installer is unsigned, so SmartScreen asks first (choose **More info → Run anyway**). The Mac app is signed and notarized. If you already have Uoink in Chrome, keep that copy. Otherwise you can add the browser button from the app’s setup screen.
 
 ## What you can save
 

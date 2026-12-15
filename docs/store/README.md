@@ -1,8 +1,9 @@
 # Uoink 3.21.0 store submission
 
-[Update the existing Chrome listing](SUBMIT-NOW.md) and use the
-[checklist](SUBMISSION-CHECKLIST.md) to verify the first save. This package
-pairs Chrome 3.21.0 with the public desktop 3.20.0 downloads. An extension
+[Check the submitted Chrome update](SUBMIT-NOW.md) and use the
+[checklist](SUBMISSION-CHECKLIST.md) to verify the first save. The submitted package
+pairs Chrome 3.21.0 with desktop 3.20.0. The copy bundled with desktop
+3.21.0 points to the 3.21.0 installers. An extension
 update and a desktop release have separate publication steps.
 
 - [Listing fields](listing.md)
