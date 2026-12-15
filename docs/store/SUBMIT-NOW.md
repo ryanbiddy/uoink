@@ -11,9 +11,11 @@ available while the update is under review.
 
 ## 1. Check the package and installer links
 
-Run `python scripts/build_cws.py` from the repository root. Compare the
-result with [the verification receipt](VERIFICATION.md). The package for
-this update is `dist/uoink-extension-3.21.0-cws.zip`.
+Google received the ZIP built from `9467e31`. To reproduce it, run
+`python scripts/build_cws.py` from that revision and compare the result
+with [the verification receipt](VERIFICATION.md). The extension bundled
+with desktop 3.21 points to the 3.21 installers. Rebuilding from the
+desktop tag produces a different ZIP. Keep the existing submission.
 
 The extension version is 3.21.0. Setup points to the **published desktop
 3.20.0** for Windows and the Apple silicon Mac preview. Both support this

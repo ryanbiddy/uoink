@@ -1,6 +1,10 @@
 # Uoink 3.21.0
 
-**Unreleased.** These notes describe the 3.21 source build. The download links in the setup guide still point to the current public installers.
+Which videos did your report leave out? Open **Research → Check coverage** to see the missing titles. You can also trace a line in a draft back to the moment a speaker said it, compare channels and read a saved transcript on a paired device.
+
+[Download Uoink 3.21.0](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0) for Windows 10 or 11 or the Mac preview for Apple silicon on macOS 15 or later. The Windows installer is unsigned. Check your file against `SHA256SUMS.txt` before opening it. [Linux instructions](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/linux.md) cover the headless CLI.
+
+If you already have Uoink in Chrome, keep one copy and open the desktop app. To start without the extension, paste a link into the app.
 
 ## Check what a report missed
 
@@ -40,18 +44,18 @@ You can read the opening lines and recurring questions from saved comments along
 
 Older Chrome extensions send the same request for a fresh save and a retry. When the video and timestamp match a failed capture, Uoink uses that capture's options. To choose different options, use the dashboard or the extension bundled with 3.21.
 
-For options, result codes and examples, see the [CLI guide](../cli.md#save-a-video-for-research).
+For options, result codes and examples, see the [CLI guide](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/cli.md#save-a-video-for-research).
 
 ## Read your library on another device
 
 Sharing is off by default. **Settings → Library and export → Manage devices** lets you pair another computer and a read-only phone over your private Tailscale network. You set up Tailscale Serve yourself. Uoink does not open a public endpoint.
 
-The connected library keeps searchable copies of text, notes and shelves. Open a media file to fetch it from the computer holding it. Edits in the connected library stay separate from your original captures. Pause sharing to keep the pairing. Disconnecting archives local edits and removes connected copies on this computer. Other devices can retain copies, including text you chose to keep offline. Read the [pairing and removal guide](../connected-library.md) before connecting.
+The connected library keeps searchable copies of text, notes and shelves. Open a media file to fetch it from the computer holding it. Edits in the connected library stay separate from your original captures. Pause sharing to keep the pairing. Disconnecting archives local edits and removes connected copies on this computer. Other devices can retain copies, including text you chose to keep offline. Read the [pairing and removal guide](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/connected-library.md) before connecting.
 
 ## Upgrading and using agents
 
-- The database moves from schema 44 to 46. The new tables hold sponsor tags and connected-library data. Back up your library before testing a prerelease.
+- The database moves from schema 44 to 46. The new tables hold sponsor tags and connected-library data. Back up your library before upgrading.
 - Agents and the CLI use light video saves when no setting is stored. A 3.20 settings file may already say `full` even if you never changed that option. Uoink honors it. Dashboard saves still default to full. Both light and full can use the media runtime. Run `uoink doctor` to see your settings and check the installation.
 - `uoink queue status` shows active jobs with the waiting saves. Check whether a job can be cancelled before using `uoink queue cancel --job`.
-- The [MCP server](../v2-mcp.md) keeps 100 tools, with 36 in core, 9 in search and 7 in research. Saved searches report completeness and missing content. The [corpus v1 API](../corpus-read-contract-v1.md) keeps its exact default fields. Pass `search_details=true` for the extra fields.
+- The [MCP server](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/v2-mcp.md) keeps 100 tools, with 36 in core, 9 in search and 7 in research. Saved searches report completeness and missing content. The [corpus v1 API](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/corpus-read-contract-v1.md) keeps its exact default fields. Pass `search_details=true` for the extra fields.
 - Whole-item reads over 48 KiB require `full=true` on `get_uoink_corpus`, `get_citation_map` or `get_job_status`. The stdio reply limit is still 60 KiB. Use the returned item ID or slug to read a passage when you only need part of the text. A completed job with a shortened result does not need another capture.
