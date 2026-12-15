@@ -81,6 +81,14 @@ const groups = {
     const offline = await popupEnv({ platform: "Linux", routes: { "/health": () => { throw new TypeError("offline"); } } });
     assert.equal(offline.el("status").textContent, "Offline"); assert.match(offline.el("status-help").textContent, /Terminal/);
     assert.doesNotMatch(offline.el("status-help").textContent, /Start Menu/);
+    assert.equal(offline.el("desktop-setup").hidden, false);
+    assert.equal(offline.el("open-library").hidden, true);
+    assert.equal(offline.el("research-session").hidden, true);
+    assert.equal(env.el("research-session").hidden, false);
+    assert.equal(offline.el("open-settings").hidden, true);
+    assert.equal(env.el("desktop-setup").hidden, true);
+    assert.equal(env.el("open-library").hidden, false);
+    assert.equal(env.el("open-settings").hidden, false);
     const unsupported = await popupEnv({ tab: { id: 1, url: "chrome://extensions", title: "Extensions" } });
     assert.match(unsupported.el("current-source-preview").textContent, /isn't supported/);
     assert.equal(unsupported.el("paste-add").disabled, false);

@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -9,8 +9,8 @@
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 var(--font-ui); }
-    main { max-width: var(--reader-width); margin: 0 auto; padding: 40px 24px 48px; }
-    .page-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 40px; }
+    main { max-width: var(--reader-width); margin: 0 auto; padding: 24px 24px 48px; }
+    .page-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
     .wordmark { font: 24px/1 var(--font-display); letter-spacing: -.04em; }
     a { color: var(--rust-bright); text-underline-offset: 4px; }
     a:hover { text-decoration-thickness: 2px; }
@@ -19,11 +19,19 @@
     h2 { margin: 0; font-size: 20px; line-height: 1.4; letter-spacing: -.02em; }
     p { margin: 8px 0 16px; }
     .lede, .secondary { color: var(--text-2); }
-    .setup-progress { display: flex; gap: 24px; padding: 0; margin: 24px 0 0; list-style: none; }
+    .setup-progress { display: flex; gap: 24px; padding: 0; margin: 12px 0 0; list-style: none; }
     .setup-progress a { display: flex; align-items: center; min-height: 44px; gap: 8px; color: var(--text-2); text-decoration: none; border-bottom: 2px solid var(--line); }
     .setup-progress a[aria-current="step"] { color: var(--text); border-color: var(--action); font-weight: 600; }
-    .funnel { margin: 24px 0 0; padding: 20px 24px; border: 1px solid var(--line); border-left: 4px solid var(--action); border-radius: var(--radius-input); background: var(--surface); }
+    .funnel { margin: 16px 0 0; padding: 16px 20px; border: 1px solid var(--line); border-left: 4px solid var(--action); border-radius: var(--radius-input); background: var(--surface); }
     .funnel[data-state="connected"] { border-left-color: var(--ok); }
+    body[data-funnel="connected"] .lede { display: none; }
+    body[data-funnel="connected"] #verify { padding: 12px 0; }
+    body[data-funnel="connected"] #verify .step-heading,
+    body[data-funnel="connected"] #status-instructions:empty { display: none; }
+    body[data-funnel="connected"] #status-block { margin: 0; }
+    body[data-funnel="connected"] #verify .step-body { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; margin: 0; }
+    body[data-funnel="connected"] #diagnose { min-width: 0; }
+    body[data-funnel="connected"] #diagnose[open] { flex-basis: 100%; }
     .funnel h2 { margin: 0 0 4px; }
     .funnel p { margin: 4px 0 8px; overflow-wrap: anywhere; }
     .funnel ol { margin: 8px 0 0; padding-left: 20px; }
@@ -34,6 +42,7 @@
     .step-number { color: var(--text-2); font-size: 14px; font-weight: 600; }
     .step-body { margin-left: 44px; }
     .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+    #backup-download { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; }
     /* Button system shared with the dashboard and popup (UI review
        2026-10-31). .button is secondary; .primary marks the current step's
        main action (setup.js moves it as the steps advance). */
@@ -64,10 +73,11 @@
     .capture-result { margin-top: 16px; }
     .capture-result p { margin-bottom: 8px; }
     footer { padding-top: 24px; }
+    body:not([data-funnel="connected"]) .local-only, body[data-funnel="connected"] .before-connect { display: none; }
     .page-header a, footer a { display: inline-flex; align-items: center; min-height: 44px; }
     @media (max-width: 600px) {
       main { padding: 24px 20px 32px; }
-      .page-header { margin-bottom: 24px; }
+      .page-header { margin-bottom: 16px; }
       h1 { font-size: 28px; }
       .setup-progress { gap: 16px; font-size: 13px; }
       .step-body { margin-left: 0; }
@@ -79,10 +89,11 @@
   <main aria-labelledby="page-title">
     <header class="page-header">
       <span class="wordmark" aria-label="Uoink">UOINK</span>
-      <a href="http://127.0.0.1:5179/dashboard#library" target="_blank" rel="noopener">Library</a>
+      <a class="before-connect" href="https://uoink.app/sample" target="_blank" rel="noopener noreferrer">See a sample library</a>
+      <a class="local-only" href="http://127.0.0.1:5179/dashboard#library" target="_blank" rel="noopener">Library</a>
     </header>
-    <h1 id="page-title">Set up your first capture</h1>
-    <p class="lede">Install the helper, check the connection, then save a source to your library.</p>
+    <h1 id="page-title">Find the line you heard</h1>
+    <p class="lede">Save a video now. Search a few words later to jump back to that moment.</p>
     <div id="store-install" class="notice" hidden>
       <p>Use the store version for automatic extension updates. The Uoink helper app is still required.</p>
       <a id="store-install-link" target="_blank" rel="noopener">Add to Chrome</a>
@@ -101,19 +112,19 @@
       <ol class="setup-progress">
         <li id="progress-install-item"><a id="progress-install" href="#install" aria-current="step"><span aria-hidden="true">1</span> Install</a></li>
         <li><a id="progress-verify" href="#verify"><span aria-hidden="true">2</span> Verify</a></li>
-        <li><a id="progress-capture" href="#first-capture"><span aria-hidden="true">3</span> First capture</a></li>
+        <li><a id="progress-capture" href="#first-capture"><span aria-hidden="true">3</span> Save a video</a></li>
       </ol>
     </nav>
     <section id="install" class="step" aria-labelledby="install-heading">
-      <div class="step-heading"><span class="step-number" aria-hidden="true">01</span><h2 id="install-heading">Install the helper</h2></div>
+      <div class="step-heading"><span class="step-number" aria-hidden="true">01</span><h2 id="install-heading">Get the desktop app</h2></div>
       <div class="step-body">
-        <p>The helper runs on your computer and saves captures to your local library.</p>
         <p id="install-instructions" class="secondary">Download the Windows installer, open it, and follow the installation steps.</p>
         <div class="actions">
           <a id="download-btn" class="button primary" data-win-only href="https://usage.uoink.app/get/windows?v=3.20.0&from=extension" target="_blank" rel="noopener">Download for Windows</a>
           <a id="manual-install" class="button" href="https://github.com/ryanbiddy/uoink/blob/main/REQUIREMENTS.md" target="_blank" rel="noopener" hidden>Manual install instructions</a>
-          <a id="skip-install" href="#verify">Already installed? Verify</a>
+          <a id="skip-install" href="#verify">Already installed? Check connection</a>
         </div>
+        <a id="backup-download" target="_blank" rel="noopener noreferrer" hidden>Download didn’t start? Get it from GitHub</a>
       </div>
     </section>
     <section id="verify" class="step" aria-labelledby="verify-heading">
@@ -130,13 +141,13 @@
       </div>
     </section>
     <section id="first-capture" class="step" aria-labelledby="capture-heading">
-      <div class="step-heading"><span class="step-number" aria-hidden="true">03</span><h2 id="capture-heading">Make your first capture</h2></div>
+      <div class="step-heading"><span class="step-number" aria-hidden="true">03</span><h2 id="capture-heading">Save your first video</h2></div>
       <div class="step-body">
         <p>Click the puzzle-piece Extensions icon in the toolbar and pin <strong>Uoink</strong>, so the Uoink button stays visible.</p>
-        <p>Try a public-domain NASA video on YouTube, or open a source you want to save and use the Uoink extension.</p>
+        <p>Try a public-domain NASA video from <a href="https://www.youtube.com/@NASA/videos" target="_blank" rel="noopener noreferrer">NASA’s YouTube channel</a> or paste a link to your own video.</p>
         <label for="first-capture-url">YouTube video link</label>
         <input id="first-capture-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste a video link" aria-describedby="capture-hint capture-error">
-        <p id="capture-hint" class="secondary">Connect the helper to start a capture.</p>
+        <p id="capture-hint" class="secondary">Open the desktop app to save a video.</p>
         <button id="uoink-suggested-btn" class="button" type="button" aria-describedby="capture-hint" disabled>Uoink this video</button>
         <div id="capture-result" class="capture-result" hidden>
           <p id="capture-status" role="status" aria-live="polite"></p>
@@ -145,7 +156,7 @@
         </div>
       </div>
     </section>
-    <footer class="secondary">Connect Claude Desktop, Claude Code or Cursor to all 100 Uoink tools. Capture options, AI features, library and agent connections are in <a href="http://127.0.0.1:5179/dashboard#settings/capture" target="_blank" rel="noopener">dashboard Settings</a>.</footer>
+    <footer class="secondary local-only">Connect Claude Desktop, Claude Code or Cursor to all 100 Uoink tools. Capture options, AI features, library and agent connections are in <a href="http://127.0.0.1:5179/dashboard#settings/capture" target="_blank" rel="noopener">dashboard Settings</a>.</footer>
   </main>
   <script src="lib/extract.js"></script>
   <script src="lib/store-links.js"></script>

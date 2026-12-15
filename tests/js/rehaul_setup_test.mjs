@@ -68,6 +68,7 @@ const groups = {
     assert.equal(env.el('status-block').dataset.state,'down');
     assert.match(env.el('status-text').textContent,/offline/);
     assert.match(env.el('status-instructions').textContent,/Windows Start Menu/);
+    assert.doesNotMatch(env.el('status-instructions').textContent,/Uoink Server/);
     assert.equal(env.el('uoink-suggested-btn').disabled,true);
     assert.ok(env.fetches.every(url=>url.endsWith('/health')),'no diagnostics storm while offline');
     env.el('uoink-suggested-btn').click();await settle();assert.equal(env.sent.length,0);
@@ -85,6 +86,7 @@ const groups = {
       assert.match(env.el('status-instructions').textContent,new RegExp(word));
       assert.equal(env.el('download-btn').hidden,os!=='win');
       assert.equal(env.el('manual-install').hidden,os==='win');
+      assert.equal(env.el('backup-download').hidden,os!=='win');
       assert.equal(env.el('download-btn').href,`https://usage.uoink.app/get/windows?v=${version}&from=extension`);
       if(os!=='win') assert.doesNotMatch(env.el('status-instructions').textContent,/Windows/);
       if(os!=='win') assert.doesNotMatch(env.el('install-instructions').textContent,/Windows/);
@@ -103,6 +105,10 @@ const groups = {
     assert.equal(mac.el('manual-install').hidden,true);
     assert.equal(mac.el('download-btn').href,'https://usage.uoink.app/get/mac?v=3.20.0&from=extension');
     assert.equal(mac.el('download-btn').textContent,'Download for Mac');
+    assert.equal(mac.el('backup-download').hidden,false);
+    assert.equal(mac.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.20.0/Uoink-3.20.0-macos-arm64.dmg');
+    mac.el('backup-download').click();await settle();
+    assert.equal(mac.el('funnel').dataset.state,'connecting');
     assert.match(mac.el('install-instructions').textContent,/drag Uoink to Applications/);
     const win=await setup({os:'win',setupSource:published,fetch:()=>jsonResponse({ok:false},503)});
     assert.match(win.el('download-btn').href,/^https:\/\/usage\.uoink\.app\/get\/windows\?v=[0-9.]+&from=extension$/);
@@ -152,16 +158,22 @@ const groups = {
     const intel=await setup({os:'mac',fetch:down,setupSource:intelSource});
     assert.equal(intel.el('download-btn').hidden,true);
     assert.equal(intel.el('manual-install').hidden,false);
+    assert.equal(intel.el('backup-download').hidden,true);
     assert.match(intel.el('funnel-os').textContent,/Intel/);
     assert.match(intel.el('funnel-next').textContent,/Intel chip/);
     assert.match(intel.el('install-instructions').textContent,/Apple silicon/);
     // Linux: no installer, a note instead.
     const linux=await setup({os:'linux',fetch:down});
     assert.equal(linux.el('download-btn').hidden,true);
+    assert.equal(linux.el('backup-download').hidden,true);
     assert.match(linux.el('funnel-next').textContent,/no Linux installer/i);
     // Win: Windows download through the counted redirect.
     const win=await setup({os:'win',fetch:down});
     assert.equal(win.el('download-btn').href,'https://usage.uoink.app/get/windows?v=3.20.0&from=extension');
+    assert.equal(win.el('backup-download').hidden,false);
+    assert.equal(win.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.20.0/Uoink-Setup-3.20.0.exe');
+    win.el('backup-download').click();await settle();
+    assert.equal(win.el('funnel').dataset.state,'connecting');
   },
   async navigation_motion() {
     for (const reducedMotion of [true, false]) {

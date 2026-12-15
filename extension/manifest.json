@@ -4,7 +4,7 @@
   "name": "Uoink",
   "short_name": "Uoink",
   "version": "3.21.0",
-  "description": "Save YouTube transcripts, frames and comments to a local library your AI can search and cite. Needs the Uoink app on Windows or Mac.",
+  "description": "Save YouTube transcripts and jump back to the line you heard. Requires the free Uoink desktop app for Windows or Apple silicon Macs.",
   "homepage_url": "https://uoink.app",
   "permissions": [
     "alarms",

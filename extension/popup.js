@@ -863,6 +863,12 @@ async function ping() {
   document.getElementById("status").textContent = serverOnline ? "Running" : "Offline";
   document.getElementById("dot").className = `status-dot ${serverOnline ? "running" : "offline"}`;
   document.getElementById("status-help").textContent = serverOnline ? "" : popupOfflineHint();
+  document.getElementById("desktop-setup").hidden = serverOnline;
+  const research = document.getElementById("research-session");
+  research.hidden = !serverOnline;
+  if (!serverOnline && research.open) research.open = false;
+  document.getElementById("open-library").hidden = !serverOnline;
+  document.getElementById("open-settings").hidden = !serverOnline;
   uoinkCurrentBtn.disabled = !serverOnline || !currentSource || currentSourceQueued || currentCaptureBusy;
   uoinkAllowRetryBtn.disabled = !serverOnline;
   uoinkPodcastBtn.disabled = !serverOnline;

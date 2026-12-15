@@ -57,6 +57,15 @@ function setPlatform(os, arch) {
   const macDownload = platformOs === "mac" && PUBLISHED_MAC_DMG !== "" && !isIntelMac();
   $("download-btn").hidden = !windows && !macDownload;
   $("manual-install").hidden = windows || macDownload;
+  const backup = $("backup-download");
+  backup.hidden = !windows && !macDownload;
+  if (!backup.hidden) {
+    const version = macDownload ? PUBLISHED_MAC_DMG : PUBLISHED_INSTALLER_VERSION;
+    const file = macDownload ? `Uoink-${version}-macos-arm64.dmg` : `Uoink-Setup-${version}.exe`;
+    backup.href = `https://github.com/ryanbiddy/uoink/releases/download/v${version}/${file}`;
+  } else {
+    backup.removeAttribute("href");
+  }
   $("download-btn").href = downloadUrl("win");
   $("download-btn").textContent = "Download for Windows";
   if (macDownload) {
@@ -64,9 +73,9 @@ function setPlatform(os, arch) {
     $("download-btn").textContent = "Download for Mac";
   }
   $("install-instructions").textContent = windows
-    ? "Download the Windows installer, open it, and follow the installation steps. Agent connections include all 100 Uoink tools."
+    ? "Run the installer and open Uoink. This tab connects automatically."
     : macDownload
-      ? "Download Uoink for Mac (Apple silicon), open it, and drag Uoink to Applications. Then open Uoink from Applications."
+      ? "Open the download and drag Uoink to Applications. Open Uoink there, then return to this tab."
       : isIntelMac()
         ? "The Mac app is built for Apple silicon (M1 or newer) and does not run on Intel Macs. Use the manual install instructions."
         : `No ${platformOs === "mac" ? "Mac" : "Linux"} download is published yet. Use the manual install instructions.`;
@@ -79,14 +88,14 @@ function setPlatform(os, arch) {
 // connected. Pure rendering from helperUp, probeDone and downloadClicked.
 function funnelCopy() {
   const where = { win: "this PC", mac: "this Mac", linux: "this computer" }[platformOs];
-  const why = "Uoink saves transcripts to your own disk, so it needs a small app on your computer. It is free and has no account.";
+  const why = "You’ve added the Chrome button. The app saves transcripts to your own disk. No account needed.";
   if (funnelState === "connected") {
-    return { title: "Connected", body: `Uoink is running on ${where}. Your captures save to your own library on this computer.`,
-      next: ["Open any YouTube video and click the Uoink button, or paste a link in step 3 below.", "Your saved video shows up in the Library with its transcript."] };
+    return { title: "Connected", body: `Uoink is running on ${where}.`,
+      next: ["Click Uoink on a YouTube video or paste its link below.", "In Library, search for a few words from the video and click a timestamp."] };
   }
   if (funnelState === "connecting") {
     const how = platformOs === "mac" ? "Open the downloaded file, drag Uoink to Applications, then open Uoink."
-      : "Open the installer you just downloaded and finish it. Uoink starts when it is done.";
+      : "Run the Windows installer, then open Uoink from the Start menu.";
     return { title: "Waiting for Uoink to start", body: why, next: [how, "This page connects by itself. You do not need to refresh."] };
   }
   if (funnelState === "checking") return { title: "Checking for Uoink", body: "Looking for the Uoink app on this computer.", next: [] };
@@ -99,7 +108,7 @@ function funnelCopy() {
       ? [intel ? "This Mac has an Intel chip. The Mac app is built for Apple silicon (M1 or newer), so there is no download for it yet."
           : "There is no Linux installer. Linux users can run the helper from source.",
         "Use the manual install instructions below. This page connects once the helper is running."]
-      : ["Download the app and open it.", "Come back to this tab. It connects by itself and shows what to try first."],
+      : [],
   };
 }
 
@@ -121,7 +130,7 @@ function renderFunnel() {
   $("install").hidden = connected;
   $("progress-install-item").hidden = connected;
   $("funnel-os").hidden = connected || funnelState === "checking";
-  $("funnel-os").textContent = { win: "Windows 10 or 11", mac: isIntelMac() ? "Mac with an Intel chip" : "Mac with Apple silicon", linux: "Linux" }[platformOs];
+  $("funnel-os").textContent = { win: "Windows 10 or 11", mac: isIntelMac() ? "Mac with an Intel chip" : "Mac preview · Apple silicon · macOS 15 or later", linux: "Linux" }[platformOs];
 }
 
 function setFunnel(helperAnswered) {
@@ -130,9 +139,9 @@ function setFunnel(helperAnswered) {
 }
 
 function helperOfflineDetail() {
-  if (platformOs === "mac") return "Open Uoink from Applications, or run uoink-helper from Terminal. This page will check again automatically.";
+  if (platformOs === "mac") return "Open Uoink from Applications. This tab checks again automatically.";
   if (platformOs === "linux") return "Run uoink-helper from Terminal. This page will check again automatically.";
-  return "Open the Windows Start Menu, type Uoink, and start Uoink Server. This page will check again automatically.";
+  return "Open Uoink from the Windows Start Menu. This tab checks again automatically.";
 }
 
 function markCurrent(step) {
@@ -174,15 +183,15 @@ function applySource() {
 function renderAvailability() {
   $("uoink-suggested-btn").disabled = !helperUp || captureStarting || !!captureId;
   $("uoink-suggested-btn").textContent = captureStarting ? "Starting capture…" : captureFinished ? "Captured" : captureId ? "Capture started" : "Uoink this video";
-  $("capture-hint").textContent = !helperUp ? "Connect the helper to start a capture."
-    : "The capture runs in the background and saves to your library.";
+  $("capture-hint").textContent = !helperUp ? "Open the desktop app to save a video."
+    : "Keep the Uoink desktop app open while it saves. You can close this tab.";
 }
 
 function showConnection(up) {
   helperUp = up;
   $("status-block").dataset.state = up ? "running" : "down";
   $("status-text").textContent = up ? RUNNING_COPY[platformOs] : "Uoink is offline";
-  $("status-instructions").textContent = up ? "Connected. You can start your first capture." : helperOfflineDetail();
+  $("status-instructions").textContent = up ? "" : helperOfflineDetail();
   if (!up) $("diagnose").hidden = true;
   setFunnel(up);
   markCurrent(up ? "capture" : funnelState === "needs-app" ? "install" : "verify");
@@ -359,10 +368,12 @@ $("skip-install").addEventListener("click", (event) => {
   checkConnection(true);
 });
 $("verify-btn").addEventListener("click", () => checkConnection(true));
-$("download-btn").addEventListener("click", () => {
+function waitForDesktopApp() {
   downloadClicked = true;
   if (!helperUp) setFunnel(false);
-});
+}
+$("download-btn").addEventListener("click", waitForDesktopApp);
+$("backup-download").addEventListener("click", waitForDesktopApp);
 $("uoink-suggested-btn").addEventListener("click", startFirstCapture);
 $("first-capture-url").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing) startFirstCapture();
