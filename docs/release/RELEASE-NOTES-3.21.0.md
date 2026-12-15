@@ -4,7 +4,7 @@ Which videos did your report leave out? Open **Research → Check coverage** to 
 
 [Download Uoink 3.21.0](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0) for Windows 10 or 11 or the Mac preview for Apple silicon on macOS 15 or later. The Windows installer is unsigned. Check your file against `SHA256SUMS.txt` before opening it. [Linux instructions](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/linux.md) cover the headless CLI.
 
-If you already have Uoink in Chrome, keep one copy and open the desktop app. To start without the extension, paste a link into the app.
+Already have Uoink in Chrome? Keep that extension and install the desktop app from this release, even if Chrome offers an older version. You can also paste a link straight into the desktop app.
 
 ## Check what a report missed
 
@@ -48,7 +48,7 @@ For options, result codes and examples, see the [CLI guide](https://github.com/r
 
 ## Read your library on another device
 
-Sharing is off by default. **Settings → Library and export → Manage devices** lets you pair another computer and a read-only phone over your private Tailscale network. You set up Tailscale Serve yourself. Uoink does not open a public endpoint.
+Sharing is off by default. **Settings → Library and export → Manage devices** lets you pair another computer and a read-only phone over your private Tailscale network. You set up Tailscale Serve yourself. Requesting an HTTPS certificate puts your computer’s full Tailscale name in a permanent public log. The log contains no library content. Anyone on your Tailscale network with the invitation link can claim it. Each link works once and expires after five minutes.
 
 The connected library keeps searchable copies of text, notes and shelves. Open a media file to fetch it from the computer holding it. Edits in the connected library stay separate from your original captures. Pause sharing to keep the pairing. Disconnecting archives local edits and removes connected copies on this computer. Other devices can retain copies, including text you chose to keep offline. Read the [pairing and removal guide](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/connected-library.md) before connecting.
 
@@ -58,4 +58,26 @@ The connected library keeps searchable copies of text, notes and shelves. Open a
 - Agents and the CLI use light video saves when no setting is stored. A 3.20 settings file may already say `full` even if you never changed that option. Uoink honors it. Dashboard saves still default to full. Both light and full can use the media runtime. Run `uoink doctor` to see your settings and check the installation.
 - `uoink queue status` shows active jobs with the waiting saves. Check whether a job can be cancelled before using `uoink queue cancel --job`.
 - The [MCP server](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/v2-mcp.md) keeps 100 tools, with 36 in core, 9 in search and 7 in research. Saved searches report completeness and missing content. The [corpus v1 API](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/corpus-read-contract-v1.md) keeps its exact default fields. Pass `search_details=true` for the extra fields.
-- Whole-item reads over 48 KiB require `full=true` on `get_uoink_corpus`, `get_citation_map` or `get_job_status`. The stdio reply limit is still 60 KiB. Use the returned item ID or slug to read a passage when you only need part of the text. A completed job with a shortened result does not need another capture.
+- For `get_uoink_corpus` and `get_citation_map`, request `full=true` to read more than 48 KiB at once. The same limit applies to `get_job_status` when the job result includes combined Markdown. A completed job can return item IDs and a `corpus_refusal`. Use an ID or slug to read a passage without repeating the capture. The stdio reply limit remains 60 KiB.
+- On a Mac, unattended setup checks give Python and yt-dlp more time to start. Run `uoink doctor` to check a computer that runs Uoink in the background.
+
+## Before installing on Windows
+
+Download `SHA256SUMS.txt` from this release and find the line for `Uoink-Setup-3.21.0.exe`. Open PowerShell in the folder where you saved the installer and run this command.
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath './Uoink-Setup-3.21.0.exe').Hash
+```
+
+Compare all 64 characters with the checksum on that line. Uppercase and lowercase letters mean the same thing. If the values differ, do not open the file.
+
+The Windows media runtime still uses Torch 2.8.0 and Transformers 4.57.6 for compatibility with WhisperX 3.8.6. See the [dependency advisories](https://github.com/ryanbiddy/uoink/blob/v3.21.0/docs/security.md#advisories-that-wait-on-whisperx).
+
+## Checksums
+
+| File | Size | SHA-256 |
+| --- | --- | --- |
+| `Uoink-Setup-3.21.0.exe` | 578,050,731 B | `42addee58c147c9ce24f6ad994ea9dec7079ba2b8e9a19aafa181e752d1bd6af` |
+| `uoink-3.21.0.mcpb` | 127,229 B | `e2cc92de3e403cda77c4b40f190416fcb5a9e909ef38877885782f509814d8c3` |
+| `Uoink-3.21.0-macos-arm64.dmg` | 543,404,961 B | `4c7372e0a3779fdbc7859da7c61c914f4ae7d69534aaf69b93d3516bba422a8b` |
+| `uoink-3.21.0-macos.mcpb` | 124,865 B | `2529d954fdd12cbb70b9b6da6ae70e247935ab8606536d1d9a15bf8832fbb4b1` |

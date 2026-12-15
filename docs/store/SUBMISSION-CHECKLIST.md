@@ -2,14 +2,16 @@
 
 Use [the existing item](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
 for every Chrome update. Keep this checklist with the package receipt.
-Google already has the 3.21.0 package built from `9467e31`. Use the
-[receipt](VERIFICATION.md) to identify it and resume at **After approval**.
+Google published the 3.21.0 package built from `9467e31` on December 15,
+2026. The [receipt](VERIFICATION.md) identifies the ZIP and signed download.
 The checks below document how the submission was prepared.
 
 ## Before upload
 
-- [ ] Build the ZIP with `python scripts/build_cws.py` and save its checksum
-  and file inventory. Check the name, version, manifest permissions, allowed
+- [ ] To reproduce this submission, build at `9467e31` with `python scripts/build_cws.py`.
+  Compare the checksum and inventory with the [receipt](VERIFICATION.md).
+  Keep the submitted ZIP. A build from the desktop tag has different download links.
+  Check the name, version, manifest permissions, allowed
   hosts and absence of the development key and mock API.
 - [ ] Compare the Store ID with the ID the public desktop app accepts.
   Check both setup download buttons and both GitHub backups against the
@@ -33,10 +35,9 @@ The checks below document how the submission was prepared.
 
 ## After approval
 
-- [ ] Check the deadline in the dashboard and publish manually when approved
-  for release. Confirm the public version and item ID.
+- [x] Published manually and confirmed the public version and item ID.
 - [ ] Check a signed Store install in a fresh profile and an in-place Store
   update. Verify the local connection, one copy of the extension, retained
   preferences, a first save and **Copy Markdown**.
-- [ ] Verify the public installers again. Follow the
-  [website handoff](website-copy-notes.md) before enabling **Add to Chrome**.
+- [x] Verified the published installer links for Windows and Apple silicon.
+  Follow the [website handoff](website-copy-notes.md) when the desktop version changes.

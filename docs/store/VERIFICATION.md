@@ -1,6 +1,11 @@
 # Build and verification receipt
 
-## Chrome 3.21.0 with desktop 3.20.0
+## Chrome 3.21.0
+
+[Uoink 3.21.0](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
+went live on December 15, 2026. The Store ID is
+`jfboebelijdejhffkiklkfpikonmkfhi`. The setup tab offers desktop 3.20.0
+for Windows and Apple silicon Macs.
 
 The Chrome Web Store package came from commit
 `9467e31f9d7fd556f091886bfad7dc415483ba5f`. Two clean builds produced
@@ -16,24 +21,38 @@ contents receipt into `dist/`.
 | Excluded | The manifest development key and `lib/mock-api.js` |
 | Access | Same eight permissions and six host patterns as Store 3.18.1 |
 
+After publication the dashboard showed **Published - public**. The listing
+showed 3.21.0, the desktop requirement and four screenshots.
+
+Google’s update service delivered 3.18.1 before publication and 3.21.0
+afterward. We verified the Store and item signatures on the 504,620-byte
+3.21.0 CRX. Its SHA-256 was
+`84915210764e9b0f58eb23da1345cb45364cf77a1451e580f5820981f84884a2`.
+All 48 other files in the submitted ZIP matched the CRX byte for byte.
+The manifest matched after accounting for Google’s update URL.
+Both setup links redirected to the same 3.20.0 installers as the GitHub
+backups. We checked the installer response headers and fetched the release’s
+`SHA256SUMS.txt`. This check did not download or hash the installers.
+
 The targeted suite passed 248 tests across 16 files. It covered packaging,
 popup and setup behavior, download links, capture routing, retries, clipboard
 handling and desktop detection. The layout checks used simulated Windows,
 Apple silicon, Intel Mac, ChromeOS and Linux platform data.
 
-In disposable Chromium profiles, the offline popup reopened setup. The tab
-detected the desktop app and saved one test video. Searching the words
-found the matching line in the reader. Separate runs exercised clean
-installs and upgrades from the 3.18.1 extension with desktop versions
-3.18.1, 3.20.0 and 3.21.0. The upgrade kept the interval and after-save
-preference and opened no repeat setup tab.
+We tested fresh installs and upgrades from Chrome 3.18.1 against desktop
+3.18.1, 3.20.0 and 3.21.0. The tests used unpacked copies in disposable
+Chromium profiles, desktop source, isolated ports and local media. We ran
+all six combinations with the development ID and again with the Store ID.
 
-The tests used unpacked copies with the development ID, isolated loopback
-ports, desktop source and local media. Copying new files over an unpacked
-extension could leave its old worker active. Using **Reload** in the test
-profile loaded the new worker. The upgrade check also verified the new
-capture request and the saved interval. Google delivers the signed update
-separately. Check that delivery after publication.
+The offline popup reopened setup. Once the desktop app started, the tab
+detected it. Each test saved one transcript. Searching for “bridge” opened
+the matching line at 0:01. With the Store ID, **Copy Markdown** sent the
+complete 89,711-byte sample to a test clipboard on all three desktop versions.
+
+Copying files over an unpacked extension could leave the old worker active.
+After **Reload** and a browser restart, upgrades kept the capture interval
+and after-save preference without opening setup again. We did not install
+the signed CRX or measure automatic updates on users’ computers.
 
 For [the first screenshot](SCREENSHOTS.md), a saved lecture opened at
 3:40 for “giant impact”. The link back to YouTube starts at 3:38 to

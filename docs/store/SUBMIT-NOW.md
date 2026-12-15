@@ -1,13 +1,16 @@
-# Publish the approved Chrome 3.21.0 update
+# Chrome 3.21.0 is live
+
+The [public listing](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
+updated on December 15, 2026. Existing Store users can keep their copy.
+See [the delivery checks](VERIFICATION.md) before preparing another update.
 
 Open **Uoink** in the [developer dashboard](https://chrome.google.com/webstore/devconsole).
 Use item `jfboebelijdejhffkiklkfpikonmkfhi`. Keeping the same item lets
 existing Store users receive an update and keeps the desktop connection
 working with the ID it already recognizes.
 
-**Check Status first.** If the same version says **Pending review**, the
-submission is already with Google. Leave it there. The public version stays
-available while the update is under review.
+For a future update, check **Status** first. If it says **Pending review**,
+Google has the submission. The current version stays available during review.
 
 ## Identify the submitted package
 
@@ -24,17 +27,13 @@ ZIP with the same extension version. **Do not upload it over this submission.**
 
 Google received the package, [listing](listing.md), four
 [screenshots](SCREENSHOTS.md) and [test instructions](reviewer-test-instructions.md).
-Automatic publication was off when submitted. Compare **Package** and
-**Status** with the receipt. If 3.21.0 is already public, go straight to
-[verification](SUBMISSION-CHECKLIST.md#after-approval).
+Use the **Published** tab
+under **Status** to distinguish the public version from any new draft.
 
 ## After approval
 
-For this submission Google gave a 30-day window **from approval** to
-publish a staged item. Check the dashboard for the actual expiry. When
-ready, publish the approved update on this same listing. Check the
-[public listing](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
-and run the [post-publication checks](SUBMISSION-CHECKLIST.md#after-approval).
+For a future update, check the deadline in the dashboard, publish to the
+same listing and run the [post-publication checks](SUBMISSION-CHECKLIST.md#after-approval).
 
 A Store install can update in place. For a bundled extension, update the
 desktop app, reload the unpacked copy at `chrome://extensions` and refresh
