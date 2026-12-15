@@ -37,8 +37,9 @@ class _Checks:
         self.rows = []
         self.scope = None
 
-    def start(self, key, label, fix, probe):
-        deadline = min(self.end, time.monotonic() + self.timeout)
+    def start(self, key, label, fix, probe, *, timeout=None):
+        duration = self.timeout if timeout is None else timeout
+        deadline = min(self.end, time.monotonic() + duration)
         pending = Future()
         identity = (self.scope, key)
 
@@ -85,12 +86,19 @@ class _Checks:
         return collect
 
 
+def _binding():
+    return isolation.current_binding() or isolation.resolve_from_process([])
+
+
 def _invoke(argv, deadline):
     # Keep user config, secrets, FFREPORT and Python startup hooks out of probes.
     keys = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
             "LOCALAPPDATA", "APPDATA", "PYTHONUSERBASE", "PYTHONNOUSERSITE")
     env = {k: os.environ[k] for k in keys if k in os.environ}
     env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", HF_HUB_OFFLINE="1")
+    if argv[0] == sys.executable:
+        env.update(isolation.child_environ(_binding()))
+        env.update(UOINK_USAGE_SHARING="0", UOINK_DISABLE_AVAILABILITY_CHECK="1")
     if time.monotonic() >= deadline:
         raise TimeoutError
     proc = subprocess.Popen(argv, cwd=_APP, env=env, stdin=subprocess.DEVNULL,
@@ -108,7 +116,7 @@ def _invoke(argv, deadline):
 
 
 def _profile(server):
-    binding = isolation.current_binding() or isolation.resolve_from_process([])
+    binding = _binding()
     root = binding.profile if binding else _platform.user_data_dir()
     if binding and (not root.is_dir() or root.resolve() != root or binding.port == isolation.PRODUCTION_PORT):
         raise ValueError
@@ -420,9 +428,16 @@ def _cooldown(root, settings):
     return _row("cooldown", "YouTube", "ok", f"No active delay. Request gap {status['gap_seconds']} seconds.")
 
 
-def run(server=None, *, timeout=3.0, total_timeout=8.0):
+def run(server=None, *, timeout=None, total_timeout=None):
     """Check a CLI or an existing dashboard process, without importing server."""
-    checks = _Checks(timeout, total_timeout)
+    # Background launchd jobs can take over seven seconds to import yt-dlp.
+    # This includes the login helper that runs Setup checks. Only the two
+    # Python children need extra time. Keep explicit and filesystem limits.
+    detached = _PLATFORM == "darwin" and not _interactive()
+    python_timeout = 15.0 if detached and timeout is None else None
+    if total_timeout is None:
+        total_timeout = 20.0 if python_timeout is not None else 8.0
+    checks = _Checks(3.0 if timeout is None else timeout, total_timeout)
     rows = checks.rows
     version = None
     isolated = bool(isolation.current_binding() or os.environ.get(isolation.ENV_PROFILE))
@@ -445,7 +460,7 @@ def run(server=None, *, timeout=3.0, total_timeout=8.0):
                      if binding else "Using the standard profile."))
 
     cli = checks.start("cli", "CLI", "Check the Python executable, uoink_cli.py and VERSION in the same install.",
-                       lambda end: _cli(binding, server, end))
+                       lambda end: _cli(binding, server, end), timeout=python_timeout)
     settings = checks.start("settings", "Settings", "Check settings.json in the active profile.",
                             lambda _: _json(root, "settings.json", 1024 * 1024))()
     if settings is not None:
@@ -490,7 +505,8 @@ def run(server=None, *, timeout=3.0, total_timeout=8.0):
     for name in ("yt-dlp", "ffmpeg", "ffprobe"):
         fix = ("Check that yt-dlp is installed for this Python." if name == "yt-dlp"
                else f"Check the bundled {name} or the version on this process's PATH.")
-        tools.append((name, checks.start(name.replace("-", "_"), name, fix, lambda end, n=name: _tool(n, end))))
+        tools.append((name, checks.start(name.replace("-", "_"), name, fix, lambda end, n=name: _tool(n, end),
+                                         timeout=python_timeout if name == "yt-dlp" else None)))
 
     version = cli()
     if version:

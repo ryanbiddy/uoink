@@ -65,6 +65,14 @@ uoink doctor --text
 
 Each row in `checks` has an `id`, `label`, `status`, `message` and `fix`. The status is `ok`, `warning`, `error`, `unknown` or `skipped`. Warnings, unknowns and skips exit 0. Any error exits 1 with `code: doctor_failed`, and the answer still lists every check. A helper warning can appear while local commands keep working. The `agent_saves` row shows the default video detail that agents and the CLI will use.
 
+If a scheduled Mac job fails, run `uoink doctor` from that job. Terminal can
+have different permissions. Without an attached terminal on macOS, both
+`doctor` and the dashboard’s **Setup checks** allow up to 15 seconds each for
+CLI help and the yt-dlp version check. These checks run in parallel and
+share a 20-second overall limit.
+Other checks still have three seconds each. A timeout means the check didn't
+finish in time. Try the same command at normal priority before reinstalling.
+
 `uoink serve doctor` still runs the older helper report, with index migration status and the stdio MCP check. It writes its JSON to stderr.
 
 ## Export a shelf as text

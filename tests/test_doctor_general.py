@@ -406,3 +406,73 @@ def test_mac_path_and_output_are_independently_bounded(profile, monkeypatch):
         assert check["output"]["status"] == "ok" and check["launcher"]["status"] == "skipped"
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("platform, tty, dashboard, limits, slow_allowed", [
+    ("darwin", False, False, {}, True),
+    ("darwin", True, False, {}, False),
+    ("darwin", True, True, {}, False),
+    ("darwin", False, True, {}, True),
+    ("win32", False, False, {}, False),
+    ("linux", False, False, {}, False),
+    ("darwin", False, False, {"timeout": 1}, False),
+    ("darwin", False, False, {"total_timeout": 2}, False),
+])
+def test_slow_python_probes_only_get_extra_time_in_unattended_mac_processes(
+        profile, monkeypatch, platform, tty, dashboard, limits, slow_allowed):
+    """A working yt-dlp took over seven seconds with launchd's Background priority."""
+    monkeypatch.setattr(doctor, "_PLATFORM", platform)
+    monkeypatch.setattr(doctor, "_interactive", lambda: tty)
+    monkeypatch.setattr(doctor._platform, "mac_bundle_contents", lambda: None)
+    backend = SimpleNamespace(DATA_ROOT=profile.profile, PORT=profile.port,
+                              DESKTOP_ROOT=profile.output_dir,
+                              _heartbeat_payload=lambda: {"freshness": {"state": "fresh"}})
+    original = doctor._invoke
+    windows = {}
+
+    def slow_python(argv, deadline):
+        if argv[0] == sys.executable:
+            name = "cli" if "--help" in argv else "yt_dlp"
+            windows[name] = deadline - time.monotonic()
+            if windows[name] < 7.5:
+                raise subprocess.TimeoutExpired(argv, windows[name])
+        else:
+            windows[Path(argv[0]).stem] = deadline - time.monotonic()
+        return original(argv, deadline)
+
+    output = doctor._output
+
+    def check_folder(root, binding, server, settings, deadline):
+        windows["output"] = deadline - time.monotonic()
+        return output(root, binding, server, settings, deadline)
+
+    monkeypatch.setattr(doctor, "_invoke", slow_python)
+    monkeypatch.setattr(doctor, "_output", check_folder)
+    check = rows(doctor.run(backend if dashboard else None, **limits))
+    for name in ("cli", "yt_dlp"):
+        assert check[name]["status"] == ("ok" if slow_allowed else "error")
+        if slow_allowed:
+            assert 7.5 < windows[name] <= 15
+        else:
+            assert "timed out" in check[name]["message"]
+            assert windows[name] <= min(limits.get("timeout", 3), limits.get("total_timeout", 8))
+    for name in ("output", "ffmpeg", "ffprobe"):
+        assert windows[name] <= 3 and check[name]["status"] == "ok"
+
+
+@pytest.mark.parametrize("env_only", [False, True])
+def test_python_probe_inherits_only_the_selected_isolation_and_offline_policy(tmp_path, monkeypatch, env_only):
+    root = tmp_path / "isolated"
+    root.mkdir()
+    monkeypatch.setenv("UOINK_YOUTUBE_API_KEY", "private-value")
+    monkeypatch.setenv("UOINK_USAGE_SHARING", "1")
+    monkeypatch.setenv("UOINK_DISABLE_AVAILABILITY_CHECK", "0")
+    code = "import os, json; print(json.dumps({k:v for k,v in os.environ.items() if k.startswith('UOINK_')}))"
+    with isolation.bound_isolation(profile=root, port=int(os.getenv("UOINK_ISOLATED_PORT", "18126"))) as binding:
+        if env_only:
+            monkeypatch.setattr(isolation, "current_binding", lambda: None)
+        data = doctor._invoke([sys.executable, "-B", "-S", "-c", code], time.monotonic() + 5)
+        assert json.loads(data) == {
+            **isolation.child_environ(binding), "UOINK_USAGE_SHARING": "0",
+            "UOINK_DISABLE_AVAILABILITY_CHECK": "1",
+        }
