@@ -13,8 +13,10 @@ private network. You control the Tailscale settings.
 
 - Install Tailscale on each computer and on the phone, and sign in to the same
   Tailscale network on all of them.
-- Tailscale Serve needs MagicDNS and HTTPS certificates turned on for that
-  network.
+- Tailscale Serve needs MagicDNS and HTTPS certificates. Check the computer's
+  name before requesting a certificate. A public log permanently records its
+  full Tailscale name, such as `computer.network.ts.net`. Access to the reader
+  stays private. [Tailscale explains which names appear in the log](https://tailscale.com/docs/how-to/set-up-https-certificates).
 - On each computer that shares, run this in a terminal:
 
   ```sh

@@ -196,15 +196,19 @@
       }
       return {command, node};
     }
+    function certificateNotice() {
+      return sub("Serve keeps access private. The HTTPS certificate puts this computer’s full Tailscale name in a permanent public certificate log.");
+    }
+
     function serveSteps() {
       const {command, node} = serveCommand(status.port || PORT);
       const steps = el("ol", "study-steps");
       const one = el("li", "", "Install Tailscale on this computer and sign in.");
       const two = el("li");
-      two.append(el("span", "", "Run this command in a terminal on this computer."), node, " ", copy("Copy command", command, view));
+      two.append(certificateNotice(), el("span", "", "Run this command in a terminal on this computer."), node, " ", copy("Copy command", command, view));
       const three = el("li", "", "Tailscale shows an https address that ends in .ts.net:8443. Paste it below.");
       steps.append(one, two, three);
-      return group("", steps, sub("Uoink never changes your Tailscale settings. Serve keeps the address on your own private Tailscale network. Don’t use Funnel, which makes the address public."));
+      return group("", steps, sub("Uoink never changes your Tailscale settings. Don’t use Funnel. It makes the reader public."));
     }
 
     function setup() {
@@ -411,7 +415,7 @@
       const {command, node} = serveCommand(status.port || PORT);
       const line = el("p");
       line.append("To route ", status.address || "this address", " to this computer, run the command below.", node, " ");
-      details.append(el("summary", "", "Tailscale Serve setup"), line, copy("Copy command", command, view),
+      details.append(el("summary", "", "Tailscale Serve setup"), certificateNotice(), line, copy("Copy command", command, view),
         sub("Uoink never changes your Tailscale settings. If the phone or the other computer can’t connect, run this command again on this computer."));
       return details;
     }

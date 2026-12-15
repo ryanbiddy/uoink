@@ -123,6 +123,10 @@ Uoink makes these outbound requests:
   (`--thumbnails`, off by default) does Uoink request each video's
   `i.ytimg.com/vi/<video ID>/hqdefault.jpg` image. It keeps the image's
   SHA-256 hash and address in the video's local history, not the image.
+- **Tailscale setup.** Requesting an HTTPS certificate for a computer puts
+  its full Tailscale name in a permanent public log, even if you never pair a
+  device. The log contains no library content. See
+  [Tailscale's certificate guidance](https://tailscale.com/docs/how-to/set-up-https-certificates).
 - **Connected library: only if you turn it on and pair a device.** It is off
   by default. Your devices connect over your own Tailscale network through
   Tailscale Serve. Uoink has no server in between and never changes your

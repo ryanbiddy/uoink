@@ -339,6 +339,13 @@ try {
     const command = dialog.locator("code", { hasText: "tailscale serve" });
     assert.equal(await command.textContent(), "tailscale serve --bg --https=8443 http://127.0.0.1:5386");
     await dialog.getByText("Uoink never changes your Tailscale settings", { exact: false }).waitFor();
+    const checkCertificateNotice = async () => {
+      const notice = dialog.getByText("public certificate log", { exact: false });
+      assert.ok(await notice.isVisible(), "Show the HTTPS name disclosure before sharing");
+      assert.ok(await notice.evaluate(el => !!(el.compareDocumentPosition(el.closest("dialog").querySelector("code"))
+        & Node.DOCUMENT_POSITION_FOLLOWING)), "Explain the public name before the Serve command");
+    };
+    await checkCertificateNotice();
     assert.equal(be.calls.filter(c => c.action !== "status").length, 0, "opening the tool changes nothing");
     await shot("setup");
     const addressBox = dialog.getByLabel("This computer’s private address");
@@ -355,6 +362,10 @@ try {
     await dialog.getByText("Sharing is on").waitFor();
     assert.deepEqual(be.calls.find(c => c.action === "enable").params, { address: ADDRESS, confirm: true });
     await dialog.getByText(ADDRESS).first().waitFor();
+    const setup = dialog.locator("summary", { hasText: "Tailscale Serve setup" });
+    await setup.click();
+    await checkCertificateNotice();
+    await setup.click();
 
     // 2. Phone: single-use link with a QR code that is never logged or put in a URL.
     await click("Pair a phone");
