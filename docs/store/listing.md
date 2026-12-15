@@ -1,14 +1,11 @@
 # Uoink 3.21.0 listing fields
 
-Use the manifest name and summary below. They are already in the upload zip.
-The dashboard may populate them from the manifest instead of offering editable
-fields. Paste the detailed description into Store listing.
+Chrome takes the name and summary from the ZIP. Paste only the text inside
+the detailed description block into the Store listing.
 
-Every line is true of the app today. Paste the detailed description as it is.
-
-Keep it free of keyword lists. Google rejected the 3.18.1 submission on
-2026-11-30 for keyword spam (reference Yellow Argon) over a list of browser
-names. Name other products only where a sentence needs them, once each.
+Google cited keyword spam (Yellow Argon) in the 3.18.1 review on 2026-11-30
+after a draft listed browser names. Name a service where it helps explain
+what the user can do or what information the service receives.
 
 ## Name
 
@@ -16,51 +13,50 @@ Uoink
 
 ## Summary
 
-Save YouTube transcripts, frames and comments to a local library your AI can search and cite. Needs the Uoink app on Windows or Mac.
+Save YouTube transcripts and jump back to the line you heard. Requires the free Uoink desktop app for Windows or Apple silicon Macs.
 
 ## Category and language
 
-Productivity. Choose the Research & Education subcategory if offered.
-English (United States).
+Education. English (United States).
 
 ## Detailed description
 
-Save a source while you browse, then find it again in your own library.
+```text
+Remember the line but forgot which video it came from? Save a YouTube video with Uoink. Later, search for the words you remember. Click the timestamp to see the line in context.
 
-Uoink captures YouTube transcripts, frames, comments and source details on your computer. It also supports X posts and articles, Reddit threads, and supported web pages and podcast links. What gets saved depends on the source.
+You need the free Uoink desktop app. It runs on Windows 10 or 11 and on Apple silicon Macs with macOS 15 or later (Mac preview). No Uoink account needed.
 
-The free Uoink desktop app for Windows or Apple-silicon Macs is required. It saves everything to your own disk. Install it from https://uoink.app/install and keep it running. Right after you add the extension, a setup page checks for the app, links the right download for your computer, and shows "Connected" when it is running. Without the app, the extension shows Offline and explains how to connect it. Capture controls stay disabled until it connects.
+1. Add Uoink to Chrome. The setup tab checks for the desktop app and offers the download for your computer. If you closed setup, open the popup and click Set up the desktop app. You can also get it at https://uoink.app/install
+2. Install and open the app. Keep the extension you already added. When setup says Connected, paste a YouTube link or click Uoink on a video you have permission to save.
+3. Search in Library. Click the time in a result to read that line in context. Click the time beside the line to hear it on YouTube.
 
-To save a source:
+A video save can include a transcript, selected frames and comments. You can also save podcast episodes, X posts and Articles you can read, Reddit threads and web pages. You choose when to import links from YouTube Watch Later, X Bookmarks or Reddit Saved.
 
-1. Click Uoink on a supported page, open the toolbar popup, press Alt+U, or use the right-click menu.
-2. Choose what to save. You can also paste a supported link into the popup.
-3. Open the local Library to search the saved text and read it with its source details. Copy a capture when you want to use it in another app.
+Keep the desktop app open while you save. The popup shows progress. You can copy a passage or a whole transcript, then paste it into your own notes. If you choose Claude or ChatGPT after a save, Uoink can open a chat tab for you. You decide what to paste and send.
 
-What you can do once it is running:
+Where your data goes
 
-- Search your whole library by what was said, and open the exact passage with its source details.
-- Let your AI search it too. The desktop app connects Claude and other AI apps that support MCP to your library, so they can search and cite what you saved.
-- Save podcast episodes and sources you follow, and keep new ones coming into the same library.
-- Choose what happens after a save, such as a notification with buttons that copy the capture for your AI chat.
-- See suggestions for what to save or read next, based on your own library.
-- Send a link from your phone to your own Uoink inbox and have it saved on your computer.
+The desktop app stores your library on your computer. The extension talks to it locally. Chrome can sync your screenshot interval preference. Some previews load thumbnails from the source.
 
-YouTube captures can include a timestamped transcript, selected frames, comments and metadata. X Articles can be captured from the article you can already read in your browser. Uoink does not unlock paywalls or grant access to private content. Save only material you have permission to use.
+Usage sharing is off by default. If you opt in, Uoink sends daily counts, app details and random IDs, without the content you saved. Model libraries may send their own usage data. Optional services and AI tools can receive material you choose to share and may charge for use.
 
-Your library stays on your computer. Uoink has no account or hosted library. The extension talks to the helper at 127.0.0.1:5179, which means your own computer. It stores capture state locally; the screenshot interval preference can sync through your browser account.
+Privacy and network activity
+https://uoink.app/privacy
 
-Some previews load source thumbnails. After a capture is copied, the extension can open your AI chat in a new tab. It does not paste or submit the capture for you. You choose what to share.
+Try the example in the screenshots
 
-Optional helper features can send selected material to Anthropic using your own API key. Authorized discovery requests can contact ScrapeCreators. Transcription runs locally with a model that ships with the helper; optional extra models download on request, and model-library telemetry can make outside connections. These details and controls are explained in the privacy policy.
+Search for “giant impact” in the saved lecture to find the passage at 3:40. Both OpenStax lectures are by Introduction to Astronomy, shared under CC BY.
+https://creativecommons.org/licenses/by/4.0/
 
-Usage sharing is off by default. If you turn it on in the helper, it sends daily usage counts and app details to usage.uoink.app. Reports include random install and report IDs, but no captured content, URLs, titles, file paths, search text, prompts, API keys or account details. Settings shows the report and lets you turn sharing off.
+The Origin of the Moon (slide image credited to NASA/JPL-Caltech)
+https://www.youtube.com/watch?v=V9w3Fhh9BkM&t=220s
 
-Uoink is free and open source. Requires a Chromium-based browser and the Uoink desktop app on Windows 10 or 11, or on macOS 15 or later with Apple silicon. Intel Macs are not supported yet. Optional third-party services can charge for use.
+Mercury (suggested video thumbnail)
+https://www.youtube.com/watch?v=Gg7QsqdoZbg
 
-Install the desktop app: https://uoink.app/install
-Privacy and network calls: https://uoink.app/privacy
-Source code and support: https://github.com/ryanbiddy/uoink
+Source code and support
+https://github.com/ryanbiddy/uoink
+```
 
 ## Single purpose
 
@@ -75,7 +71,7 @@ Save sources the user chooses while browsing into a local research library, with
 | Support URL | https://github.com/ryanbiddy/uoink/issues |
 | Support email | hi@uoink.app |
 | Price | Free |
-| Mature content | No; the listing has no mature content |
+| Mature content | No. The listing has no mature content |
 
-Verify that the support mailbox receives mail. This pass did not send mail.
+Check the support mailbox before changing the contact address.
 Upload the screenshots in the order listed in [SCREENSHOTS.md](SCREENSHOTS.md).

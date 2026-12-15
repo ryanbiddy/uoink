@@ -1,14 +1,50 @@
 # Build and verification receipt
 
-> Historical: this receipt is the 2026-10-24 build of 3.11.0 and is kept for its
-> method. The receipt for the current zip is printed by `python scripts/build_cws.py`
-> (path, size, SHA-256, file list) and written next to the zip as
-> `dist/uoink-extension-<VERSION>-cws.contents.json`.
+## Chrome 3.21.0 with desktop 3.20.0
+
+The Chrome Web Store package came from commit
+`9467e31f9d7fd556f091886bfad7dc415483ba5f`. Two clean builds produced
+the same ZIP. `python scripts/build_cws.py` writes the package and its
+contents receipt into `dist/`.
+
+| Field | Verified locally |
+|---|---|
+| Package | `uoink-extension-3.21.0-cws.zip` |
+| SHA-256 | `35c733e5ead1b277fe212d0869c99c215b89cf148f6032939b09f4d8850ecca3` |
+| Size | 497,935 bytes |
+| Files | 49, with `manifest.json` at the root |
+| Excluded | The manifest development key and `lib/mock-api.js` |
+| Access | Same eight permissions and six host patterns as Store 3.18.1 |
+
+The targeted suite passed 248 tests across 16 files. It covered packaging,
+popup and setup behavior, download links, capture routing, retries, clipboard
+handling and desktop detection. The layout checks used simulated Windows,
+Apple silicon, Intel Mac, ChromeOS and Linux platform data.
+
+In disposable Chromium profiles, the offline popup reopened setup. The tab
+detected the desktop app and saved one test video. Searching the words
+found the matching line in the reader. Separate runs exercised clean
+installs and upgrades from the 3.18.1 extension with desktop versions
+3.18.1, 3.20.0 and 3.21.0. The upgrade kept the interval and after-save
+preference and opened no repeat setup tab.
+
+The tests used unpacked copies with the development ID, isolated loopback
+ports, desktop source and local media. Copying new files over an unpacked
+extension could leave its old worker active. Using **Reload** in the test
+profile loaded the new worker. The upgrade check also verified the new
+capture request and the saved interval. Google delivers the signed update
+separately. Check that delivery after publication.
+
+For [the first screenshot](SCREENSHOTS.md), a saved lecture opened at
+3:40 for “giant impact”. The link back to YouTube starts at 3:38 to
+include a little context.
+
+## Archive from 3.11.0
 
 Prepared on 2026-10-24 in `feat/cws-ready`. No commits, pushes, ref changes,
 account creation, uploads or submissions. Release version fields remain 3.11.0.
 
-## Upload archive
+### Upload archive
 
 - Path: `dist/uoink-extension-3.11.0-cws.zip`
 - Size: **372,021 bytes** (363.30 KiB)
@@ -75,7 +111,7 @@ uoink-memory.html
 uoink-memory.js
 ```
 
-## Checks completed
+### Checks completed
 
 All Python verification used:
 `<repo>/_scratch/ig-native/Scripts/python.exe`.
@@ -110,7 +146,7 @@ Local logs and scripts are in ignored `_scratch/cws/`: `security.log`,
 `setup.log`, `confirm-tests.log`, `static.log`, `browser-smoke.json`,
 `browser-smoke.log`, `env.ps1`, `static.py` and `smoke.py`.
 
-## Browser load test
+### Browser load test
 
 Chrome for Testing **153.0.8010.12** loaded the extracted contents of the final
 ZIP in a new profile under `_scratch/cws`. This tests the upload payload through

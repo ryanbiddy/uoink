@@ -1,5 +1,21 @@
 # Screenshot sources
 
+## Chrome 3.21.0
+
+- `321-find.png` shows a previously saved transcript of
+  [The Origin of the Moon](https://www.youtube.com/watch?v=V9w3Fhh9BkM&t=220s)
+  by Introduction to Astronomy. The search result and the reader both
+  show the words “giant impact” at 3:40.
+- `01-uoink-button-on-youtube.png` shows the same lecture on YouTube and
+  a suggested [Mercury lecture](https://www.youtube.com/watch?v=Gg7QsqdoZbg)
+  by the same channel. Both use OpenStax material and carry a
+  [Creative Commons Attribution license](https://creativecommons.org/licenses/by/4.0/).
+  The slide credits NASA/JPL-Caltech for the public domain illustration.
+- `321-download.png` and `321-connected.png` show the extension setup
+  page in a disposable profile. They contain no saved videos.
+
+## Original 3.12.0 inventory
+
 Every saved source visible in the 3.12.0 store screenshots, captured on
 2026-10-31. YouTube licenses were read from each video's own license field
 (shown in its description as "Creative Commons Attribution license (reuse
