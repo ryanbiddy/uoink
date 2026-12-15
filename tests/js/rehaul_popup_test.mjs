@@ -85,6 +85,19 @@ const groups = {
     assert.equal(offline.el("open-library").hidden, true);
     assert.equal(offline.el("research-session").hidden, true);
     assert.equal(env.el("research-session").hidden, false);
+    for (const id of ["after-save", "starter-prompts"]) {
+      assert.equal(offline.el(id).hidden, true, id + " needs a first save");
+      assert.equal(env.el(id).hidden, false, id + " is available online");
+    }
+    for (const [os, arch, word] of [["mac", "x86-64", /Intel/], ["cros", "arm", /ChromeOS/], ["mac", "arm", /Applications/]]) {
+      const card = await popupEnv({ platform: os === "mac" ? "MacIntel" : "Linux", platformInfo: { os, arch },
+        routes: { "/health": () => jsonResponse({ok:false}, 503) } });
+      assert.match(card.el("status-help").textContent, word);
+      if (os === "cros" || arch === "x86-64") {
+        assert.doesNotMatch(card.el("status-help").textContent, /Applications|Start menu|Terminal/);
+        assert.match(card.el("setup-heading").textContent, /supported computer/);
+      }
+    }
     assert.equal(offline.el("open-settings").hidden, true);
     assert.equal(env.el("desktop-setup").hidden, true);
     assert.equal(env.el("open-library").hidden, false);

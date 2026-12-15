@@ -24,7 +24,14 @@
     .setup-progress a[aria-current="step"] { color: var(--text); border-color: var(--action); font-weight: 600; }
     .funnel { margin: 16px 0 0; padding: 16px 20px; border: 1px solid var(--line); border-left: 4px solid var(--action); border-radius: var(--radius-input); background: var(--surface); }
     .funnel[data-state="connected"] { border-left-color: var(--ok); }
-    body[data-funnel="connected"] .lede { display: none; }
+    body[data-funnel="connected"] .lede,
+    body[data-funnel="connected"] .setup-progress,
+    body[data-funnel="connected"] #first-capture .step-number,
+    body[data-supported="false"]:not([data-funnel="connected"]) :is(.lede, nav, .step-number, #skip-install, #verify, #first-capture) { display: none; }
+    body[data-funnel="connected"] #first-capture .step-heading,
+    body[data-supported="false"] #install .step-heading { display: block; }
+    body[data-funnel="connected"] #first-capture .step-body,
+    body[data-supported="false"] #install .step-body { margin-left: 0; }
     body[data-funnel="connected"] #verify { padding: 12px 0; }
     body[data-funnel="connected"] #verify .step-heading,
     body[data-funnel="connected"] #status-instructions:empty { display: none; }
@@ -121,7 +128,7 @@
         <p id="install-instructions" class="secondary">Download the Windows installer, open it, and follow the installation steps.</p>
         <div class="actions">
           <a id="download-btn" class="button primary" data-win-only href="https://usage.uoink.app/get/windows?v=3.20.0&from=extension" target="_blank" rel="noopener">Download for Windows</a>
-          <a id="manual-install" class="button" href="https://github.com/ryanbiddy/uoink/blob/main/REQUIREMENTS.md" target="_blank" rel="noopener" hidden>Manual install instructions</a>
+          <a id="manual-install" class="button" href="https://uoink.app/install" target="_blank" rel="noopener noreferrer" hidden>See supported computers</a>
           <a id="skip-install" href="#verify">Already installed? Check connection</a>
         </div>
         <a id="backup-download" target="_blank" rel="noopener noreferrer" hidden>Download didn’t start? Get it from GitHub</a>

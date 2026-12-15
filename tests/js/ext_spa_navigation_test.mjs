@@ -81,12 +81,12 @@ const YT_BTN_ID = "stc-yt-send-to-claude";
 const YT_ANCHOR = "ytd-watch-metadata #top-level-buttons-computed";
 const VIDEO_ID = "abc123def45";
 
-async function youtubeEnv(href) {
+async function youtubeEnv(href, online = true) {
   const env = makeEnv({
     href,
     title: "Some video - YouTube",
     onSend: (msg) => {
-      if (msg.type === "stcPing") return { ok: true };
+      if (msg.type === "stcPing") return { ok: online };
       if (msg.type === "stcExtract") return { data: { ok: true, queued: true } };
       return { ok: true };
     },
@@ -112,6 +112,17 @@ function addWatchAnchor(env) {
 }
 
 async function youtube() {
+  await scenario("Offline YouTube control opens setup", async () => {
+    const { env, events } = await youtubeEnv("https://www.youtube.com/", false);
+    addWatchAnchor(env);
+    env.ctx.location.href = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
+    events.fireWindow("yt-navigate-finish");
+    runTimeouts(env);
+    env.runIntervals();
+    await settle();
+    const button = env.document.getElementById(YT_BTN_ID);
+    check(!!button && /setup/i.test(button.title), "Offline button names the setup action", button?.title);
+  });
   await scenario("E2 YouTube home stays inert", async () => {
     const { env, urlChecks } = await youtubeEnv("https://www.youtube.com/");
     check(!env.document.getElementById(YT_BTN_ID), "E2: no button on the YouTube home page");
@@ -145,6 +156,7 @@ async function youtube() {
       "E2: the in-page button appears in the action row after in-site navigation");
     check(!!btn && !btn.disabled && btn.classList.contains("uoink-status-online"),
       "E2: the button shows the live helper status", btn && [...btn.classList.names]);
+    check(/save/i.test(btn?.title) && !/claude/i.test(btn?.title), "Capture does not assume an AI destination", btn?.title);
     check(timersOf(env, INJECT_RETRY_MS) === 0,
       "E2: the injection retry loop stops once the button is in", [...env.intervalDelays.values()]);
     if (btn) btn.userClick();

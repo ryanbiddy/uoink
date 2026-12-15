@@ -54,6 +54,7 @@ export async function popupEnv(options = {}) {
   doc.addEventListener = (event, callback) => { env.events[event] = callback; };
   env.ctx.TextDecoder = TextDecoder;
   env.ctx.chrome.runtime.getManifest = () => ({ version: "3.8.1" });
+  if (options.platformInfo) env.ctx.chrome.runtime.getPlatformInfo = cb => cb(options.platformInfo);
   env.ctx.chrome.tabs.query = async () => [options.tab || { id: 7, title: "An example video", url: "https://www.youtube.com/watch?v=abc123def45" }];
   env.ctx.chrome.scripting.executeScript = async () => [];
   env.clipboard = [];

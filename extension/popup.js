@@ -846,14 +846,38 @@ const captureStream = PopupCaptures.stream({
   },
 });
 
-function popupOfflineHint() {
-  const os = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "").toLowerCase();
-  if (/mac|darwin/.test(os)) return "Open Uoink from Applications or Spotlight, then try again.";
-  if (/linux|cros|chrome os/.test(os)) {
-    return "If you ran Uoink from source, start python server.py again in Terminal.";
-  }
-  return "Start Uoink from the Start menu, then try again.";
+let popupPlatform;
+function popupOS() {
+  return String(popupPlatform?.os || navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "").toLowerCase();
 }
+function popupIntelMac() {
+  return /mac|darwin/.test(popupOS()) && /^x86/i.test(popupPlatform?.arch || "");
+}
+function popupOfflineHint() {
+  const os = popupOS();
+  if (popupIntelMac()) {
+    return "This Mac has an Intel chip. The Mac app needs Apple silicon and macOS 15 or later.";
+  }
+  if (/mac|darwin/.test(os)) return "Open Uoink from Applications or Spotlight, then try again.";
+  if (/cros|chrome ?os/.test(os)) return "The desktop app doesn’t run on ChromeOS.";
+  if (/linux/.test(os)) return "The Linux version runs in Terminal and doesn’t include the Chrome extension.";
+  if (/^win/.test(os)) return "Start Uoink from the Start menu, then try again.";
+  return "You’ll need Windows 10 or 11, or an Apple silicon Mac with macOS 15 or later.";
+}
+
+function showSetupCard() {
+  const os = popupOS();
+  const supported = /^win/.test(os) || (/mac|darwin/.test(os) && !popupIntelMac());
+  document.getElementById("setup-heading").textContent = supported ? "Open Uoink to start saving" : "Uoink needs a supported computer";
+  document.getElementById("setup-link").textContent = supported ? "Set up the desktop app" : "See your options";
+  document.getElementById("status-help").textContent = (supported ? "Already installed? " : "") + popupOfflineHint();
+}
+
+// The platform string alone can say MacIntel even on Apple silicon.
+chrome.runtime.getPlatformInfo?.(info => {
+  popupPlatform = info;
+  if (!closed && !serverOnline) showSetupCard();
+});
 async function ping() {
   let health = null;
   try { health = await STC.ping(); } catch (_) {}
@@ -862,11 +886,13 @@ async function ping() {
   serverOnline = !!health?.ok;
   document.getElementById("status").textContent = serverOnline ? "Running" : "Offline";
   document.getElementById("dot").className = `status-dot ${serverOnline ? "running" : "offline"}`;
-  document.getElementById("status-help").textContent = serverOnline ? "" : popupOfflineHint();
+  if (!serverOnline) showSetupCard();
   document.getElementById("desktop-setup").hidden = serverOnline;
-  const research = document.getElementById("research-session");
-  research.hidden = !serverOnline;
-  if (!serverOnline && research.open) research.open = false;
+  for (const id of ["research-session", "starter-prompts", "after-save"]) {
+    const panel = document.getElementById(id);
+    panel.hidden = !serverOnline;
+    if (!serverOnline && panel.open) panel.open = false;
+  }
   document.getElementById("open-library").hidden = !serverOnline;
   document.getElementById("open-settings").hidden = !serverOnline;
   uoinkCurrentBtn.disabled = !serverOnline || !currentSource || currentSourceQueued || currentCaptureBusy;

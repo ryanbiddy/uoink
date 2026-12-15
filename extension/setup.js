@@ -12,7 +12,7 @@ const PUBLISHED_MAC_DMG = PUBLISHED_INSTALLER_VERSION;
 // Same tracked redirect the uoink.app buttons use (it counts downloads without
 // IP addresses or cookies, then sends the visitor to the GitHub release asset).
 const GET_BASE = "https://usage.uoink.app/get";
-const RUNNING_COPY = { win: "Running on this PC", mac: "Running on this Mac", linux: "Running on this computer" };
+const RUNNING_COPY = { win: "Running on this PC", mac: "Running on this Mac" };
 const $ = (id) => document.getElementById(id);
 let platformOs = "win";
 let platformArch = "";
@@ -50,13 +50,20 @@ function isIntelMac() { return platformOs === "mac" && /^x86/i.test(platformArch
 
 function setPlatform(os, arch) {
   const value = String(os || "").toLowerCase();
-  platformOs = /^(mac|darwin)/.test(value) ? "mac" : /^(linux|cros|openbsd)/.test(value) ? "linux" : "win";
+  platformOs = /^(mac|darwin)/.test(value) ? "mac" : /^win/.test(value) ? "win"
+    : /^(cros|chrome ?os)/.test(value) ? "cros" : /^linux/.test(value) ? "linux" : "other";
   if (arch !== undefined) platformArch = String(arch || "");
   document.body.dataset.platform = platformOs;
   const windows = platformOs === "win";
   const macDownload = platformOs === "mac" && PUBLISHED_MAC_DMG !== "" && !isIntelMac();
   $("download-btn").hidden = !windows && !macDownload;
-  $("manual-install").hidden = windows || macDownload;
+  const supported = windows || macDownload;
+  document.body.dataset.supported = String(supported);
+  const manual = $("manual-install");
+  manual.hidden = supported;
+  manual.href = platformOs === "linux" ? "https://github.com/ryanbiddy/uoink/blob/main/docs/linux.md" : "https://uoink.app/install";
+  manual.textContent = platformOs === "linux" ? "Read the Linux CLI guide" : "See supported computers";
+  $("install-heading").textContent = supported ? "Get the desktop app" : "Ways to use Uoink";
   const backup = $("backup-download");
   backup.hidden = !windows && !macDownload;
   if (!backup.hidden) {
@@ -76,9 +83,11 @@ function setPlatform(os, arch) {
     ? "Run the installer and open Uoink. This tab connects automatically."
     : macDownload
       ? "Open the download and drag Uoink to Applications. Open Uoink there, then return to this tab."
-      : isIntelMac()
-        ? "The Mac app is built for Apple silicon (M1 or newer) and does not run on Intel Macs. Use the manual install instructions."
-        : `No ${platformOs === "mac" ? "Mac" : "Linux"} download is published yet. Use the manual install instructions.`;
+      : platformOs === "mac"
+        ? "The Mac preview runs on Apple silicon with macOS 15 or later."
+        : platformOs === "linux"
+          ? "You can use the command line to save and search on Linux."
+          : "To save from Chrome, use Windows 10 or 11, or an Apple silicon Mac with macOS 15 or later.";
   if (!helperUp && $("status-block").dataset.state === "down") $("status-instructions").textContent = helperOfflineDetail();
   renderFunnel();
 }
@@ -87,8 +96,8 @@ function setPlatform(os, arch) {
 // not found), connecting (the download was started, waiting for the helper) and
 // connected. Pure rendering from helperUp, probeDone and downloadClicked.
 function funnelCopy() {
-  const where = { win: "this PC", mac: "this Mac", linux: "this computer" }[platformOs];
-  const why = "You’ve added the Chrome button. The app saves transcripts to your own disk. No account needed.";
+  const where = { win: "this PC", mac: "this Mac" }[platformOs] || "this computer";
+  const why = "You’ve added the Chrome button. All you need now is the desktop app. It saves transcripts to your own disk. No Uoink account needed.";
   if (funnelState === "connected") {
     return { title: "Connected", body: `Uoink is running on ${where}.`,
       next: ["Click Uoink on a YouTube video or paste its link below.", "In Library, search for a few words from the video and click a timestamp."] };
@@ -99,17 +108,15 @@ function funnelCopy() {
     return { title: "Waiting for Uoink to start", body: why, next: [how, "This page connects by itself. You do not need to refresh."] };
   }
   if (funnelState === "checking") return { title: "Checking for Uoink", body: "Looking for the Uoink app on this computer.", next: [] };
-  const intel = isIntelMac();
-  const unsupported = intel || platformOs === "linux";
-  return {
-    title: "Uoink needs its free desktop app",
-    body: why,
-    next: unsupported
-      ? [intel ? "This Mac has an Intel chip. The Mac app is built for Apple silicon (M1 or newer), so there is no download for it yet."
-          : "There is no Linux installer. Linux users can run the helper from source.",
-        "Use the manual install instructions below. This page connects once the helper is running."]
-      : [],
-  };
+  if (document.body.dataset.supported === "false") {
+    const note = {
+      linux: "Uoink for Linux runs in Terminal and doesn’t include the Chrome extension.",
+      cros: "The desktop app doesn’t run on ChromeOS.",
+      mac: isIntelMac() ? "This Mac has an Intel chip. The Mac preview needs Apple silicon." : "The Mac download is unavailable.",
+    }[platformOs] || "The desktop app isn’t available for this system.";
+    return { title: "Uoink needs a supported computer", body: "You can still browse the sample library without installing anything.", next: [note] };
+  }
+  return { title: "Uoink needs its free desktop app", body: why, next: [] };
 }
 
 function renderFunnel() {
@@ -130,7 +137,7 @@ function renderFunnel() {
   $("install").hidden = connected;
   $("progress-install-item").hidden = connected;
   $("funnel-os").hidden = connected || funnelState === "checking";
-  $("funnel-os").textContent = { win: "Windows 10 or 11", mac: isIntelMac() ? "Mac with an Intel chip" : "Mac preview · Apple silicon · macOS 15 or later", linux: "Linux" }[platformOs];
+  $("funnel-os").textContent = { win: "Windows 10 or 11", mac: isIntelMac() ? "Mac with an Intel chip" : "Mac preview · Apple silicon · macOS 15 or later", linux: "Linux", cros: "ChromeOS", other: "Other system" }[platformOs];
 }
 
 function setFunnel(helperAnswered) {
@@ -139,8 +146,10 @@ function setFunnel(helperAnswered) {
 }
 
 function helperOfflineDetail() {
+  if (isIntelMac()) return "Use an Apple silicon Mac with macOS 15 or later.";
   if (platformOs === "mac") return "Open Uoink from Applications. This tab checks again automatically.";
-  if (platformOs === "linux") return "Run uoink-helper from Terminal. This page will check again automatically.";
+  if (platformOs === "linux") return "The Linux version runs in Terminal.";
+  if (platformOs !== "win") return "See supported computers for desktop downloads.";
   return "Open Uoink from the Windows Start Menu. This tab checks again automatically.";
 }
 
@@ -190,7 +199,7 @@ function renderAvailability() {
 function showConnection(up) {
   helperUp = up;
   $("status-block").dataset.state = up ? "running" : "down";
-  $("status-text").textContent = up ? RUNNING_COPY[platformOs] : "Uoink is offline";
+  $("status-text").textContent = up ? (RUNNING_COPY[platformOs] || "Running on this computer") : "Uoink is offline";
   $("status-instructions").textContent = up ? "" : helperOfflineDetail();
   if (!up) $("diagnose").hidden = true;
   setFunnel(up);

@@ -263,13 +263,13 @@
     btn.classList.remove("uoink-status-online", "uoink-status-offline", "uoink-status-checking");
     btn.classList.add(`uoink-status-${serverStatus}`);
     if (serverStatus === "online") {
-      btn.title = "Extract transcript + screenshots and open Claude";
+      btn.title = "Save this video to your Uoink library";
       btn.disabled = false;
     } else if (serverStatus === "offline") {
-      btn.title = "Uoink Helper offline. Click to start.";
+      btn.title = "The Uoink desktop app is offline. Open setup.";
       btn.disabled = false;
     } else {
-      btn.title = "Checking Uoink Helper status...";
+      btn.title = "Checking for the Uoink desktop app…";
       btn.disabled = true;
     }
   }
