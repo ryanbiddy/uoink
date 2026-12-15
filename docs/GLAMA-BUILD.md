@@ -52,9 +52,17 @@ The Ubuntu `mcp-linux-container` CI job runs these commands. The smoke test comp
 
 ## Metadata snapshot updates
 
-Input names, types, required fields, enums, and constraints remain frozen. Tool metadata is shared by stdio, HTTP, and the CLI in `uoink_mcp_tools.py`. Input descriptions are added to a copy for clients; the raw registry schemas and phase contract snapshots remain unchanged.
+Stdio, HTTP and the CLI share the registry in `uoink_mcp_tools.py`. A documentation refresh preserves field names, types, required fields, enums and constraints. The server adds descriptions to a copy of the input schema for clients.
 
-With repository dependencies installed and the parent environment isolated as described in `tests/update_mcp_wire_goldens.py`, update documentation through:
+Install the repository dependencies in a clean virtual environment and [isolate the parent environment](../AGENTS.md#protect-the-library). Run the commands from the repository root. Put the checkout on `PYTHONPATH` so both the updater and the clients it starts import the same source.
+
+```sh
+export PYTHONPATH="$PWD"
+```
+
+In PowerShell, use `$env:PYTHONPATH = (Get-Location).Path`. Check with `python -c "import tests.mcp_wire as wire; print(wire.ROOT)"`. If another installed package owns `tests`, use a virtual environment without that package.
+
+For a documentation change, run the following command.
 
 ```sh
 python -B tests/update_mcp_wire_goldens.py --metadata-only
@@ -62,4 +70,21 @@ python -B tests/update_mcp_wire_goldens.py --metadata-only
 
 This reads the real stdio server, checks that input contracts and tool order are unchanged, then updates only descriptions, titles, annotations, output schemas, and input descriptions in the wire baseline. It preserves protocol fixtures. Review the diff and run the MCP tests, including `tests/test_mcp_metadata.py`.
 
-The refresh also synchronizes tool descriptions in `.mcpb/manifest.json`. Stable return shapes are documented in `OUTPUT_SCHEMAS` and advertised by HTTP, which already returns `structuredContent`. Stdio keeps its existing JSON-text response contract and omits `outputSchema`: the [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/server/tools.mdx) requires structured results when that field is advertised. Its descriptions document return values instead. Adding structured stdio results is a separate response-contract change.
+The refresh also synchronizes tool descriptions in `.mcpb/manifest.json`. Stable return shapes are documented in `OUTPUT_SCHEMAS` and advertised by HTTP, which already returns `structuredContent`. Stdio keeps its existing JSON-text response contract and omits `outputSchema` because the [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2026-07-28/server/tools.mdx) requires structured results when that field is advertised. Its descriptions document return values instead. Adding structured stdio results is a separate response-contract change.
+
+## Reviewed input changes
+
+Test the new inputs with real clients first. Compare the old and new schemas by tool name. In a separate JSON file, list only the optional fields to add (`add`) and the enum values to append (`extend`). Leave descriptions out. Review that file alongside the behavior tests before updating the baseline.
+
+For example, these commands reproduce the 3.21 change **starting with the 3.20 baseline**. Apply the input review once. The second command updates the search example embedded in the prompt.
+
+```sh
+python -B tests/update_mcp_wire_goldens.py --reviewed-inputs tests/fixtures/mcp_wire/inputs-3.21.json
+python -B tests/update_mcp_wire_goldens.py --search-only
+git diff -- tests/fixtures/mcp_wire .mcpb/manifest.json
+python -m pytest -q tests/test_mcp_wire_refresh.py tests/test_mcp_wire.py tests/test_mcp_metadata.py tests/test_mcp_saved_wire.py tests/test_mcp_extension_copy.py
+python scripts/check_mcp_inventory.py
+python scripts/build_agent_kit.py --check
+```
+
+The first command compares the reviewed schema with the running stdio server. It refuses changes to tool order, required fields, existing constraints, annotations or outputs. An extra or missing addition also stops the refresh. If the baseline already includes the change, run just the checks. Review the search example separately, including the source IDs, the wrapper around library content and any added result fields.

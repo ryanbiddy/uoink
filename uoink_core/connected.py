@@ -1,0 +1,605 @@
+"""Opt-in reader transport, separate from the privileged desktop helper.
+
+One computer and one read-only phone can pair with each host. HTTPS is
+terminated by private Tailscale Serve. No application token is shared.
+"""
+from __future__ import annotations
+
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from uoink_core import storage
+from uoink_core.connected_store import Catalog
+from uoink_core.connected_text import LinkError, device_id, encode, require
+
+PORT = 5386
+_MAX_RESPONSE = 10 * 1024 * 1024
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_ROOT = re.compile(rf"https://({_LABEL})\.({_LABEL})\.ts\.net(?::8443)?")
+_PRIVATE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+_FILES = {"/": ("phone.html", "text/html; charset=utf-8"),
+          "/phone.js": ("phone.js", "text/javascript; charset=utf-8"),
+          "/phone.css": ("phone.css", "text/css; charset=utf-8"),
+          "/offline.js": ("offline.js", "text/javascript; charset=utf-8")}
+_STATIC = Path(__file__).resolve().parents[1] / "assets" / "dashboard"
+_DENIED = ("This connection needs a valid invitation or device key.", "not_paired")
+_PRIVATE_ONLY = ("Check the private Tailscale Serve connection.", "private_only")
+# Transient. Readers keep their device key and retry later.
+_PAUSED = ("This library is paused. Try again soon.", "paused")
+
+
+def endpoint(address):
+    require(isinstance(address, str) and len(address) < 180 and _ROOT.fullmatch(address),
+            "Use your private https://computer.network.ts.net:8443 address.", "invalid_address")
+    return urlsplit(address)
+
+
+def _digest(token):
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def _resolve(host, port):
+    # Limit the caller's wait even if the OS resolver is stalled.
+    require(_DNS.acquire(blocking=False), "Name lookup is busy. Try again.", "peer_offline")
+    addresses = []
+    def lookup():
+        try:
+            for answer in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+                ip = ipaddress.ip_address(answer[4][0])
+                if any(ip in network for network in _PRIVATE):
+                    addresses.append(str(ip))
+        except (OSError, ValueError):
+            pass
+        finally:
+            _DNS.release()
+    worker = threading.Thread(target=lookup, name="Library DNS", daemon=True)
+    worker.start()
+    worker.join(4)
+    require(not worker.is_alive() and addresses, "The computer has no private address.", "peer_offline")
+    return addresses[0]
+
+
+_DNS = threading.BoundedSemaphore(3)
+
+
+class _PrivateTLS(http.client.HTTPSConnection):
+    """Use the numeric address we checked but verify TLS for the Serve name."""
+    def connect(self):
+        addr = _resolve(self.host, self.port)
+        raw = socket.create_connection((addr, self.port), timeout=self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def post(address, action, body, token):
+    parsed = endpoint(address)
+    require(action in ("claim", "changes", "media", "search", "read") and _TOKEN.fullmatch(token))
+    conn = _PrivateTLS(parsed.hostname, parsed.port or 443, timeout=12, context=ssl.create_default_context())
+    try:
+        conn.request("POST", "/api/" + action, encode(body).encode(),
+                     {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+        reply = conn.getresponse()
+        is_json = reply.getheader("Content-Type", "").partition(";")[0].strip().lower() == "application/json"
+        if reply.status in (403, 503) and is_json:
+            # A proxy can send its own 403. Only an explicit key refusal from
+            # the reader means that this computer needs a new invitation.
+            body = reply.read(8193)
+            failure = json.loads(body) if len(body) <= 8192 else None
+            if isinstance(failure, dict) and failure.get("ok") is False:
+                if reply.status == 403:
+                    require(failure.get("code") != "private_only", *_PRIVATE_ONLY)
+                    require(failure.get("code") != "not_paired", *_DENIED)
+                elif failure.get("code") == "paused":
+                    raise LinkError(*_PAUSED)
+        require(reply.status == 200 and is_json,
+                "The other computer did not return a library response.", "peer_offline")
+        raw = reply.read(_MAX_RESPONSE + 1)
+        require(len(raw) <= _MAX_RESPONSE)
+        data = json.loads(raw)
+        require(isinstance(data, dict) and data.get("ok") is True)
+        return data
+    except (http.client.HTTPException, OSError, json.JSONDecodeError, UnicodeError, RecursionError):
+        raise LinkError("Cannot reach the other computer.", "peer_offline") from None
+    finally:
+        conn.close()
+
+
+class _Listener(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, service, port):
+        self.service = service
+        self.slots = threading.BoundedSemaphore(8)
+        super().__init__(("127.0.0.1", port), _Reader)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
+class _Reader(BaseHTTPRequestHandler):
+    timeout = 12
+
+    def log_message(self, *args):
+        pass  # No URLs, identities, pairing data or library queries in logs.
+
+    def _authorized_transport(self):
+        address = self.server.service.address
+        if not address or not self.headers.get("Tailscale-User-Login"):
+            return False
+        hosts = self.headers.get_all("Host", [])
+        origins = self.headers.get_all("Origin", [])
+        return (len(hosts) == 1 and hosts[0].lower() in
+                (endpoint(address).netloc, "127.0.0.1:" + str(self.server.server_port))
+                and (self.command == "GET" or
+                     ((not origins or origins == [address]) and
+                      self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))))
+
+    def _send(self, code, response, mime="application/json; charset=utf-8"):
+        data = response if isinstance(response, bytes) else encode(response).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; base-uri 'none'; "
+                         "object-src 'none'; form-action 'none'; frame-ancestors 'none'; "
+                         "img-src 'self' blob:; media-src blob:")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if not self._authorized_transport():
+            return self._send(403, {"ok": False, "code": "private_only", "error": "Use private Serve."})
+        if self.path not in _FILES:
+            return self._send(404, {"ok": False})
+        name, mime = _FILES[self.path]
+        try:
+            content = storage.read_checked_bytes(_STATIC, _STATIC / name, limit=1024 * 1024)
+        except OSError:
+            return self._send(404, {"ok": False})
+        return self._send(200, content, mime)
+
+    def do_POST(self):
+        try:
+            require(self._authorized_transport(), *_PRIVATE_ONLY)
+            require(self.path in ("/api/claim", "/api/search", "/api/read", "/api/media", "/api/changes"),
+                    "Unknown library request.", "unknown_route")
+            auth = self.headers.get_all("Authorization", [])
+            require(len(auth) == 1 and auth[0].startswith("Bearer ") and _TOKEN.fullmatch(auth[0][7:]), *_PRIVATE_ONLY)
+            require(not self.headers.get("Transfer-Encoding") and
+                    len(self.headers.get_all("Content-Length", [])) == 1 and
+                    self.headers.get_content_type() == "application/json")
+            length = int(self.headers["Content-Length"])
+            require(0 < length <= 16384)
+            body = json.loads(self.rfile.read(length))
+            require(isinstance(body, dict))
+            value = self.server.service.receive(self.path[5:], body, auth[0][7:])
+            return self._send(200, dict(value, ok=True))
+        except LinkError as error:
+            status = {"not_paired": 403, "private_only": 403, "unknown_route": 404, "item_missing": 404,
+                      "paused": 503}.get(error.code, 400)
+            return self._send(status, {"ok": False, "error": str(error), "code": error.code})
+        except (OSError, TypeError, ValueError, RecursionError, OverflowError):
+            return self._send(400, {"ok": False, "error": "Invalid library request.", "code": "invalid_request"})
+
+
+class Service:
+    def __init__(self, idx, root, roots, *, port=PORT, send=post, auto=True):
+        self.idx, self.root, self.roots = idx, root, roots
+        self._port, self._send, self._auto = port, send, auto
+        self._statefile = root / "connected" / "device.json"
+        self._lock = threading.RLock()
+        self._scan = threading.Lock()
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._cfg = {}
+        self._invitation = None
+        self._listener = self._worker = None
+        self.catalog = None
+        self._last, self._error, self._code = {}, None, None
+
+    @property
+    def port(self):
+        return self._listener.server_port if self._listener else None
+
+    @property
+    def address(self):
+        return self._cfg.get("address")
+
+    def _save(self, config):
+        with storage.atomic_output(self._statefile, root=self.root, encoding="utf-8", mode=0o600) as dst:
+            dst.write(encode(config))
+        self._cfg = config
+
+    def _configuration(self):
+        try:
+            cfg = json.loads(storage.read_checked_bytes(self.root, self._statefile, limit=8192))
+        except FileNotFoundError:
+            return {}
+        require(isinstance(cfg, dict))
+        if cfg:
+            require(device_id(cfg["device"]) and type(cfg.get("paused", False)) is bool)
+            if "disconnecting" in cfg:
+                require(cfg["disconnecting"] is True and cfg.get("paused") is True)
+            endpoint(cfg["address"])
+            if cfg.get("phone") is not None:
+                require(re.fullmatch("[0-9a-f]{64}", cfg["phone"]))
+            if cfg.get("peer"):
+                peer = cfg["peer"]
+                self._same_network(peer["address"], cfg["address"])
+                require(device_id(peer["id"]) and peer["id"] != cfg["device"] and
+                        _TOKEN.fullmatch(peer["send"]) and re.fullmatch("[0-9a-f]{64}", peer["receive"]) and
+                        peer.get("pending", True) is True)
+        return cfg
+
+    def boot(self, *, restored=False):
+        with self._lock:
+            try:
+                cfg = self._configuration()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                self._error = ("Could not read the private pairing settings in connected/device.json. "
+                               "Restore that file from a backup, then choose Resume sharing.")
+                self._code = "pairing_unreadable"
+                return
+            if cfg:
+                # Seeing a restored identity while the helper is running is
+                # not permission to start a listener or modify the backup.
+                self._start(dict(cfg, paused=True) if restored else cfg)
+                if cfg.get("disconnecting"):
+                    self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
+                    self._code = "disconnect_pending"
+            elif self._code == "pairing_unreadable":
+                # An absent or cleared file returns to setup. Enabling still
+                # requires explicit approval to archive any leftover edits.
+                self._error = self._code = None
+
+    def _listen(self):
+        try:
+            listener = _Listener(self, self._port)
+        except OSError:
+            self._error = "The private reader port is busy. Your pairing is safe. Retry after the port is free."
+            self._code = "port_busy"
+            return False
+        self._listener = listener
+        self._error = self._code = None
+        threading.Thread(target=listener.serve_forever, args=(0.1,), name="Private library", daemon=True).start()
+        return True
+
+    def _start(self, cfg):
+        require(self._listener is None, "The reader is already active.")
+        self._cfg = cfg
+        self.catalog = Catalog(self.idx, self.root, self.roots, cfg["device"])
+        self._error = self._code = None
+        if cfg.get("paused"):
+            return
+        self._stop = threading.Event()
+        self._wake.clear()
+        self._listen()
+        if self._auto:
+            self._worker = threading.Thread(target=self._run, args=(self._stop,), name="Library sync", daemon=True)
+            self._worker.start()
+
+    def close(self):
+        self._stop.set()
+        self._wake.set()
+        listener, self._listener = self._listener, None
+        if listener:
+            listener.shutdown()
+            listener.server_close()
+        if self._worker and self._worker is not threading.current_thread():
+            self._worker.join(2)
+
+    def _run(self, stop):
+        while not stop.is_set():
+            if not self.port:
+                with self._lock:
+                    if stop.is_set() or self._stop is not stop:
+                        return
+                    if not self.port:
+                        self._listen()
+                if not self.port:
+                    self._wake.wait(15)
+                    self._wake.clear()
+                    continue
+            try:
+                self.sync()
+            except Exception:
+                self._error = "Could not update the connected library. Check the devices and retry."
+                self._code = "sync_failed"
+            if stop.is_set():
+                return
+            self._wake.wait(90)
+            self._wake.clear()
+
+    def status(self):
+        peer = self._cfg.get("peer")
+        return {"enabled": bool(self.port), "address": self.address, "port": self.port,
+                "configured": bool(self._cfg), "paused": bool(self._cfg.get("paused")),
+                "device": self._cfg.get("device"), "paired": bool(peer),
+                "computer": peer["address"] if peer else None, "phone": bool(self._cfg.get("phone")),
+                "refreshing": self._scan.locked(), "last": self._last, "warning": self._error,
+                "warning_code": self._code, "pending_computer": bool(peer and peer.get("pending")),
+                "disconnecting": bool(self._cfg.get("disconnecting"))}
+
+    @staticmethod
+    def _same_network(address, local):
+        endpoint(address)
+        endpoint(local)
+        require(address != local and _ROOT.fullmatch(address)[2] == _ROOT.fullmatch(local)[2],
+                "Choose a different device on this private network.", "invalid_address")
+
+    def _open(self):
+        # Only a computer that never used its key may be replaced, so an
+        # interrupted join can be retried. A confirmed pairing never is.
+        peer = self._cfg.get("peer")
+        return not peer or peer.get("pending") is True
+
+    def _record(self, peer_address, peer_id, send, receive, *, pending=False):
+        self._same_network(peer_address, self.address)
+        require(self._open(), "A computer is already paired.", "already_paired")
+        require(device_id(peer_id) and peer_id != self.catalog.device)
+        require(isinstance(send, str) and _TOKEN.fullmatch(send))
+        peer = {"address": peer_address, "id": peer_id, "send": send, "receive": _digest(receive)}
+        if pending:
+            peer["pending"] = True
+        self._save(dict(self._cfg, peer=peer))
+        self._wake.set()
+
+    def _confirm(self, peer):
+        """The peer proved it holds its key. Call with the lock held."""
+        if peer.get("pending") and self._cfg.get("peer") == peer and not self._cfg.get("paused"):
+            self._save(dict(self._cfg, peer={k: v for k, v in peer.items() if k != "pending"}))
+            if self._invitation and self._invitation[0] == "computer":
+                self._invitation = None
+
+    def manage(self, action, data):
+        """Owner-only controls. The reader and MCP cannot access this method."""
+        if action == "status":
+            with self._lock:
+                if not self._cfg and not self._listener:
+                    # A failed enable can leave an empty reader in the workbench.
+                    # The owner can restore device.json without restarting.
+                    self.boot(restored=True)
+                return self.status()
+        if action == "enable":
+            address = data.get("address")
+            endpoint(address)
+            require(data.get("confirm") is True)
+            with self._lock:
+                try:
+                    existing = self._configuration()
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    raise LinkError("Check the existing pairing file first.", "pairing_unreadable") from None
+                require(not existing and not self._cfg and not self._listener,
+                        "Resume the existing private reader instead.", "already_configured")
+                archive = None
+                if Catalog.leftovers(self.idx):
+                    require(data.get("clear") is True,
+                            "Connected copies from an earlier pairing are still here. Clear them first. "
+                            "Your own edits are saved to a file before anything is removed.", "stale_copies")
+                    archive = Catalog.clear_leftovers(self.idx, self.root)
+                cfg = {"device": secrets.token_hex(16), "address": address}
+                self._save(cfg)
+                self._start(cfg)
+            return dict(self.status(), archive=archive) if archive else self.status()
+        if action in ("disable", "pause", "resume"):
+            with self._lock:
+                if not self._cfg and self._code == "pairing_unreadable" and not self._listener:
+                    self.boot(restored=True)  # The owner may have restored the settings file.
+                    require(self._code != "pairing_unreadable", self._error, "pairing_unreadable")
+                require(self._cfg, "Connect this library first.", "disabled")
+                recovering = self._cfg.get("disconnecting")
+                require(not recovering or action == "disable",
+                        "Disconnecting was interrupted. Choose Disconnect again to finish.", "disconnect_pending")
+                if action == "resume":
+                    if self._cfg.get("paused"):
+                        self._save({k: v for k, v in self._cfg.items() if k != "paused"})
+                        self._start(self._cfg)
+                    elif not self.port:
+                        self._listen()
+                        self._wake.set()
+                    return self.status()
+                if action == "disable":
+                    require(data.get("confirm") is True, "Confirm disconnecting and removing the connected copies.")
+                kept = dict(self._cfg, paused=True)
+                kept.pop("disconnecting", None)
+                # The marker keeps an interrupted disconnect from resuming under
+                # the old device key after its sequence history was cleared.
+                self._save(dict(kept, disconnecting=True) if action == "disable" else kept)
+                self._invitation = None
+                self.close()
+                self._error = self._code = None
+                if action == "pause":
+                    return self.status()
+                self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
+                self._code = "disconnect_pending"
+                try:
+                    archive = self.catalog.forget()
+                except BaseException:
+                    # Only the first attempt can prove that no clear has committed.
+                    # An earlier interrupted attempt might have lost its cursors.
+                    if not recovering:
+                        try:
+                            self._save(kept)
+                            self._error = self._code = None
+                        except OSError:
+                            pass
+                    raise
+                self._save({})
+                self._error = self._code = None
+                self._last = {}
+                return dict(self.status(), archive=archive)
+        if action in ("search", "read", "edit"):
+            with self._lock:
+                require(self._cfg, "Connect this library first.", "disabled")
+                if action == "search":
+                    return self._query(data)
+                if action == "read":
+                    return self.catalog.read(data.get("item_id"))
+                require(not self._cfg.get("disconnecting"),
+                        "Finish disconnecting before making changes.", "disconnect_pending")
+                return self.catalog.edit(data.get("item_id"), data.get("operation"), data.get("value"))
+        require(self.port, "Enable the connected library first.", "disabled")
+        if action == "invite":
+            kind = data.get("kind")
+            require(kind in ("computer", "phone"))
+            with self._lock:
+                require(self.port and self.address, *_DENIED)
+                require(kind == "phone" or self._open(), "A computer is already paired.", "already_paired")
+                code = secrets.token_urlsafe(32)
+                self._invitation = kind, _digest(code), time.time() + 300
+                return {"link": self.address + "/#" + code, "expires_in": 300, "kind": kind}
+        if action == "join":
+            require(data.get("confirm") is True)
+            link = data.get("link")
+            require(isinstance(link, str) and len(link) <= 280 and "/#" in link)
+            address, code = link.split("/#", 1)
+            self._same_network(address, self.address)
+            require(_TOKEN.fullmatch(code))
+            require(self._open(), "A computer is already paired.", "already_paired")
+            own = self.catalog.device
+            secret = secrets.token_urlsafe(32)
+            reply = self._send(address, "claim", {"kind": "computer", "address": self.address,
+                                                  "device": own, "send": secret}, code)
+            with self._lock:
+                require(self.port and self._cfg.get("device") == own)
+                self._record(address, reply.get("device"), reply.get("token"), secret)
+            return self.status()
+        if action == "revoke_phone":
+            with self._lock:
+                require(self.port and self.address, *_DENIED)
+                self._invitation = None
+                self._save(dict(self._cfg, phone=None))
+            return self.status()
+        if action == "sync":
+            self._wake.set()
+            return {"requested": True}
+        if action == "media":
+            return self._medium(data)
+        raise LinkError()
+
+    def _query(self, data, *, allow_hidden=True):
+        require(allow_hidden or not data.get("hidden"), *_DENIED)
+        return self.catalog.search(data.get("query", ""), url=data.get("url"), shelf=data.get("shelf"),
+                                   hidden=data.get("hidden", False), limit=data.get("limit", 40),
+                                   offset=data.get("offset", 0))
+
+    def _medium(self, data, *, local_only=False):
+        item, key, device = data.get("item_id"), data.get("key"), data.get("device")
+        offset = data.get("offset", 0)
+        if device == self.catalog.device:
+            return self.catalog.media(item, key, offset)
+        peer = self._cfg.get("peer")
+        require(not local_only and peer and device == peer["id"] and
+                any(m["device"] == device and m["key"] == key for m in self.catalog.read(item)["media"]),
+                "Open media on its source computer.", "media_unavailable")
+        return self._send(peer["address"], "media", data, peer["send"])
+
+    def receive(self, action, data, token):
+        digest = _digest(token)
+        with self._lock:
+            require(self.address, *_DENIED)
+            # Pausing or closing is temporary. Never tell a paired reader to forget its key.
+            paused = bool(self._cfg.get("paused") or not self.port)
+            if action == "claim":
+                require(not paused, *_PAUSED)
+                require(self._invitation, *_DENIED)
+                kind, secret, deadline = self._invitation
+                require(data.get("kind") == kind and time.time() < deadline
+                        and secrets.compare_digest(digest, secret), *_DENIED)
+                self._invitation = None
+                require(kind == "phone" or self._open(), *_DENIED)
+                issued = secrets.token_urlsafe(32)
+                if kind == "phone":
+                    self._save(dict(self._cfg, phone=_digest(issued)))
+                else:
+                    self._record(data.get("address"), data.get("device"), data.get("send"), issued, pending=True)
+                return {"device": self.catalog.device, "token": issued}
+            peer = self._cfg.get("peer") or {}
+            computer = secrets.compare_digest(peer.get("receive", ""), digest)
+            phone = secrets.compare_digest(self._cfg.get("phone") or "", digest)
+            require(phone or computer, *_DENIED)
+            require(not paused, *_PAUSED)
+            if computer:
+                self._confirm(peer)
+        if action == "search":
+            return self._query(data, allow_hidden=False)
+        if action == "read":
+            return self.catalog.read(data.get("item_id"))
+        if action == "media":
+            return self._medium(data, local_only=computer)
+        require(computer and action == "changes", *_DENIED)
+        return {"changes": self.catalog.changes(data.get("cursor")), "device": self.catalog.device}
+
+    def sync(self):
+        require(self.port, "The private reader is off.", "disabled")
+        if not self._scan.acquire(blocking=False):
+            return {"refreshing": True}
+        try:
+            catalog, stop, peer = self.catalog, self._stop, self._cfg.get("peer")
+            result = catalog.refresh(stop)
+            result.update(online=False, received=0, at=int(time.time()))
+            if peer and not stop.is_set():
+                try:
+                    for _ in range(256):
+                        if stop.is_set():
+                            return {"cancelled": True}
+                        cursor = catalog.cursor(peer["id"])
+                        page = self._send(peer["address"], "changes", {"cursor": cursor}, peer["send"])
+                        require(page.get("device") == peer["id"] and isinstance(page.get("changes"), list))
+                        with self._lock:
+                            if stop.is_set() or self._cfg.get("peer") != peer:
+                                return {"cancelled": True}
+                            self._confirm(peer)
+                            peer = self._cfg["peer"]
+                        if not page["changes"]:
+                            result["online"] = True
+                            break
+                        with self._lock:
+                            if stop.is_set() or self._cfg.get("peer") != peer:
+                                return {"cancelled": True}
+                            catalog.apply(peer["id"], page["changes"])
+                        require(catalog.cursor(peer["id"]) > cursor)
+                        result["received"] += len(page["changes"])
+                    else:
+                        self._wake.set()
+                        result["more"] = True
+                except (LinkError, OSError, http.client.HTTPException, TypeError, KeyError, ValueError) as exc:
+                    result["reason"] = exc.code if isinstance(exc, LinkError) else "peer_offline"
+            if not stop.is_set():
+                self._last, self._error, self._code = result, None, None
+            return result
+        finally:
+            self._scan.release()

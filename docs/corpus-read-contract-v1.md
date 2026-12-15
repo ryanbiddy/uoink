@@ -42,9 +42,18 @@ That opt-in adds `search_mode`, `requested_mode`, and `fallback_reason` to searc
 data. Query results may also carry `source_id`, `passage_verified`,
 `citation_reason`, `passage`, `passage_id`, `span`, and `timestamp_seconds`.
 Browse requests without `q` omit citation fields, including with the opt-in.
-`search_details=false` or an omitted parameter returns the original v1 shape.
-The default validator rejects all of these extra fields. An opted-in consumer
-must validate with `search_details=True`.
+
+The opt-in also adds `completeness` and `missing` to every search item,
+browse results included. `completeness` is `complete`, `partial`, `empty` or
+`unknown`. `missing` lists any of `transcript`, `body`, `thread` and `video`,
+with no repeats. The provider sends both or neither, and a `complete` item
+lists nothing missing. `unknown` with an empty list means the index can't
+judge an older save. MCP and CLI searches report the same pair on every hit
+without this parameter.
+
+`search_details=false` or an omitted parameter returns the original v1 shape,
+the exact keys Writer validates. The default validator rejects all of these
+extra fields. An opted-in consumer must validate with `search_details=True`.
 
 Assembly accepts a JSON object with optional `format`, `topic`, `hook_target`,
 `your_channel`, and `n_examples` fields. `n_examples` is an integer from 1

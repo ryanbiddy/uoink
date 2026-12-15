@@ -16,6 +16,7 @@ import time
 
 import library_lookup
 import shelf_router
+from uoink_core.capture_options import CaptureOptions, PolicyConflict, capture_url, short_watch_url
 from source_subscriptions import CaptureLock
 
 
@@ -35,11 +36,16 @@ def requested_detail(server, detail):
         return detail
     read_settings = getattr(server, "_read_settings", None)
     settings = (read_settings() or {}) if read_settings else {}
-    return "light" if settings.get("agent_default_detail") == "light" else "full"
+    return "full" if settings.get("agent_default_detail") == "full" else "light"
 
 
-def add(server, urls, shelf, detail, priority):
-    detail = requested_detail(server, detail)
+def add(server, urls, shelf, detail, priority, *, original_language=False, highlights=False):
+    if detail is None:
+        detail = "full" if highlights is True else requested_detail(server, None)
+    try:
+        options = CaptureOptions(detail, original_language, highlights)
+    except ValueError as exc:
+        return {"ok": False, "code": "invalid_capture_options", "error": str(exc)}
     idx = server._get_index()
     results = []
     sync = []
@@ -48,6 +54,13 @@ def add(server, urls, shelf, detail, priority):
     lookup = library_lookup.lookup_library(urls, data_root=server.DATA_ROOT)
     if not lookup["ok"]:
         return lookup
+    compatible = {}
+    if options.special:
+        for match in lookup["results"]:
+            for item in match.get("items", ()):
+                row = idx.get_yoink(item["item_id"])
+                if _matches_options(server, row, options):
+                    compatible[item["item_id"]] = row
     retries = set()
     if detail == "light" and not shelf:
         gaps = {item["item_id"] for match in lookup["results"] for item in match.get("items", ())
@@ -67,9 +80,22 @@ def add(server, urls, shelf, detail, priority):
             results.append(result)
             key = shelf_router.lookup_key(url)
             pending_id = active.get(key)
+            try:
+                options.validate(youtube=bool(key and key.startswith("yt:")))
+                if pending_id:
+                    options.check_join(db.execute("SELECT long_video_mode,detail FROM pending_yoinks "
+                                                  "WHERE pending_id=?", (pending_id,)).fetchone())
+            except ValueError as exc:
+                result.update(status="rejected", code="capture_policy_conflict" if isinstance(exc, PolicyConflict)
+                              else "invalid_capture_options", error=str(exc))
+                continue
+            if options.special:
+                result.update(options.fields())
+            if pending_id and key and key.startswith("yt:") and server._is_youtube_short_url(url.strip()):
+                idx.remember_pending_short(db, pending_id, "https://www.youtube.com/shorts/" + key[3:])
             if pending_id and shelf:
                 idx.remember_pending_shelf(db, pending_id, shelf)
-            if pending_id and detail != "light":
+            if pending_id and not options.special and detail != "light":
                 db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=CASE WHEN long_video_mode='agent_light' "
                            "THEN 'full' ELSE long_video_mode END WHERE pending_id=? AND (detail='light' OR long_video_mode='agent_light')",
                            (pending_id,))
@@ -83,6 +109,9 @@ def add(server, urls, shelf, detail, priority):
                     if not row or row.get("deleted_at"):
                         needs_capture = True
                         continue
+                    if options.special and compatible.get(item["item_id"]) != row:
+                        needs_capture = True
+                        continue
                     target = x_video_target(url, item, row)
                     if target:
                         video = saved_match(server.DATA_ROOT, target, video=True, db=db)
@@ -91,7 +120,8 @@ def add(server, urls, shelf, detail, priority):
                         if not video or needs_refresh(video, idx.get_yoink(video["item_id"]), shelf, detail):
                             continuation = {"remaining_video_url": target, "text_item_id": item["item_id"]}
                             needs_capture = True
-                    repair = needs_refresh(item, row, shelf, detail, retry=item["item_id"] in retries) and not target
+                    repair = (not options.special and not target
+                              and needs_refresh(item, row, shelf, detail, retry=item["item_id"] in retries))
                     needs_capture |= repair
                     if shelf and (pending_id or not repair):
                         names = idx.add_capture_shelves(db, item["item_id"], [shelf])
@@ -116,9 +146,10 @@ def add(server, urls, shelf, detail, priority):
                 result.update(status="rejected", code="unsupported")
                 continue
             cur = db.execute("INSERT INTO pending_yoinks "
-                             "(url,interval_seconds,queued_at,retry_after,status,source,lookup_key,shelf,detail,priority) "
-                             "VALUES (?,30,?,?,'pending',?,?,?,?,?)",
-                             (route["canonical"], now, now, route["source"], key, shelf, detail, priority))
+                             "(url,interval_seconds,queued_at,retry_after,status,source,lookup_key,shelf,detail,priority,long_video_mode) "
+                             "VALUES (?,30,?,?,'pending',?,?,?,?,?,?)",
+                             (route["canonical"], now, now, route["source"], key, shelf, detail, priority,
+                              options.mode if options.special else "full"))
             active[key] = cur.lastrowid
             if continuation:
                 db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
@@ -148,14 +179,16 @@ def enqueue_session(idx, session_id, url, interval, now, due, reason):
         if prior:
             if prior["status"] != "pending":
                 return prior["pending_id"], prior["retry_after"], True
+            idx.remember_pending_short(db, prior["pending_id"], url)
             due = max(prior["retry_after"], due)
             db.execute("UPDATE pending_yoinks SET retry_after=?,last_error_code=? WHERE pending_id=?",
                        (due, reason, prior["pending_id"]))
             return prior["pending_id"], due, True
+        watch = short_watch_url(url)
         cur = db.execute(
             "INSERT INTO pending_yoinks(session_id,url,lookup_key,source,interval_seconds,queued_at,"
-            "retry_after,status,last_error_code) VALUES (?,?,?,'youtube_video',?,?,?,'pending',?)",
-            (session_id, url, key, interval, now, due, reason))
+            "retry_after,status,last_error_code) VALUES (?,?,?,?,?,?,?,'pending',?)",
+            (session_id, watch or url, key, "short_video" if watch else "youtube_video", interval, now, due, reason))
         return cur.lastrowid, due, False
 
 
@@ -193,6 +226,12 @@ def saved_match(root, url, *, video=False, db=None):
     return None
 
 
+def _matches_options(server, row, options):
+    """Check actual files before dedup, including after a worker restart."""
+    from uoink_core.capture_options import matching_sidecar
+    return matching_sidecar(server.DESKTOP_ROOT, row, options) is not None
+
+
 def _caption_needs_retry(server, row):
     # The reason is saved in the sidecar, including for older partial saves.
     # Check only wordless light copies, outside the queue write transaction.
@@ -217,7 +256,7 @@ def needs_refresh(item, row, shelf, detail, *, retry=False):
 
 
 def requires_full(entry):
-    return (entry["detail"] or ("light" if entry["long_video_mode"] == "agent_light" else "full")) != "light"
+    return CaptureOptions.from_mode(entry["long_video_mode"], entry["detail"]).detail == "full"
 
 
 def apply_pending_shelves(idx, db, pending_id, receipt, targets):
@@ -269,7 +308,10 @@ def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None,
             return False
         item_id = receipt.get("item_id") or receipt.get("video_id")
         row = idx.get_yoink(item_id) if item_id else None
-        if row and receipt.get("already_saved"):
+        options = CaptureOptions.from_mode(state["long_video_mode"], state["detail"])
+        if options.special:
+            receipt.update(options.fields())
+        if row and receipt.get("already_saved") and not options.special:
             receipt["detail"] = "light" if library_lookup.is_light_capture(row) else "full"
             receipt.update(library_lookup.saved_item_completeness(row, lambda: idx, db=db))
 
@@ -302,14 +344,16 @@ def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None,
 
 
 def settle(server, idx, row):
-    registry = server._mcp_tools_module()
+    options = None
     pending_id = row["pending_id"]
     try:
         if row.get("source") and not row.get("detail"):
-            detail = requested_detail(server, None)
+            persisted = CaptureOptions.from_mode(row.get("long_video_mode"))
+            detail = persisted.detail if persisted.special else requested_detail(server, None)
             with idx.write_transaction() as db:
                 db.execute("UPDATE pending_yoinks SET detail=coalesce(detail,?) WHERE pending_id=?", (detail, pending_id))
                 row = dict(row, detail=db.execute("SELECT detail FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()[0])
+        options = CaptureOptions.from_mode(row["long_video_mode"], row["detail"])
         # After a crash, publication can already have finished.
         previous = json.loads(row.get("result_json") or "{}")
         continuation = previous.get("remaining_video_url")
@@ -328,16 +372,33 @@ def settle(server, idx, row):
             elif saved:
                 retry = (row["detail"] == "light" and not row["shelf"]
                          and "transcript" in existing.get("missing", ()) and _caption_needs_retry(server, saved))
-                if (needs_refresh(existing, saved, row["shelf"], row["detail"], retry=retry)
+                if options.special and _matches_options(server, saved, options):
+                    return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
+                if (options.special or needs_refresh(existing, saved, row["shelf"], row["detail"], retry=retry)
                         or (requires_transcript(row, server.DATA_ROOT, pending_id)
                             and not server._research_library_transcript(item_id))):
                     repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
                     existing = None
-        if row.get("session_id"):
+        if options.special:
+            if continuation or row.get("session_id"):
+                raise ValueError("Video save options cannot be used for this queue entry.")
+            handler = object.__new__(server.Handler)
+            args = dict(url=capture_url(row["source"], row["url"]), interval=row["interval_seconds"], **options.fields())
+            if row["shelf"]:
+                args["shelf"] = row["shelf"]
+            with idx.capture_writer(pending_id, repair=repair):
+                group = getattr(local, "capture", None)
+                if group is not None:
+                    group["repair"] = repair
+                _, result = server._handler_reply(handler, handler._handle_extract, args)
+                if result.get("video_id"):
+                    result["item_id"] = result["video_id"]
+        elif row.get("session_id"):
             handler = object.__new__(server.Handler)
             session_save = partial(handler._handle_session_add, pending_id=pending_id)
             _, result = server._handler_reply(handler, session_save, {
-                "session_id": row["session_id"], "url": row["url"], "interval": row["interval_seconds"]})
+                "session_id": row["session_id"], "url": capture_url(row["source"], row["url"]),
+                "interval": row["interval_seconds"]})
         elif continuation:
             existing = saved_match(server.DATA_ROOT, continuation, video=True)
             saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
@@ -362,8 +423,9 @@ def settle(server, idx, row):
         elif existing:
             return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
         else:
+            registry = server._mcp_tools_module()
             name, key = server._capture_tools()[row["source"]]
-            args = {key: row["url"]}
+            args = {key: capture_url(row["source"], row["url"])}
             if row["shelf"]:
                 args["shelf"] = row["shelf"]
             if row["detail"] and "detail" in registry.TOOL_REGISTRY[name].input_schema["properties"]:
@@ -377,7 +439,7 @@ def settle(server, idx, row):
         result = {"ok": False, "code": "network" if isinstance(exc, OSError) else "save_failed",
                   "error": str(exc)}
     group = getattr(local, "capture", None) or {}
-    if group.get("existing") and not row.get("session_id"):
+    if group.get("existing") and not row.get("session_id") and options and not options.special:
         return finish_row(idx, pending_id, group["existing"], transcript_reader=server._research_library_transcript)
     stop = getattr(local, "stop", None)
     if stop is not None and stop.is_set() and idx.pending_status(pending_id) == "running":
@@ -386,7 +448,10 @@ def settle(server, idx, row):
     if pause:
         return idx.defer_pending(pending_id, pause.retry_at(datetime.now()))
     receipt = {k: result[k] for k in ("ok", "already_saved", "item_id", "title", "url", "shelf", "source_type",
-                                        "detail", "completeness", "missing", "shelves", "files_not_updated", "x_text", "partial", "partial_reason", "code", "retryable", "queued") if k in result}
+                                        "detail", "original_language", "highlights", "caption_language",
+                                        "contact_sheet", "highlight_frames", "transcript_source", "completeness",
+                                        "missing", "shelves", "files_not_updated", "x_text", "partial",
+                                        "partial_reason", "code", "retryable", "queued") if k in result}
     video = result.get("video") or {}
     if video:
         receipt["video"] = {k: video[k] for k in ("ok", "queued", "pending_id", "reason", "code", "retryable")
@@ -465,12 +530,19 @@ def status(server, ns):
     counts = Counter(r["status"] for r in rows)
     states = dict.fromkeys(STATE.values(), 0)
     for r in rows:
+        try:
+            options = CaptureOptions.from_mode(r["long_video_mode"], r["detail"])
+        except ValueError:
+            r.update(option_error="invalid_capture_options", reason="invalid_capture_options")
+        else:
+            if options.special:
+                r.update(options.fields())
         r["queue_state"] = STATE[r["status"]]
         states[r["queue_state"]] += 1
         raw_result = r.pop("result_json", None)
         r["result"] = json.loads(raw_result) if raw_result else None
         if r["source"] and r["status"] == "pending":
-            r.update(last_error=None, reason=r["last_error_code"])
+            r.update(last_error=None, reason=r.get("option_error") or r["last_error_code"])
         elif r["last_error"] == "capture_busy":
             r.update(last_error=None, reason="capture_busy")
         elif r["last_error"]:

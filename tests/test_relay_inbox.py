@@ -333,11 +333,20 @@ def poll_rig(monkeypatch, relay_state):
 
 # ---- the poller ---------------------------------------------------------------------
 
-def test_routes_each_link_to_the_cli_tool_oldest_first_and_deletes_it(poll_rig):
+@pytest.fixture(params=[None, "light", "full"], ids=["new", "light", "full"])
+def phone_video_args(poll_rig, request):
+    # A phone save stays full even when agents use light saves. Upgraded
+    # profiles with an explicit full default still send just the URL.
+    if request.param is not None:
+        poll_rig.settings["agent_default_detail"] = request.param
+    return {"url": YOUTUBE} if request.param == "full" else {"url": YOUTUBE, "detail": "full"}
+
+
+def test_routes_each_link_to_the_cli_tool_oldest_first_and_deletes_it(poll_rig, phone_video_args):
     first = poll_rig.relay.add(YOUTUBE)
     second = poll_rig.relay.add(PAGE)
     status = server._relay_poll_once()
-    assert poll_rig.tools.calls == [("uoink_video", {"url": YOUTUBE}), ("uoink_page", {"url": PAGE})]
+    assert poll_rig.tools.calls == [("uoink_video", phone_video_args), ("uoink_page", {"url": PAGE})]
     assert poll_rig.relay.links == []
     assert poll_rig.relay.requests == [
         ("GET", "/v1/links", f"Bearer {TOKEN}"),
@@ -438,11 +447,11 @@ def test_a_fallback_note_that_fails_keeps_the_link_and_retries_only_the_note(pol
     assert "isn't in Sites Uoink works on" in poll_rig.tools.notes()[-1]["text"]
 
 
-def test_a_note_is_saved_after_a_successful_capture(poll_rig):
+def test_a_note_is_saved_after_a_successful_capture(poll_rig, phone_video_args):
     poll_rig.relay.add(YOUTUBE, note="Watch the opening")
     server._relay_poll_once()
     assert poll_rig.tools.calls == [
-        ("uoink_video", {"url": YOUTUBE}),
+        ("uoink_video", phone_video_args),
         ("uoink_note", {"title": "From my phone", "author": "Phone inbox", "text": f"Watch the opening\n\n{YOUTUBE}"})]
 
 

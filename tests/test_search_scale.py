@@ -377,6 +377,9 @@ def test_stdio_consumes_actual_tools_http_envelope(db, monkeypatch, name):
 
 
 ITEM_KEYS = b'["author","captured_at","credit","duration_seconds","facets","id","platform","preview","source_type","source_url","title"]'
+SEARCH_ITEM_KEYS = b'["author","captured_at","completeness","credit","duration_seconds","facets","id","missing","platform","preview","source_type","source_url","title"]'
+
+
 def key_bytes(value):
     return json.dumps(sorted(value), separators=(",", ":")).encode()
 
@@ -392,6 +395,9 @@ def test_v1_http_keys_remain_byte_for_byte_exact(db, query):
     assert key_bytes(data) == b'["items","page"]'
     assert key_bytes(data["items"][0]) == ITEM_KEYS
     corpus_contract.validate_data("search", data)
+    for extra in ({"completeness":"complete","missing":[]}, {"completeness":"unknown"}, {"missing":[]}):
+        with pytest.raises(corpus_contract.ContractError):
+            corpus_contract.validate_data("search", {**data, "items": [{**data["items"][0], **extra}]})
     detail = request("GET", "/api/corpus/v1/items/mars").payload["data"]
     assert key_bytes(detail["item"]) == ITEM_KEYS
     for key in ("source_id", "passage_verified", "citation_reason", "passage", "span", "timestamp_seconds", "passage_id"):
@@ -408,9 +414,11 @@ def test_corpus_details_require_explicit_opt_in_and_browse_has_no_citations(db):
     ready(db)
     detail = request("GET", "/api/corpus/v1/search?q=rusty&search_details=true").payload["data"]
     assert detail["search_mode"] == "keyword" and detail["items"][0]["passage_verified"]
+    assert detail["items"][0]["completeness"] in {"unknown", "partial", "complete", "empty"}
+    assert isinstance(detail["items"][0]["missing"], list)
     corpus_contract.validate_data("search", detail, search_details=True)
     browse = request("GET", "/api/corpus/v1/search?search_details=true").payload["data"]
-    assert key_bytes(browse["items"][0]) == ITEM_KEYS
+    assert key_bytes(browse["items"][0]) == SEARCH_ITEM_KEYS
     for row in idx.search_mode(None)["results"]:
         assert not any(key in row for key in ("passage_verified", "citation_reason", "source_id"))
     with pytest.raises(corpus_contract.ContractError):

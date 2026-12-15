@@ -261,7 +261,10 @@ def test_reader_screenshots_never_wait_on_the_transcript():
 def test_live_steps_saves_and_one_row_per_failure_are_wired():
     # Review findings 2-4, as the page wires them (the harness groups live,
     # saves and reconcile run them).
-    box = _between(SCRIPT, "async function startLibraryCapture()", "function dropLibraryRun(run)")
+    box = _between(SCRIPT, "async function startLibraryCapture(retryOptions)", "function dropLibraryRun(run)")
+    assert "retryOptions || els.libraryVideoOptions?.selection?.()" in box
+    assert "await runLibraryCapture(detected, url, options)" in box
+    assert 'if (detected.endpoint === "/extract") Object.assign(body, options);' in box
     assert "if (run.ref) body.capture_ref = run.ref;" in box and "pollLibraryRuns();" in box
     items = _between(SCRIPT, "function libraryCaptureItems()", "function libraryCaptureRowHtml(item)")
     assert "const live = failed ? null : liveCaptureFor(run);" in items

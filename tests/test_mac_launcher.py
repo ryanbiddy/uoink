@@ -42,7 +42,7 @@ def test_native_launcher_cleanup_and_build_contract():
 def startup(monkeypatch, tmp_path):
     """Keep server.main's bind/serve/signal path; stub unrelated boot jobs."""
     import server
-    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="darwin", exit=sys.exit))
+    monkeypatch.setattr(server, "sys", SimpleNamespace(platform="darwin", exit=sys.exit, modules=sys.modules))
     monkeypatch.setattr(server, "HOST", "127.0.0.1")
     monkeypatch.setattr(server, "PORT", 0)
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)

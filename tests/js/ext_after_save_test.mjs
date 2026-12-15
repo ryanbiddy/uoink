@@ -140,7 +140,7 @@ test("Stay: Copy for Claude copies the paste text and opens Claude", async () =>
   w.env.clickNotificationButton(id, 0);
   await settle(100);
   assert.deepEqual(w.writes, [FILE_MD], "the text is fetched from the helper at click time");
-  assert.deepEqual(JSON.parse(JSON.stringify(w.env.corpusCalls)), [{ name: "get_uoink_corpus", arguments: { slug: "some-video" } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(w.env.corpusCalls)), [{ name: "get_uoink_corpus", arguments: { slug: "some-video", full: true } }]);
   assert.deepEqual(w.env.tabsCreated.map((t) => t.url), [CLAUDE]);
   assert.ok(w.store.local.yoink_last_clipboard_at);
   assert.ok(w.store.local.yoink_last_clipboard_budget, "the clipboard budget is recorded at copy time");

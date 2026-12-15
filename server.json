@@ -8,12 +8,12 @@
     "url": "https://github.com/ryanbiddy/uoink",
     "source": "github"
   },
-  "version": "3.20.0",
+  "version": "3.21.0",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.20.0/uoink-3.20.0.mcpb",
-      "fileSha256": "36208dd52ae489f416383815ffc0525b6fa16f9ca822ed7d6adb5a773ef9e9a5",
+      "identifier": "https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/uoink-3.21.0.mcpb",
+      "fileSha256": "e2cc92de3e403cda77c4b40f190416fcb5a9e909ef38877885782f509814d8c3",
       "transport": {
         "type": "stdio"
       }

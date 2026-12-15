@@ -135,14 +135,14 @@ def frame_for(item_id, frame, second):
         return frame or SAMPLE / "video" / "frame.jpg"
     card = cli("call", "get_evidence_card", f"video_id={item_id}")
     slug = card["slug"]
-    shots = cli("call", "get_citation_map", f"slug={slug}")["screenshot_citations"]
+    shots = cli("call", "get_citation_map", f"slug={slug}", "full=true")["screenshot_citations"]
     folder = None
     for shot in sorted(shots, key=lambda s: abs((s.get("timestamp") or 0) - second)):
         if shot.get("file_path"):
             path = Path(shot["file_path"])
             if not path.is_absolute():
                 if folder is None:
-                    folder = Path(cli("call", "get_uoink_corpus", f"slug={slug}")["folder"])
+                    folder = Path(cli("call", "get_uoink_corpus", f"slug={slug}", "full=true")["folder"])
                 path = folder / path
             if path.is_file():
                 return path

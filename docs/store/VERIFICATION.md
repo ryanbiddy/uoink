@@ -1,14 +1,69 @@
 # Build and verification receipt
 
-> Historical: this receipt is the 2026-10-24 build of 3.11.0 and is kept for its
-> method. The receipt for the current zip is printed by `python scripts/build_cws.py`
-> (path, size, SHA-256, file list) and written next to the zip as
-> `dist/uoink-extension-<VERSION>-cws.contents.json`.
+## Chrome 3.21.0
+
+[Uoink 3.21.0](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi)
+went live on December 15, 2026. The Store ID is
+`jfboebelijdejhffkiklkfpikonmkfhi`. The setup tab offers desktop 3.20.0
+for Windows and Apple silicon Macs.
+
+The Chrome Web Store package came from commit
+`9467e31f9d7fd556f091886bfad7dc415483ba5f`. Two clean builds produced
+the same ZIP. `python scripts/build_cws.py` writes the package and its
+contents receipt into `dist/`.
+
+| Field | Verified locally |
+|---|---|
+| Package | `uoink-extension-3.21.0-cws.zip` |
+| SHA-256 | `35c733e5ead1b277fe212d0869c99c215b89cf148f6032939b09f4d8850ecca3` |
+| Size | 497,935 bytes |
+| Files | 49, with `manifest.json` at the root |
+| Excluded | The manifest development key and `lib/mock-api.js` |
+| Access | Same eight permissions and six host patterns as Store 3.18.1 |
+
+After publication the dashboard showed **Published - public**. The listing
+showed 3.21.0, the desktop requirement and four screenshots.
+
+Google’s update service delivered 3.18.1 before publication and 3.21.0
+afterward. We verified the Store and item signatures on the 504,620-byte
+3.21.0 CRX. Its SHA-256 was
+`84915210764e9b0f58eb23da1345cb45364cf77a1451e580f5820981f84884a2`.
+All 48 other files in the submitted ZIP matched the CRX byte for byte.
+The manifest matched after accounting for Google’s update URL.
+Both setup links redirected to the same 3.20.0 installers as the GitHub
+backups. We checked the installer response headers and fetched the release’s
+`SHA256SUMS.txt`. This check did not download or hash the installers.
+
+The targeted suite passed 248 tests across 16 files. It covered packaging,
+popup and setup behavior, download links, capture routing, retries, clipboard
+handling and desktop detection. The layout checks used simulated Windows,
+Apple silicon, Intel Mac, ChromeOS and Linux platform data.
+
+We tested fresh installs and upgrades from Chrome 3.18.1 against desktop
+3.18.1, 3.20.0 and 3.21.0. The tests used unpacked copies in disposable
+Chromium profiles, desktop source, isolated ports and local media. We ran
+all six combinations with the development ID and again with the Store ID.
+
+The offline popup reopened setup. Once the desktop app started, the tab
+detected it. Each test saved one transcript. Searching for “bridge” opened
+the matching line at 0:01. With the Store ID, **Copy Markdown** sent the
+complete 89,711-byte sample to a test clipboard on all three desktop versions.
+
+Copying files over an unpacked extension could leave the old worker active.
+After **Reload** and a browser restart, upgrades kept the capture interval
+and after-save preference without opening setup again. We did not install
+the signed CRX or measure automatic updates on users’ computers.
+
+For [the first screenshot](SCREENSHOTS.md), a saved lecture opened at
+3:40 for “giant impact”. The link back to YouTube starts at 3:38 to
+include a little context.
+
+## Archive from 3.11.0
 
 Prepared on 2026-10-24 in `feat/cws-ready`. No commits, pushes, ref changes,
 account creation, uploads or submissions. Release version fields remain 3.11.0.
 
-## Upload archive
+### Upload archive
 
 - Path: `dist/uoink-extension-3.11.0-cws.zip`
 - Size: **372,021 bytes** (363.30 KiB)
@@ -75,7 +130,7 @@ uoink-memory.html
 uoink-memory.js
 ```
 
-## Checks completed
+### Checks completed
 
 All Python verification used:
 `<repo>/_scratch/ig-native/Scripts/python.exe`.
@@ -110,7 +165,7 @@ Local logs and scripts are in ignored `_scratch/cws/`: `security.log`,
 `setup.log`, `confirm-tests.log`, `static.log`, `browser-smoke.json`,
 `browser-smoke.log`, `env.ps1`, `static.py` and `smoke.py`.
 
-## Browser load test
+### Browser load test
 
 Chrome for Testing **153.0.8010.12** loaded the extracted contents of the final
 ZIP in a new profile under `_scratch/cws`. This tests the upload payload through

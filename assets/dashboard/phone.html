@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>Uoink · Private reader</title>
+  <link rel="stylesheet" href="/phone.css">
+  <script src="/phone.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <strong class="brand">Uoink<span>.</span></strong>
+      <span class="mode" id="mode">Private reader</span>
+    </header>
+    <section id="pair" hidden>
+      <h1>Connect your phone</h1>
+      <p id="ask">In Uoink on your computer, open Settings, choose Manage devices, then Pair a phone. Scan the code here.</p>
+      <div id="offer" hidden>
+        <p>You can search, read and copy passages. Edits stay on your computers.</p>
+        <label class="line"><input type="checkbox" id="remember"> Remember this phone</label>
+        <p class="small">Anyone who can open this browser can read saved offline copies. Use Forget phone to remove them.</p>
+        <button class="primary" id="connect">Connect this phone</button>
+      </div>
+    </section>
+    <section id="library" hidden>
+      <h1>Library</h1>
+      <form role="search" id="search">
+        <label for="words">Find a passage, title or shelf</label>
+        <div class="line">
+          <div class="search-field">
+            <input id="words" type="search" enterkeyhint="search" maxlength="300" autocomplete="off" spellcheck="false">
+            <button type="button" id="clear" hidden aria-label="Clear search">×</button>
+          </div>
+          <button type="submit" class="primary">Find</button>
+        </div>
+      </form>
+      <div class="line"><span id="count" role="status"></span><button class="plain" id="scope">Offline copies</button></div>
+      <div id="results"></div>
+      <button id="more" hidden>Show more</button>
+    </section>
+    <article id="reader" hidden>
+      <button class="plain back" id="back" aria-label="Library">Library</button>
+      <div id="details"></div>
+    </article>
+    <footer id="foot" hidden>
+      <p class="small" id="privacy">Only text you choose to keep is available offline.</p>
+      <button id="forget">Forget phone</button>
+      <section id="confirmForget" hidden>
+        <p>This clears the access key and all offline copies in this browser. Your computer keeps the original saves.</p>
+        <button id="erase">Remove access and copies</button>
+        <button class="plain" id="cancel">Cancel</button>
+      </section>
+    </footer>
+    <div role="status" aria-live="polite" id="notice"></div>
+    <noscript>Turn on JavaScript to use this reader.</noscript>
+  </main>
+</body>
+</html>

@@ -31,6 +31,7 @@ def db(tmp_path, monkeypatch):
     with index.Index.open(tmp_path / "index.db") as idx:
         monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
         monkeypatch.setattr(server, "_get_index", lambda: idx)
+        monkeypatch.setattr(server, "_get_existing_index", lambda **_: idx)
         monkeypatch.setattr(server, "_local_search_singleton", None)
         monkeypatch.setattr(server, "_check_memory_search_rate_limit", lambda: True)
         monkeypatch.setattr(tools, "_backend", server)
@@ -49,6 +50,17 @@ def ready(db):
     return idx, engine
 
 
+@pytest.fixture
+def local_search_counts(isolated_usage_store, monkeypatch):
+    """Exercise opt-in counters when the test host disables usage."""
+    import uoink_usage as usage
+
+    # conftest confines counts to the test store, blanks the endpoint and
+    # forbids sends. Keep the host's opt-out intact outside these two tests.
+    monkeypatch.setattr(usage, "forced_off", lambda: False)
+
+
+@pytest.mark.usefixtures("local_search_counts")
 @pytest.mark.parametrize("mode", ["keyword", "semantic", "hybrid", "auto"])
 @pytest.mark.parametrize("surface", ["index", "sources", "clips", "library", "memory", "sorted", "corpus"])
 @pytest.mark.parametrize("available", [True, False], ids=["ready", "fallback"])
@@ -105,6 +117,7 @@ def test_one_search_request_counts_once_across_modes(db, monkeypatch, mode, surf
     assert search() == baseline
 
 
+@pytest.mark.usefixtures("local_search_counts")
 def test_timed_out_semantic_worker_does_not_recount_request(db, monkeypatch):
     import threading
     import uoink_usage as usage

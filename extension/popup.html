@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -48,6 +48,14 @@
     button[aria-busy="true"]::before { content: ""; width: 14px; height: 14px; flex: 0 0 auto; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: button-spin .8s linear infinite; }
     @keyframes button-spin { to { transform: rotate(360deg); } }
     #uoink-current-btn { width: 100%; }
+    #desktop-setup h2 { font-size: 18px; line-height: 1.25; margin-bottom: 8px; }
+    #desktop-setup .button { width: 100%; min-height: 44px; margin: 14px 0 4px; background: var(--action); border-color: var(--action); color: var(--on-action); font-size: 14px; }
+    #desktop-setup .button:hover { background: var(--btn-primary-hover); border-color: var(--btn-primary-hover); }
+    #desktop-setup .button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+    #desktop-setup:not([hidden]) ~ .this-tab { display: none; }
+    #desktop-setup:not([hidden]) ~ .captures:has(#captures-list > .empty-state:only-child) .captures-heading,
+    #desktop-setup:not([hidden]) ~ .captures #captures-list > .empty-state:only-child { display: none; }
+    #desktop-setup:not([hidden]) { border-bottom: 1px solid var(--line); }
     #uoink-podcast-btn, #uoink-allow-retry-btn { margin-top: 8px; min-height: 44px; }
     .hint:not(:empty), .source-alert:not(.hidden) { margin-top: 8px; }
     .source-alert { color: var(--rust-bright); overflow-wrap: anywhere; }
@@ -108,9 +116,14 @@
     <div class="helper-state" role="status"><span id="dot" class="status-dot" aria-hidden="true"></span><span id="status">Checking</span></div>
   </header>
   <main aria-label="Capture a source">
+    <section id="desktop-setup" aria-labelledby="setup-heading" hidden>
+      <h2 id="setup-heading">Open Uoink to start saving</h2>
+      <p>The free desktop app saves transcripts on this computer. Search them later to find the exact line.</p>
+      <a id="setup-link" class="button" href="setup.html?source=offline" target="_blank" rel="noopener">Set up the desktop app</a>
+      <p id="status-help" class="hint" role="status"></p>
+    </section>
     <section class="this-tab" aria-labelledby="this-tab-heading">
       <h2 id="this-tab-heading">This tab</h2>
-      <p id="status-help" class="hint" role="status"></p>
       <div class="tab-preview">
         <div class="thumbnail" aria-hidden="true"><img id="current-source-thumbnail" width="72" height="48" alt="" hidden></div>
         <div class="tab-copy"><h3 id="current-source-preview" class="tab-title">Checking current tab...</h3><p id="current-source-origin" class="tab-source"></p></div>

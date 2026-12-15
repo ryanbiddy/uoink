@@ -4,6 +4,7 @@
 // Every browser request is fulfilled locally or aborted; no helper is started.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { dashboardAsset } from "./dashboard_assets.mjs";
 import { existsSync, readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, basename, join } from "node:path";
@@ -27,7 +28,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const out = mkdtempSync(join(tmpdir(), "uoink-ux-fixes-"));
 const source = readFileSync(resolve(root, "assets/dashboard/index.html"), "utf8");
 const html = source.slice(0, source.indexOf("    init().catch(")) + "</script></body></html>";
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, args: ["--disable-gpu"] });
 const results = [];
 const errors = [];
 const remote = [];
@@ -42,9 +43,8 @@ try {
         return route.abort();
       }
       if (url.pathname === "/dashboard") return route.fulfill({ contentType: "text/html", body: html });
-      if (url.pathname === "/dashboard/qrcode.js") return route.fulfill({
-        contentType: "application/javascript", body: readFileSync(resolve(root, "assets/dashboard/qrcode.js")),
-      });
+      const asset = dashboardAsset(url.pathname);
+      if (asset) return route.fulfill(asset);
       if (url.pathname.startsWith("/brand/fonts/") && /\.(woff|woff2)$/.test(url.pathname)) {
         return route.fulfill({ contentType: "font/woff", body: readFileSync(resolve(root, "assets/brand/fonts", basename(url.pathname))) });
       }

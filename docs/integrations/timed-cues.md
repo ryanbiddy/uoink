@@ -49,6 +49,11 @@ widens a query silently.
 | `limit` | most cues in one response, 1 to 5000, default 1000 |
 | `offset` | 0 or more, a position in the window. Use `page.next_offset` |
 | `include_words` | `0` leaves word timings out (default `1`) |
+| `skip_sponsors` | `1` omits cues that overlap sponsor tags before paging (default `0`) |
+
+With `skip_sponsors=1`, the reply adds `excluded_cues` and `excluded_seconds`.
+The retained cues keep their original timestamps. To inspect held lines, make
+a separate request with `include_held=1` and leave sponsor filtering off.
 
 `page.total` counts every cue in the window and `page.next_offset` is
 `null` on the last page. A multi-hour episode with word timings can run to
@@ -128,6 +133,11 @@ A local transcription example (a cue with word timings):
 
 ### Items by show and publish date
 
+Starting with 3.21, each list item includes `completeness` and `missing`.
+The status is `complete`, `partial`, `empty` or `unknown`. The list names
+gaps such as `transcript`. Treat an older helper that omits both fields as
+`unknown`. The single-item response keeps its original fields.
+
 `GET /api/cues/v1/items?channel=The%20Tidepool%20Hour&published_from=2025-01-01&limit=2`
 
 | Parameter | Meaning |
@@ -157,12 +167,13 @@ the newest capture comes first.
        "platform": "podcast", "source_type": "episode",
        "source_url": "https://tidepool.example.com/ep/1", "published_at": "2025-03-03",
        "duration_seconds": null, "captured_at": "2026-11-05T09:00:00",
-       "cues_url": "/api/cues/v1/items/tppodcast01"},
+       "completeness": "complete", "missing": [], "cues_url": "/api/cues/v1/items/tppodcast01"},
       {"id": "tpcaptions1", "title": "Captions episode", "channel": "The Tidepool Hour",
        "platform": "youtube", "source_type": "youtube",
        "source_url": "https://www.youtube.com/watch?v=tpcaptions1",
        "published_at": "2025-03-04T15:00:00Z", "duration_seconds": 95.0,
-       "captured_at": "2026-11-02T09:00:00", "cues_url": "/api/cues/v1/items/tpcaptions1"}
+       "captured_at": "2026-11-02T09:00:00", "completeness": "complete", "missing": [],
+       "cues_url": "/api/cues/v1/items/tpcaptions1"}
     ]
   }
 }

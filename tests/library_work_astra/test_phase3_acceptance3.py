@@ -121,6 +121,8 @@ def _load_manual_dispatch(ns):
     """Compile actual manual ownership and handler bodies; replace I/O only."""
     import asr_worker
     import uoink_usage
+    from uoink_core.capture_options import capture_url
+    ns["capture_url"] = capture_url
     ns["asr_worker"] = asr_worker
     ns["uoink_usage"] = uoink_usage
     path = ROOT / 'server.py'

@@ -567,6 +567,77 @@ def chapters_from_metadata(info) -> list[dict]:
 _ENGLISH_TRACKS = ("en", "en-US", "en-GB", "en-orig")
 
 
+_LANG = re.compile(r"[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,3}")
+_NON_ORIGINAL = re.compile(r"\b(?:dub(?:bed|bing)?|translat(?:ed|ion)|auto[- ]?dubbed)\b", re.I)
+
+
+def _source_track(key, rows, *, automatic=False):
+    from urllib.parse import parse_qs, urlsplit
+    if (not isinstance(key, str) or not _LANG.fullmatch(key.removesuffix("-orig"))
+            or _NON_ORIGINAL.search(key) or not isinstance(rows, list) or not rows):
+        return False
+    primary = key.lower().split("-")[0]
+    for row in rows:
+        if (not isinstance(row, dict) or _NON_ORIGINAL.search(str(row.get("name") or ""))
+                or any(row.get(k) for k in ("translated", "is_translated", "dubbed", "is_dubbed", "tlang"))):
+            return False
+        try:
+            query = parse_qs(urlsplit(str(row.get("url") or "")).query, keep_blank_values=True)
+        except ValueError:
+            return False
+        if "tlang" in query or any(lang.lower().split("-")[0] != primary for lang in query.get("lang", [])):
+            return False
+        # Plain automatic keys can be translation aliases.
+        if automatic and not key.endswith("-orig") and "lang" not in query:
+            return False
+    return True
+
+
+def _original_audio_languages(metadata):
+    for fmt in metadata.get("formats") or ():
+        if (not isinstance(fmt, dict) or fmt.get("acodec") == "none"
+                or fmt.get("is_dubbed") or fmt.get("dubbed")):
+            continue
+        note = str(fmt.get("format_note") or "")
+        lang = fmt.get("language")
+        if (isinstance(lang, str) and _LANG.fullmatch(lang) and not _NON_ORIGINAL.search(note)
+                and re.search(r"\boriginal\b", note, re.I)):
+            yield lang
+
+
+def original_language_code(metadata):
+    # Top-level language may describe the selected dub. Require an explicit
+    # source marker, and reject contradictory language evidence.
+    codes = set(_original_audio_languages(metadata))
+    for table in ("automatic_captions", "subtitles"):
+        tracks = metadata.get(table)
+        if isinstance(tracks, dict):
+            codes.update(k[:-5] for k, rows in tracks.items() if isinstance(k, str) and rows
+                         and k.endswith("-orig") and _source_track(k, rows))
+    if len({x.lower().split("-")[0] for x in codes}) == 1:
+        return min(codes, key=lambda x: (-len(x), x))
+    return None
+
+
+def original_caption_tracks(metadata):
+    source = original_language_code(metadata)
+    if not source:
+        return []
+    primary = source.lower().split("-")[0]
+    selected = []
+    for table, kind in (("subtitles", "captions"), ("automatic_captions", "auto_captions")):
+        tracks = metadata.get(table)
+        if not isinstance(tracks, dict):
+            continue
+        keys = [key for key, rows in tracks.items()
+                if _source_track(key, rows, automatic=kind == "auto_captions")
+                and key.lower().split("-")[0] == primary]
+        if keys:
+            key = min(keys, key=lambda k: (not k.endswith("-orig"), k.removesuffix("-orig") != source, k))
+            selected.append({"kind": kind, "key": key})
+    return selected
+
+
 def english_caption_tracks(metadata, youtube):
     """Keep the capture's English preference. Select the kind before downloading."""
     if not youtube:
@@ -691,11 +762,12 @@ def read_caption_track(folder, prefix, track, duration, fetch, *, reuse=False):
     return [], None
 
 
-def capture_captions(folder, metadata, youtube, duration, fetch, *, reuse=False):
-    tracks = english_caption_tracks(metadata, youtube)
+def capture_captions(folder, metadata, youtube, duration, fetch, *, reuse=False,
+                     original_language=False, selected=None):
+    tracks = original_caption_tracks(metadata) if original_language else english_caption_tracks(metadata, youtube)
     last_failure = None
     stop_reasons = {"captions_rate_limited", "captions_bot_check", "captions_bot_check_cooldown"}
-    if reuse:
+    if reuse and not original_language:
         # Finish can use existing media offline. Recognize only our own
         # kind-specific prefixes; files from earlier versions remain unlabelled.
         for kind, prefix in (("captions", "video.manual"), ("auto_captions", "video.auto"),
@@ -711,6 +783,8 @@ def capture_captions(folder, metadata, youtube, duration, fetch, *, reuse=False)
         kind = track and track["kind"]
         prefix = {"captions": "video.manual", "auto_captions": "video.auto"}.get(kind, "video")
         entries, reason = read_caption_track(folder, prefix, track, duration, fetch)
+        if entries and selected is not None and track and track["key"]:
+            selected["caption_language"] = track["key"].removesuffix("-orig")
         if entries or reason in stop_reasons:
             return entries, kind if entries else None, reason
         last_failure = reason or last_failure

@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "uoink",
   "display_name": "Uoink",
-  "version": "3.20.0",
+  "version": "3.21.0",
   "description": "Search and cite your saved YouTube and podcast transcripts in Claude, from your local Uoink library on Windows.",
   "long_description": "Use Uoink when you want Claude to find what a saved video or podcast said, cite the timestamp, capture a new link or save a research note. This bundle connects Claude Desktop to the local MCP server in your installed Uoink app for Windows 10/11, which reads your Markdown and JSON library, including YouTube transcripts, frames and comments. Install Uoink from https://uoink.app/install first. Core capture is local and needs no API key; optional AI features use your own Anthropic key. Claude gets 36 tools for working with your library.",
   "author": {
@@ -60,7 +60,7 @@
   "tools": [
     {
       "name": "uoink_video",
-      "description": "Capture one YouTube video into a saved Markdown corpus with screenshots. Use for a single video; use uoink_playlist for a batch or uoink_url for other supported video platforms and long-video modes. Runs synchronously and needs the local media runtime. Returns the saved corpus and file paths; failures can leave partial capture files. Recapturing a source can replace its saved corpus and metadata. Use detail=light for research batches."
+      "description": "Save one YouTube transcript in Markdown. Light and full video saves need the local media runtime. New installs use detail=light for agents. Existing settings take precedence. Choose detail=full for screenshots or detail=captions for captions alone without media or local transcription. Use uoink_playlist for batches and uoink_url for other supported video platforms or long-video modes. Returns the saved corpus and file paths. Failures can leave partial files. Recapturing can replace saved text and metadata."
     },
     {
       "name": "uoink_playlist",
@@ -68,7 +68,7 @@
     },
     {
       "name": "get_job_status",
-      "description": "Read progress, per-item outcomes and errors for a saved capture or transcription job. Use after uoink_playlist or transcribe_podcast_episode returns a job_id; use cancel_job to request cancellation. Returns the current job object, or an error for an invalid or unknown identifier."
+      "description": "Read progress, per-item outcomes and errors for a capture or transcription job. Use the job_id from uoink_playlist or transcribe_podcast_episode. If combined Markdown makes the reply exceed 49,152 bytes, job.result.corpus_refusal explains how to read smaller pieces or request full=true."
     },
     {
       "name": "cancel_job",
@@ -76,15 +76,15 @@
     },
     {
       "name": "list_recent_uoinks",
-      "description": "List the newest saved captures from the local index, with their slugs, titles, folders and capture times. Use to browse recent additions without a query; use search_uoinks for matching text or search_library for bounded citation-ready retrieval. Returns up to the requested number of items under the legacy yoinks key."
+      "description": "List the newest saved captures from the local index, with their slugs, titles, folders and capture times. Use to browse recent additions without a query; use search_uoinks for matching text or search_library for bounded citation-ready retrieval. Returns up to the requested number of items under the legacy yoinks key. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "search_uoinks",
-      "description": "Find whole saved items by text, with optional channel and hook filters. Use to select corpora; use search_clips for timed transcript windows, search_library for bounded revision-bound retrieval, or query_by_facets for exact stored labels. Returns ranked item snippets and search-mode metadata. Semantic modes depend on the local index and helper; unavailable semantic search falls back to keyword with a reason."
+      "description": "Find whole saved items by text, with optional channel and hook filters. Use to select corpora; use search_clips for timed transcript windows, search_library for bounded revision-bound retrieval, or query_by_facets for exact stored labels. Returns ranked item snippets and search-mode metadata. Semantic modes depend on the local index and helper; unavailable semantic search falls back to keyword with a reason. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "search_clips",
-      "description": "Find transcript windows in saved items, with timing, source links and ranked snippets. Use to locate quotable passages; use search_uoinks for whole items or search_library for bounded clip-first results with resource URIs. Long source cues keep coarse timing and link to the cue start. Semantic modes can fall back to keyword; inspect the returned search-mode metadata and passage verification before quoting."
+      "description": "Find transcript windows in saved items, with timing, source links and ranked snippets. Use to locate quotable passages; use search_uoinks for whole items or search_library for bounded clip-first results with resource URIs. Long source cues keep coarse timing and link to the cue start. Semantic modes can fall back to keyword; inspect the returned search-mode metadata and passage verification before quoting. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "get_evidence_card",
@@ -92,7 +92,7 @@
     },
     {
       "name": "get_uoink_corpus",
-      "description": "Read a saved item's complete Markdown corpus, citation rows and available source or image pointers by slug. Use when you need the full local document; use get_library_item then read_library_resource for bounded chunks, or get_citation_map for citations alone. Returns an error if the corpus is missing or unreadable. Image pointers refer to saved pixels; this call performs no image interpretation."
+      "description": "Read a saved item's Markdown, citations and source or image pointers by slug. Above 49,152 bytes, use get_library_item then read_library_resource for chunks, or pass full=true for the whole item. Stdio still trims large replies. Returns an error for missing or unreadable items."
     },
     {
       "name": "analyze_comments",
@@ -108,7 +108,7 @@
     },
     {
       "name": "get_citation_map",
-      "description": "Read all stored transcript and screenshot citations for one saved capture. Use for citation timing and source links without the full corpus; use get_uoink_corpus for Markdown or export_cited_range for a bounded cue-aligned export. Returns separate transcript and screenshot lists with source-aware deep links where available. Requires a saved video_id in the item's sidecar; missing captures return an error."
+      "description": "Read a saved item's transcript and screenshot citations with timing and source links. Requires a saved video_id. Above 49,152 bytes, use search_clips for timed passages or pass full=true for the whole map. Stdio still trims large replies."
     },
     {
       "name": "get_uoink_health",
@@ -116,7 +116,7 @@
     },
     {
       "name": "find_mentions",
-      "description": "Find recorded entity-name mentions across saved items, with stored spans, timing and source links. Use for people, products, tools or topics already indexed as entities; use search_clips for arbitrary transcript text or search_uoinks for whole-item search. Ranks by name match with newest first on ties. Results are limited and do not extract new entities."
+      "description": "Find recorded entity-name mentions across saved items, with stored spans, timing and source links. Use for people, products, tools or topics already indexed as entities; use search_clips for arbitrary transcript text or search_uoinks for whole-item search. Ranks by name match with newest first on ties. Results are limited and do not extract new entities. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "get_transcript_reliability",
@@ -164,7 +164,7 @@
     },
     {
       "name": "search_library",
-      "description": "Retrieve a bounded, clip-first selection of saved-library matches with revision-bound card and excerpt URIs. Use for citation-ready research; use search_uoinks for whole-item filters or search_clips for more transcript windows. Check passage_verified before quoting; citation_reason explains missing passages. Follow resource URIs with read_library_resource and next_step for more retrieval. Results are not exhaustive; search-mode metadata explains keyword fallback."
+      "description": "Retrieve a bounded, clip-first selection of saved-library matches with revision-bound card and excerpt URIs. Use for citation-ready research; use search_uoinks for whole-item filters or search_clips for more transcript windows. Check passage_verified before quoting; citation_reason explains missing passages. Follow resource URIs with read_library_resource and next_step for more retrieval. Results are not exhaustive; search-mode metadata explains keyword fallback. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "get_library_item",

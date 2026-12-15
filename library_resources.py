@@ -1163,14 +1163,17 @@ class LibraryReader:
         with self._operation() as op:
             return self._read(op, parsed, uri)
 
-    def search(self, query: str, limit: int = 5, *, match: str = "forgiving", mode="auto") -> dict:
+    def search(self, query: str, limit: int = 5, *, match: str = "forgiving", mode="auto",
+               skip_sponsors=False) -> dict:
         query, limit = _validate_search(query, limit)
+        if not isinstance(skip_sponsors, bool):
+            raise _invalid("invalid_boolean", field="skip_sponsors")
         if mode not in ("auto", "keyword", "semantic", "hybrid"):
             raise _invalid("invalid_mode", field="mode")
         if match not in ("forgiving", "strict"):
             raise _invalid("invalid_match", field="match")
         with self._operation() as op:
-            return self._search(op, query, limit, match=match, mode=mode)
+            return self._search(op, query, limit, match=match, mode=mode, skip_sponsors=skip_sponsors)
 
     def get_item(self, *, video_id: str | None = None, slug: str | None = None) -> dict:
         selector = _validate_selector(video_id, slug)
@@ -2046,6 +2049,25 @@ class LibraryReader:
         return entries
 
     # ---- search --------------------------------------------------------
+    def redact_search_row(self, row: dict) -> dict:
+        """A saved line with a local path is a discovery hint, never a verbatim quote."""
+        from uoink_core.search_service import unverified
+        passage = row.get("passage") or {}
+        text = passage.get("text") or row.get("text") or ""
+        if len(text) > LIMITS["max_excerpt_codepoints"]:
+            row = unverified(row, "The passage exceeds the search excerpt limit.")
+            text = text[:LIMITS["max_search_preview_codepoints"]]
+        cleaned, spans = self._redact(text, row)
+        if spans:
+            row = unverified(row, "A local path was removed from the passage.")
+        if text and not row.get("passage_verified"):
+            row["_snippet"] = cleaned[:LIMITS["max_search_preview_codepoints"]]
+            if "text" in row:
+                row["text"] = cleaned
+        elif row.get("_snippet"):
+            row["_snippet"] = self._redact(row["_snippet"], row)[0]
+        return row
+
     @staticmethod
     def _preview(text: str) -> dict:
         limit = LIMITS["max_search_preview_codepoints"]
@@ -2100,7 +2122,8 @@ class LibraryReader:
         return hit
 
     @uoink_usage.search
-    def _search(self, op: _Operation, query: str, limit: int, *, match: str = "forgiving", mode="auto") -> dict:
+    def _search(self, op: _Operation, query: str, limit: int, *, match: str = "forgiving", mode="auto",
+                skip_sponsors=False) -> dict:
         from uoink_core.search_service import select_mode, metadata, CITATION_FIELDS
         from uoink_core.local_search import SearchUnavailable
         actual, reason = select_mode(self.index, mode)
@@ -2111,7 +2134,7 @@ class LibraryReader:
         if actual != "keyword" and op.remaining() <= semantic_reserve:
             actual = "keyword"
             mode_info["fallback_reason"] = "Not enough time for semantic search. Keyword search still works."
-        if actual != "keyword":
+        if actual != "keyword" or skip_sponsors:
             def keyword_candidates(count, offset, override):
                 keyword_match = override or match
                 candidates = {row["video_id"]: row for row in self._search_call(op, lambda:
@@ -2120,15 +2143,28 @@ class LibraryReader:
                     query, count, match=keyword_match, group_sources=True, _snippets=False))
                 for row in clip_rows:
                     existing = candidates.get(row["video_id"], {})
+                    if skip_sponsors:
+                        # Keep the source candidate even when its best indexed
+                        # clip is an ad. A later cue may match the same query.
+                        candidates[row["video_id"]] = {
+                            "_content": "", "video_id": row["video_id"], "title": row.get("title"),
+                            **existing, "_matched_clip": row,
+                            "_score": min(existing.get("_score", 0), row["_score"])}
+                        continue
                     candidates[row["video_id"]] = {
                         **existing, **row, "_score": min(existing.get("_score", 0), row["_score"])}
                 ranked = sorted(candidates.values(), key=lambda row: (row["_score"], row["video_id"]))
                 return {"total": len(ranked), "results": ranked[offset:offset + count]}
 
+        if actual != "keyword":
             # Prepare lexical candidates on the request thread. A timed-out
             # semantic worker must never call back into this operation.
             lexical = keyword_candidates(100, 0, "forgiving") if actual == "hybrid" else {"total": 0, "results": []}
             def prepared_keyword(count, offset, override):
+                if skip_sponsors and override is None:
+                    # Run a filtered fallback once on the caller, with the
+                    # original match policy and the full keyword allowance.
+                    return {"total": 0, "results": []}
                 return {"total": lexical["total"], "results": lexical["results"][offset:offset + count]}
 
             # Keep one usage scope across the semantic worker and any fallback.
@@ -2136,21 +2172,27 @@ class LibraryReader:
             search_context = copy_context()
             try:
                 page = self._storage(lambda: self.index._local_search.query_with_timeout(
-                    lambda: search_context.run(self.index.search_mode, query, limit, mode=mode, match=match, keyword=prepared_keyword),
+                    lambda: search_context.run(self.index.search_mode, query, limit, mode=mode, match=match,
+                                               keyword=prepared_keyword, **({"skip_sponsors": True} if skip_sponsors else {})),
                     op.remaining() - semantic_reserve))
             except SearchUnavailable as exc:
                 page = None
                 mode_info["fallback_reason"] = str(exc)
             op.check()
-            if page is None and actual == "hybrid" and match == "forgiving":
+            if page is None and actual == "hybrid" and match == "forgiving" and not skip_sponsors:
                 page = {**mode_info, "results": self._search_call(op, lambda:
                     self.index._search_passages(lexical["results"][:limit], query, match))}
             if page is not None:
                 mode_info = metadata(page)
-                if page["search_mode"] != "keyword" or (actual == "hybrid" and match == "forgiving"):
+                if page["search_mode"] != "keyword" or (actual == "hybrid" and match == "forgiving" and not skip_sponsors):
                     semantic_rows = page["results"]
                 if page["search_mode"] != "keyword":
                     match = "forgiving"  # merge timed and prose hits in the returned source order
+        if skip_sponsors and semantic_rows is None:
+            page = self._search_call(op, lambda: self.index.search_mode(
+                query, limit, mode="keyword", match=match, keyword=keyword_candidates, skip_sponsors=True))
+            mode_info = {**metadata(page), "requested_mode": mode, "fallback_reason": mode_info["fallback_reason"]}
+            semantic_rows = page["results"]
         hits: list[dict] = []
         seen: set[str] = set()
         omitted = {"invalid_source_data": 0, "deleted_or_missing": 0, "other": 0}
@@ -2262,7 +2304,14 @@ class LibraryReader:
                 seen.add(vid)
                 passage = row.get("passage", {})
                 # Excerpt links must contain the same verified passage.
-                if (row.get("passage_verified") and bundle.prose_id is not None
+                if skip_sponsors and (passage.get("span") or {}).get("kind") == "cue":
+                    # The original clip and prose excerpt can include omitted lines.
+                    hit = self._hit(vid, bundle, evidence_kind="timed_clip", preview=self._preview(passage["text"]),
+                                    excerpt_id=None, timing=passage["timing"], start=passage["start"],
+                                    end=passage["end"], deep_link=None)
+                    hit["deep_link"] = safe_url(passage.get("deep_link"))
+                    hits.append(hit)
+                elif (row.get("passage_verified") and bundle.prose_id is not None
                         and passage.get("text") and passage["text"] in bundle.prose):
                     hits.append(self._hit(vid, bundle, evidence_kind="text_only",
                                           preview=self._preview(row.get("passage", {}).get("text") or bundle.prose), excerpt_id=bundle.prose_id,
@@ -2276,7 +2325,12 @@ class LibraryReader:
                 hits[-1]["_score"] = row.get("_search_order", row.get("_score", 0))
                 hits[-1].update({key: row[key] for key in CITATION_FIELDS if key in row})
         for hit in hits:
-            pins = self._pins(op, self._bundle(op, hit["item_id"]).item)
+            pins = [] if skip_sponsors else self._pins(op, self._bundle(op, hit["item_id"]).item)
+            if skip_sponsors:
+                item = self._bundle(op, hit["item_id"]).item
+                preview = hit["preview"]
+                preview["text"] = self._redact(preview["text"], item)[0]
+                preview["codepoints"] = len(preview["text"])
             hit["pins"] = pins
             start = hit.get("start")
             if match == "forgiving" and mode_info["search_mode"] == "keyword" and isinstance(start, (float, int)):
@@ -2288,6 +2342,9 @@ class LibraryReader:
             hits = hits[:limit]
         for hit in hits:
             hit.pop("_score", None)
+        from library_lookup import add_search_completeness
+        add_search_completeness(self.index, hits, key="item_id",
+                                query=lambda sql, params: self._sql(sql, params, op))
         exhausted = len(hits) < limit
         result = _success(
             **mode_info,
@@ -2387,13 +2444,16 @@ class RequestScope:
     def read(self, uri: str) -> dict:
         return self.reader._read(self.op, parse_uri(uri), uri)
 
-    def search(self, query: str, limit: int = 5, *, match: str = "forgiving", mode="auto") -> dict:
+    def search(self, query: str, limit: int = 5, *, match: str = "forgiving", mode="auto",
+               skip_sponsors=False) -> dict:
         query, limit = _validate_search(query, limit)
+        if not isinstance(skip_sponsors, bool):
+            raise _invalid("invalid_boolean", field="skip_sponsors")
         if mode not in ("auto", "keyword", "semantic", "hybrid"):
             raise _invalid("invalid_mode", field="mode")
         if match not in ("forgiving", "strict"):
             raise _invalid("invalid_match", field="match")
-        return self.reader._search(self.op, query, limit, match=match, mode=mode)
+        return self.reader._search(self.op, query, limit, match=match, mode=mode, skip_sponsors=skip_sponsors)
 
     def get_item(self, *, video_id: str | None = None, slug: str | None = None) -> dict:
         return self.reader._get_item(self.op, _validate_selector(video_id, slug))
@@ -2483,6 +2543,8 @@ TOOL_SCHEMAS: dict[str, dict] = {
     "search_library": {
         "type": "object",
         "properties": {
+            "skip_sponsors": {"type": "boolean", "default": False,
+                              "description": "Skip tagged sponsor reads and omit pins. Check candidates_truncated and skipped_items."},
             "mode": {"type": "string", "enum": ["auto", "keyword", "semantic", "hybrid"],
                       "default": "auto",
                       "description": "Auto uses hybrid when the local semantic index is ready, otherwise keyword."},
@@ -2617,10 +2679,11 @@ def call_tool(name: str, args, reader: LibraryReader, *, client_identity: str = 
             store = library_briefs.BriefStore.for_reader(reader)
             return library_briefs.call_tool(name, args, store, client_identity=client_identity)
         if name == "search_library":
-            args = _strict_arguments(args, ("query", "limit", "match", "mode"), ("query",))
+            args = _strict_arguments(args, ("query", "limit", "match", "mode", "skip_sponsors"), ("query",))
             if "limit" in args and args["limit"] is None:
                 raise _invalid("null_field", field="limit")
             return reader.search(args["query"], args.get("limit", LIMITS["default_search_hits"]),
+                                 **({"skip_sponsors": args["skip_sponsors"]} if "skip_sponsors" in args else {}),
                                  match=args.get("match", "forgiving"), mode=args.get("mode", "auto"))
         if name == "get_library_item":
             args = _strict_arguments(args, ("video_id", "slug"), ())

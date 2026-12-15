@@ -22,6 +22,7 @@ def test_no_captions_search_previews_description(tmp_path, monkeypatch, query):
         idx.upsert_yoink(item, content=content)
         row, = idx.search(query)
         monkeypatch.setattr(server, "_get_index", lambda: idx)
+        monkeypatch.setattr(server, "_get_existing_index", lambda **_: idx)
         monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
         monkeypatch.setattr(uoink_mcp_tools, "_backend", server)
         assert search({"q": query, "mode": "keyword"})["results"][0]["snippet"] == description

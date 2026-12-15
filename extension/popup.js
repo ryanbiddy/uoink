@@ -491,7 +491,7 @@ async function runPopupUoinkCurrent() {
     // queue checks the helper's queue for room before it runs (E1); this
     // popup doesn't wait on /queue/status before handing it over.
     if (src.action === "video") {
-      const url = await STC.tabMomentUrl(src.tabId, src.canonical);
+      const url = await STC.tabMomentUrl(src.tabId, STC.captureRequestUrl(src));
       await queueCapture({ route: "video", url, interval });
       return;
     }
@@ -711,6 +711,7 @@ function renderFailureRow(failure) {
         title: failure.title || "",
         saveOnly: !!failure.saveOnly,
         retryOf: failure.id,
+        retryMode: failure.requested_long_video_mode || failure.long_video_mode,
       });
       return;
     }
@@ -845,14 +846,38 @@ const captureStream = PopupCaptures.stream({
   },
 });
 
-function popupOfflineHint() {
-  const os = String(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "").toLowerCase();
-  if (/mac|darwin/.test(os)) return "Open Uoink from Applications or Spotlight, then try again.";
-  if (/linux|cros|chrome os/.test(os)) {
-    return "If you ran Uoink from source, start python server.py again in Terminal.";
-  }
-  return "Start Uoink from the Start menu, then try again.";
+let popupPlatform;
+function popupOS() {
+  return String(popupPlatform?.os || navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "").toLowerCase();
 }
+function popupIntelMac() {
+  return /mac|darwin/.test(popupOS()) && /^x86/i.test(popupPlatform?.arch || "");
+}
+function popupOfflineHint() {
+  const os = popupOS();
+  if (popupIntelMac()) {
+    return "This Mac has an Intel chip. The Mac app needs Apple silicon and macOS 15 or later.";
+  }
+  if (/mac|darwin/.test(os)) return "Open Uoink from Applications or Spotlight, then try again.";
+  if (/cros|chrome ?os/.test(os)) return "The desktop app doesn’t run on ChromeOS.";
+  if (/linux/.test(os)) return "The Linux version runs in Terminal and doesn’t include the Chrome extension.";
+  if (/^win/.test(os)) return "Start Uoink from the Start menu, then try again.";
+  return "You’ll need Windows 10 or 11, or an Apple silicon Mac with macOS 15 or later.";
+}
+
+function showSetupCard() {
+  const os = popupOS();
+  const supported = /^win/.test(os) || (/mac|darwin/.test(os) && !popupIntelMac());
+  document.getElementById("setup-heading").textContent = supported ? "Open Uoink to start saving" : "Uoink needs a supported computer";
+  document.getElementById("setup-link").textContent = supported ? "Set up the desktop app" : "See your options";
+  document.getElementById("status-help").textContent = (supported ? "Already installed? " : "") + popupOfflineHint();
+}
+
+// The platform string alone can say MacIntel even on Apple silicon.
+chrome.runtime.getPlatformInfo?.(info => {
+  popupPlatform = info;
+  if (!closed && !serverOnline) showSetupCard();
+});
 async function ping() {
   let health = null;
   try { health = await STC.ping(); } catch (_) {}
@@ -861,7 +886,15 @@ async function ping() {
   serverOnline = !!health?.ok;
   document.getElementById("status").textContent = serverOnline ? "Running" : "Offline";
   document.getElementById("dot").className = `status-dot ${serverOnline ? "running" : "offline"}`;
-  document.getElementById("status-help").textContent = serverOnline ? "" : popupOfflineHint();
+  if (!serverOnline) showSetupCard();
+  document.getElementById("desktop-setup").hidden = serverOnline;
+  for (const id of ["research-session", "starter-prompts", "after-save"]) {
+    const panel = document.getElementById(id);
+    panel.hidden = !serverOnline;
+    if (!serverOnline && panel.open) panel.open = false;
+  }
+  document.getElementById("open-library").hidden = !serverOnline;
+  document.getElementById("open-settings").hidden = !serverOnline;
   uoinkCurrentBtn.disabled = !serverOnline || !currentSource || currentSourceQueued || currentCaptureBusy;
   uoinkAllowRetryBtn.disabled = !serverOnline;
   uoinkPodcastBtn.disabled = !serverOnline;
@@ -891,7 +924,7 @@ async function submitPaste(event) {
     const source = STC.classifyCaptureUrl(url);
     const route = source.action === "x_article" ? "page"
       : source.action === "x_video" ? "x_post" : source.action;
-    const request = { route, url: source.canonical, title: sourceLabel(url) };
+    const request = { route, url: STC.captureRequestUrl(source), title: sourceLabel(url) };
     const accepted = await handOffCapture(request, { xArticle: source.action === "x_article" });
     if (!accepted.ok) throw new Error(accepted.message);
     if (input.value.trim() === raw) input.value = "";
@@ -1001,7 +1034,8 @@ async function retryCapture(key, button) {
       const source = STC.classifyCaptureUrl(url);
       const route = row.route || (source.action === "x_article" ? "page"
         : source.action === "x_video" ? "x_post" : source.action);
-      const accepted = await handOffCapture({ route, url: source.canonical, title: row.title, saveOnly: !!row.saveOnly },
+      const accepted = await handOffCapture({ route, url: STC.captureRequestUrl(source), title: row.title,
+        saveOnly: !!row.saveOnly, retryMode: row.requested_long_video_mode || row.long_video_mode },
         { xArticle: source.action === "x_article" });
       if (!accepted.ok) throw new Error(accepted.message);
       showToast("Retry accepted. Captures will update as it runs.");
@@ -1021,7 +1055,7 @@ async function copyCaptureMarkdown(row, button, destination = null) {
     if (slug) {
       const res = await UoinkUI.authedJson("/mcp/v1/tools/call", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug } }),
+        body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug, full: true } }),
       });
       const data = res?.result?.structuredContent;
       markdown = data?.ok ? data.corpus_md : "";

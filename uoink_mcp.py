@@ -267,8 +267,8 @@ def uoink_playlist(url: str, interval: int = 30) -> dict:
     return uoink_mcp_tools.call_tool("uoink_playlist", {"url": url, "interval": interval})
 
 
-def get_job_status(job_id: str) -> dict:
-    return uoink_mcp_tools.call_tool("get_job_status", {"job_id": job_id})
+def get_job_status(job_id: str, *, full: bool = False) -> dict:
+    return uoink_mcp_tools.call_tool("get_job_status", {"job_id": job_id, "full": full})
 
 
 def cancel_job(job_id: str) -> dict:
@@ -279,8 +279,12 @@ def list_recent_uoinks(limit: int = 20) -> dict:
     return uoink_mcp_tools.call_tool("list_recent_uoinks", {"limit": limit})
 
 
-def search_uoinks(query: str, limit: int = 10, match: str = "forgiving", mode: str = "auto") -> dict:
-    return uoink_mcp_tools.call_tool("search_uoinks", {"query": query, "limit": limit, "match": match, "mode": mode})
+def search_uoinks(query: str, limit: int = 10, match: str = "forgiving", mode: str = "auto",
+                   skip_sponsors: bool = False) -> dict:
+    args = {"query": query, "limit": limit, "match": match, "mode": mode}
+    if skip_sponsors is not False:
+        args["skip_sponsors"] = skip_sponsors
+    return uoink_mcp_tools.call_tool("search_uoinks", args)
 
 
 def search_clips(
@@ -290,8 +294,11 @@ def search_clips(
     channel: str | None = None,
     match: str = "forgiving",
     mode: str = "auto",
+    skip_sponsors: bool = False,
 ) -> dict:
     args: dict = {"query": query, "limit": limit, "match": match, "mode": mode}
+    if skip_sponsors is not False:
+        args["skip_sponsors"] = skip_sponsors
     if video_id:
         args["video_id"] = video_id
     if channel:
@@ -315,8 +322,9 @@ def get_evidence_card(
     return uoink_mcp_tools.call_tool("get_evidence_card", args)
 
 
-def get_uoink_corpus(slug: str, include_held: bool = False) -> dict:
-    return uoink_mcp_tools.call_tool("get_uoink_corpus", {"slug": slug, **({"include_held": True} if include_held else {})})
+def get_uoink_corpus(slug: str, include_held: bool = False, *, full: bool = False) -> dict:
+    return uoink_mcp_tools.call_tool("get_uoink_corpus", {
+        "slug": slug, "full": full, **({"include_held": True} if include_held else {})})
 
 
 def analyze_comments(slug: str) -> dict:
@@ -338,8 +346,8 @@ def get_taxonomy(
     )
 
 
-def get_citation_map(slug: str) -> dict:
-    return uoink_mcp_tools.call_tool("get_citation_map", {"slug": slug})
+def get_citation_map(slug: str, *, full: bool = False) -> dict:
+    return uoink_mcp_tools.call_tool("get_citation_map", {"slug": slug, "full": full})
 
 
 def get_uoink_health(slug: str) -> dict:
@@ -473,8 +481,12 @@ def get_library_activity(
 # reject duplicate JSON keys before handlers receive parsed objects. Every reader is request-scoped on the process-wide guard (2 active,
 # 60 admissions per minute, 2 s deadline). Nothing here writes to stdout.
 # --------------------------------------------------------------------------
-def search_library(query: str, limit: int = 5, match: str = "forgiving", mode: str = "auto"):
-    return uoink_mcp_tools.call_tool("search_library", {"query": query, "limit": limit, "match": match, "mode": mode})
+def search_library(query: str, limit: int = 5, match: str = "forgiving", mode: str = "auto",
+                   skip_sponsors: bool = False):
+    args = {"query": query, "limit": limit, "match": match, "mode": mode}
+    if skip_sponsors is not False:
+        args["skip_sponsors"] = skip_sponsors
+    return uoink_mcp_tools.call_tool("search_library", args)
 
 
 def get_library_item(video_id: str | None = None, slug: str | None = None):

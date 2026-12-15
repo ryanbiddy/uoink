@@ -932,6 +932,17 @@ def _register_shelf_filter(conn):
     conn.create_function("capture_shelf_matches", 3, has_capture_shelf, deterministic=True)
 
 
+def _register_index_functions(conn):
+    """A reader promoted to a writer needs the same SQL functions as a fresh index."""
+    from functools import lru_cache
+    from shelf_router import lookup_key
+
+    _register_shelf_filter(conn)
+    conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
+    conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
+    conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+
+
 def facet_column(name: str) -> str:
     """SQL for an internal library facet, including the shelf shown on cards."""
     if name == "topic":
@@ -1201,13 +1212,8 @@ class Index:
     instance is usable as a context manager."""
 
     def __init__(self, conn: sqlite3.Connection, path: Path):
-        from functools import lru_cache
-        from shelf_router import lookup_key
         self._conn = conn
-        _register_shelf_filter(conn)
-        conn.create_function("capture_lookup_key", 1, lookup_key, deterministic=True)
-        conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
-        conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+        _register_index_functions(conn)
         self._path = path
         self._lock = threading.RLock()
         self._insert_count = 0
@@ -1247,7 +1253,12 @@ class Index:
             conn.create_function("uoink_podcast_date_ms", 1, parse_published_ms, deterministic=True)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+            # SQLite can open an empty file. Every Uoink schema since v1 has
+            # yoinks, so reject a missing library before search can report no hits.
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='yoinks'"
+            ).fetchone() is None:
+                raise sqlite3.DatabaseError("The index has no saved items table.")
             idx = cls(conn, path)
             idx._existing_read_only = True
             return idx
@@ -1261,16 +1272,13 @@ class Index:
         Readers share this Index lock, so no read can observe the connection
         swap. Keep the original connection usable if initialization fails.
         """
-        from functools import lru_cache
         with self._lock:
             if not self._existing_read_only:
                 return
             previous = self._conn
             conn = sqlite3.connect(str(self._path), check_same_thread=False)
             try:
-                _register_shelf_filter(conn)
-                conn.create_function("search_title_key", 1, lru_cache(maxsize=16384)(_search_title_key), deterministic=True)
-                conn.create_function("entity_keyword_score", 2, lru_cache(maxsize=16384)(_entity_keyword_score), deterministic=True)
+                _register_index_functions(conn)
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA foreign_keys=ON")
@@ -1637,7 +1645,7 @@ class Index:
     @uoink_usage.search(query_arg="query")
     def search_mode(self, query: str, limit: int = 50, *, mode="auto", offset=0,
                     match="forgiving", filters=None, clips_only=False, video_id=None,
-                    source_types=None, keyword=None, passages=True) -> dict:
+                    source_types=None, keyword=None, passages=True, skip_sponsors=False) -> dict:
         from uoink_core.search_service import search
         filters = dict(filters or {})
         # An unset availability filter must not reach the semantic engine's
@@ -1659,13 +1667,14 @@ class Index:
                                                      match=override or match, passages=False, **filters)
         return search(self, query, mode=mode, limit=limit, offset=offset, filters=filters,
                       source_types=source_types, source_id=video_id,
-                      clips_only=clips_only, keyword=keyword, passages=passages, match=match)
+                      clips_only=clips_only, keyword=keyword, passages=passages, match=match,
+                      skip_sponsors=skip_sponsors)
 
-    def search_embedding(self, query: str, limit: int = 10, **filters) -> dict:
-        return self.search_mode(query, limit, mode="semantic", filters=filters)
+    def search_embedding(self, query: str, limit: int = 10, *, skip_sponsors=False, **filters) -> dict:
+        return self.search_mode(query, limit, mode="semantic", filters=filters, skip_sponsors=skip_sponsors)
 
-    def search_hybrid(self, query: str, limit: int = 10, **filters) -> dict:
-        return self.search_mode(query, limit, mode="hybrid", filters=filters)
+    def search_hybrid(self, query: str, limit: int = 10, *, skip_sponsors=False, **filters) -> dict:
+        return self.search_mode(query, limit, mode="hybrid", filters=filters, skip_sponsors=skip_sponsors)
 
     def _claim_capture_publication(self, db):
         pending_id = getattr(self._capture_writer, "pending_id", None)
@@ -1700,12 +1709,32 @@ class Index:
                    "rowid=(SELECT MAX(rowid) + 1 FROM pending_capture_shelves)", (pending_id, shelf_key(shelf), shelf))
 
     @staticmethod
+    def remember_pending_short(db, pending_id, url):
+        # Legacy retries dispatch from their URL alone. The durable queue
+        # records the format separately from the canonical watch URL.
+        from uoink_core.capture_options import short_watch_url
+        watch = short_watch_url(url)
+        if not watch:
+            return
+        db.execute("UPDATE pending_yoinks SET source=CASE WHEN source IS NOT NULL THEN 'short_video' END, "
+                   "url=CASE WHEN source IS NULL THEN ? ELSE ? END "
+                   "WHERE pending_id=? AND queue_status='pending' AND (source IS NULL OR source='youtube_video')",
+                   (url, watch, pending_id))
+
+    @staticmethod
     def add_pending_shelf(db, pending_id, url, detail, *, preserve_light=False):
         from shelf_router import current_capture_shelf
+        from uoink_core.capture_options import CaptureOptions
+        options = CaptureOptions.from_mode(detail)
+        row = db.execute("SELECT long_video_mode,detail FROM pending_yoinks WHERE pending_id=?",
+                         (pending_id,)).fetchone()
+        if row:
+            options.check_join(row)
+            Index.remember_pending_short(db, pending_id, url)
         shelf = current_capture_shelf(url)
         if shelf:
             Index.remember_pending_shelf(db, pending_id, shelf)
-        if detail != "agent_light" and not preserve_light:
+        if not options.special and detail != "agent_light" and not preserve_light:
             db.execute("UPDATE pending_yoinks SET detail='full',long_video_mode=? WHERE pending_id=? "
                        "AND (detail='light' OR long_video_mode='agent_light')", (detail, pending_id))
 
@@ -3730,6 +3759,11 @@ class Index:
                 (url, int(interval or 30), _now_iso(), retry_after,
                  str(long_video_mode or "full"), url, json.dumps({"require_transcript": True}) if require_transcript else None),
             )
+            from uoink_core.capture_options import CaptureOptions
+            options = CaptureOptions.from_mode(long_video_mode)
+            if options.special:
+                self._conn.execute("UPDATE pending_yoinks SET source='youtube_video',detail=? WHERE pending_id=?",
+                                   (options.detail, cur.lastrowid))
             self.add_pending_shelf(self._conn, cur.lastrowid, url, long_video_mode)
             self._conn.commit()
             return cur.lastrowid

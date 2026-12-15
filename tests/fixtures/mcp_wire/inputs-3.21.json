@@ -1,0 +1,80 @@
+{
+  "uoink_video": {
+    "add": {
+      "original_language": {
+        "type": "boolean"
+      },
+      "highlights": {
+        "type": "boolean"
+      }
+    },
+    "extend": {
+      "detail": [
+        "captions"
+      ]
+    }
+  },
+  "uoink_url": {
+    "add": {
+      "original_language": {
+        "type": "boolean"
+      },
+      "highlights": {
+        "type": "boolean"
+      }
+    },
+    "extend": {
+      "detail": [
+        "captions"
+      ]
+    }
+  },
+  "get_uoink_corpus": {
+    "add": {
+      "full": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "get_citation_map": {
+    "add": {
+      "full": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "get_job_status": {
+    "add": {
+      "full": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "search_uoinks": {
+    "add": {
+      "skip_sponsors": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "search_clips": {
+    "add": {
+      "skip_sponsors": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "search_library": {
+    "add": {
+      "skip_sponsors": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

@@ -66,6 +66,20 @@ For example, add `"UOINK_MCP_TOOLSET": "core"` to the `env` object in Cursor's
 `mcpServers.uoink` configuration. Core mode rejects calls to tools outside its
 advertised set. Resources and prompts are unchanged in either mode.
 
+### Large whole-item reads
+
+`get_uoink_corpus`, `get_citation_map` and `get_job_status` take an optional
+JSON boolean `full`. Without `full: true`, a reply larger than 49,152 bytes of
+escaped UTF-8 JSON is refused with `code: full_required`, before any saved text
+is returned. The refusal carries `size_bytes`, `limit_bytes` and a `next_step`
+that points to `get_library_item` and `read_library_resource` for chunks, or
+`search_clips` for timed passages. A `full` value that isn't a boolean returns
+`invalid_arguments`. The 48 KiB default leaves room under the stdio reply cap
+described in [Stdio](#stdio). `full: true` lifts only the 48 KiB check, so
+stdio can still trim the reply. Uoink's extension passes `full: true` when you
+copy a save. `get_transcript` and the bounded Library tools keep their own
+limits.
+
 ### Consent and execution
 
 Both transports dispatch through `uoink_mcp_tools.call_tool`. Dashboard-minted
@@ -188,6 +202,12 @@ Dev command:
 
 Auth: none. The MCP client launched the subprocess, so the local process boundary is the trust boundary. The tools still validate URLs, slugs, and job IDs before touching disk or the network.
 
+Stdio keeps each tool reply under 60 KiB of JSON text. A larger reply is
+trimmed, starting with duplicated format lists, then long lists, then the
+longest strings, and gains a `reply_trimmed` note.
+An oversized `uoink_has` reply returns `result_too_large` so that no link
+loses its answer.
+
 ### Experimental HTTP JSON-RPC
 
 The existing helper server also exposes an experimental local HTTP JSON-RPC helper:
@@ -246,7 +266,11 @@ All tool names are vendor-neutral, snake_case, and action-first.
 
 ### uoink_video
 
-Extract a single YouTube video into a Uoink corpus. Use `detail=light` for research batches. Light saves keep metadata, the full transcript and up to 20 top comments when available. Full saves include screenshots. An omitted `detail` uses `agent_default_detail`, which defaults to `full`.
+Extract a single YouTube video into a Uoink corpus. Use `detail=light` for research batches. Light saves keep metadata, the full transcript and up to 20 top comments when available. Full saves add screenshots. `detail=captions` keeps YouTube captions and metadata, with no comments. An omitted `detail` uses `agent_default_detail`, which is `light` on a new install. An existing `settings.json` keeps its value.
+
+Light and full saves need the local media runtime, and a light save can download audio for local transcription when captions are missing. A captions save downloads no audio or video and never transcribes. Without usable captions it fails and saves nothing.
+
+`original_language: true` requires YouTube's original language and refuses translated or dubbed tracks. It works with any detail. `highlights: true` needs a full save, implies `full` when `detail` is omitted, and writes `highlights.jpg` with up to 12 timestamped frames. Both options need a finished YouTube video. The [CLI reference](cli.md#original-language-and-highlights) covers both in detail.
 
 Parameters:
 
@@ -254,6 +278,14 @@ Parameters:
 {
   "url": "https://youtu.be/abcdefghijk",
   "detail": "light"
+}
+```
+
+```json
+{
+  "url": "https://youtu.be/abcdefghijk",
+  "detail": "captions",
+  "original_language": true
 }
 ```
 
@@ -271,11 +303,21 @@ Fields from a light save with captions:
 }
 ```
 
+A save with `captions`, `original_language` or `highlights` also returns
+`video_id`, `original_language`, `highlights`, `caption_language`,
+`transcript_source`, `captions_skipped_reason`, `contact_sheet` and
+`highlight_frames`. When a saved copy already holds what was asked for, the
+reply has `already_saved: true`, `reused: true` and `saved_detail`, and
+nothing is downloaded.
+
 Errors:
 
 - `{ "ok": false, "error": "url required" }`
 - `{ "ok": false, "error": "URL must be a youtube.com or youtu.be video link" }`
 - `{ "ok": false, "error": "<friendly extraction error>" }`
+- `invalid_capture_options` for a combination that can't work, such as `highlights` with `detail=light`
+- `capture_policy_conflict` when the same video is already queued with other options
+- `live_stream` when the video is live or upcoming and special options were requested
 
 Rate limit: 5 calls/minute per process.
 
@@ -311,13 +353,26 @@ Rate limit: 5 calls/minute per process.
 
 ### get_job_status
 
-Return a full playlist job object. Shape is identical to `GET /jobs/<id>` in `docs/v2-api.md`.
+Check a single save or playlist. Most replies match `GET /jobs/<id>` in [the HTTP reference](v2-api.md). Large results use the summary below.
 
 Parameters:
 
 ```json
 { "job_id": "job_20260511_120000_a1b2c3" }
 ```
+
+A finished job can carry all the saved text as
+`job.result.combined_md_text`. When that makes the reply larger than 49,152
+bytes, polling still succeeds. `job.result` then holds `corpus_refusal` (the
+`full_required` refusal described in
+[Large whole-item reads](#large-whole-item-reads)) and a short `per_video`
+list for playlists. Each row keeps the index, title, URL and status. Failures
+keep the phase and a short error message with private paths removed. The
+summary sets `session_folder` to null and omits saved text and file paths.
+Look for `video_id` or `slug` in the single result or the saved playlist row.
+Pass either to `get_library_item` to read in chunks. Pass `"full": true` to
+request the whole job. Stdio still trims replies at 60 KiB. Replies forwarded
+from an older running helper get the same check.
 
 Errors:
 
@@ -360,12 +415,23 @@ Return shape:
     {
       "slug": "video-slug",
       "title": "Video title",
+      "completeness": "complete",
+      "missing": [],
       "folder": "C:\\Users\\Ryan\\Desktop\\Uoink\\Topic\\video-slug",
       "yoinked_at": "2026-05-11T10:15:00"
     }
   ]
 }
 ```
+
+`completeness` and `missing` describe the saved item with the same values as
+single-save results: `complete`, `partial`, `empty` or `unknown`, and gaps
+such as `transcript`, `body`, `thread` or `video`. `unknown` with an empty
+`missing` list means the index can't judge an older save.
+`search_uoinks`, `search_clips`, `search_library`, `find_mentions` and
+`query_by_facets` add the same pair to every hit. If a semantic search
+uses an older running helper that omits these fields, the new client keeps
+its ranking and returns `unknown` with an empty `missing` list.
 
 `yoinks` and each item's `yoinked_at` are frozen legacy wire names retained
 for client compatibility. New integrations should treat them as stable,
@@ -414,6 +480,15 @@ source body. `search_library` counts terms across candidate sources' clips
 while citing one matching clip, which may contain only some of the terms.
 These clip results are a ranked selection, not an exhaustive source listing.
 
+Optional `skip_sponsors: true` leaves out transcript lines inside the sponsor
+reads tagged with `uoink sponsors` and returns empty `pins`. The same flag works
+on `search_clips` and `search_library`. Filtered replies add `skip_sponsors`,
+`excluded_cues`, `excluded_seconds`, `candidates_checked`, `skipped_items` and
+`candidates_truncated`. Treat the results as partial when `skipped_items` or
+`candidates_truncated` is above zero, even with no hits. Other reads of the
+same item still return the original words. See
+[Skip sponsor reads](cli.md#skip-sponsor-reads).
+
 Parameters:
 
 ```json
@@ -430,7 +505,9 @@ Return shape:
       "slug": "video-slug",
       "title": "Video title",
       "snippet": "...matching markdown text...",
-      "score": 4
+      "score": 4,
+      "completeness": "partial",
+      "missing": ["transcript"]
     }
   ]
 }
@@ -456,6 +533,10 @@ Each result also carries `source_status` (`available`, `deleted`, `private`,
 `region_blocked`, or `unknown`) and `source_last_checked` (an ISO timestamp or
 null). The agent can tell the user a source is no longer online and quote
 the saved clip when `passage_verified` is true.
+
+Each clip also carries its saved item's `completeness` and `missing`. With
+`skip_sponsors: true`, lines inside a tagged sponsor read are left out of the
+clips, `pins` is empty and `deep_link` starts at the clip itself, with no lead-in.
 
 Parameters:
 
@@ -517,12 +598,31 @@ Errors:
 
 ### get_uoink_corpus
 
-Return the full markdown corpus for a saved uoink.
+Return the markdown corpus for a saved uoink.
 
 Parameters:
 
 ```json
 { "slug": "video-slug" }
+```
+
+A saved Markdown file over 49,152 bytes, or a whole reply over that size with
+its citations and pins, returns `full_required` instead. Pass
+`"full": true` for the whole item, or follow `next_step` to read it in chunks.
+See [Large whole-item reads](#large-whole-item-reads).
+
+```json
+{
+  "ok": false,
+  "code": "full_required",
+  "error": "This read exceeds 49,152 bytes. Use chunks or pass full=true. Stdio still trims replies at 60 KiB.",
+  "size_bytes": 81234,
+  "limit_bytes": 49152,
+  "next_step": {
+    "tool": "get_library_item",
+    "hint": "Pass the item's slug or video_id, then follow its chunk URI with read_library_resource. Use search_clips for timed passages."
+  }
+}
 ```
 
 Return shape:
@@ -561,7 +661,8 @@ may be empty if the uoink has not been indexed yet.
 Errors:
 
 - `{ "ok": false, "error": "uoink not found" }`
-- `{ "ok": false, "error": "corpus read failed: ..." }`
+- `{ "ok": false, "error": "Uoink couldn't read the saved Markdown. Check the saved item and try again." }`
+- `full_required` for a large item without `full: true`, or `invalid_arguments` when `full` isn't a boolean
 
 ### analyze_comments
 
@@ -722,6 +823,7 @@ Errors:
 - `{ "ok": false, "error": "uoink not found" }`
 - `{ "ok": false, "error": "uoink has no video_id" }`
 - `{ "ok": false, "error": "rate limit exceeded: max 60/minute" }`
+- `full_required` when the map is over 49,152 bytes without `"full": true`. Use `search_clips` for timed passages, or see [Large whole-item reads](#large-whole-item-reads).
 
 Rate limit: 60 calls/minute per process.
 
@@ -797,6 +899,7 @@ the optional `passage` supplies that clip's ID, verbatim text, and timing.
 When it matches indexed prose, `passage` supplies character offsets instead.
 `timestamp` and `deep_link` retain the annotation's stored time even when it
 is unverified. Verified timing is separate in `timestamp_seconds` and `passage`.
+Each row also carries its saved item's `completeness` and `missing`.
 
 Return shape:
 
@@ -1037,6 +1140,12 @@ Each hit carries the item id, source revision, safe title and link, evidence
 kind and timing, a bounded preview and revision-bound card and excerpt URIs
 for `read_library_resource`. A `next_step` says when more retrieval is
 needed; the result never claims an exhaustive search.
+
+Each hit also reports its saved item's `completeness` and `missing`.
+`/api/corpus/v1/search` is separate and adds that pair only when the request
+sends `search_details=true`. Optional `skip_sponsors: true` works as described
+under `search_uoinks`. With it, a timed hit has no excerpt URI, because the
+saved excerpt can still hold sponsor lines. Quote its preview instead.
 
 ### get_library_item
 
@@ -1519,7 +1628,7 @@ Arguments: `video_id`, `format`, `performance_tier`, `length_bucket`, `productio
 
 ### query_by_facets
 
-Filter saved yoinks by facet values (format / performance_tier / hook_type / topic / length_bucket / tag). All filters AND-combined; newest first.
+Filter saved yoinks by facet values (format / performance_tier / hook_type / topic / length_bucket / tag). All filters AND-combined; newest first. Each row carries its saved item's `completeness` and `missing`.
 
 Arguments: `format`, `performance_tier`, `hook_type`, `topic`, `length_bucket`, `tag`, `limit`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1649,9 +1758,9 @@ Arguments: `anchor_id`, `id`. The registry schema in `tools/list` defines requir
 
 ### uoink_url
 
-Capture an HTTP or HTTPS URL through the helper's universal extractor. Use `detail=light` for research batches. For videos, this requests metadata, the full transcript and up to 20 top comments when available. Other sites use the metadata and transcript fallback.
+Capture an HTTP or HTTPS URL through the helper's universal extractor. Use `detail=light` for research batches. For videos, this requests metadata, the full transcript and up to 20 top comments when available. Other sites use the metadata and transcript fallback. An omitted `detail` follows `agent_default_detail`, as for `uoink_video`.
 
-Arguments include `url`, `interval`, `long_video_mode`, `shelf` and `detail` (`light` or `full`). The registry schema in `tools/list` defines required fields and bounds.
+Arguments include `url`, `interval`, `long_video_mode`, `shelf`, `detail` (`light`, `full` or `captions`), `original_language` and `highlights`. `captions`, `original_language` and `highlights` need a YouTube video and work as described under `uoink_video`. They can't be combined with `long_video_mode` other than `full`. The registry schema in `tools/list` defines required fields and bounds.
 
 ### uoink_note
 

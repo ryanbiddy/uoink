@@ -7,7 +7,7 @@ stubbed /recent and clicks Copy Markdown:
 
   request    -- the click resolves to an exported, authed helper call: one
                 POST /mcp/v1/tools/call with the extension token and
-                {name: "get_uoink_corpus", arguments: {slug: <folder name>}}
+                {name: "get_uoink_corpus", arguments: {slug: <folder name>, full: true}}
                 (/recent rows carry folder, not slug), and the corpus lands
                 on the clipboard with the success toast.
   failure    -- a helper "uoink not found" reply, a stale token (403, then

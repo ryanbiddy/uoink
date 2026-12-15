@@ -14,7 +14,9 @@ For documentation changes on either supported SDK, use:
     python -B tests/update_mcp_wire_goldens.py --metadata-only
 This refreshes all tool metadata after rejecting any input contract or inventory
 change and synchronizes the bundle's tool descriptions. All non-tool protocol
-fixtures remain unchanged. See docs/GLAMA-BUILD.md.
+fixtures remain unchanged. To apply reviewed optional properties and enum additions:
+    python -B tests/update_mcp_wire_goldens.py --reviewed-inputs PATH
+The supplied review must explain the entire structural difference. See docs/GLAMA-BUILD.md.
 Review the fixture diff. Only VERSION and the platform capability notice are
 substituted by the tests; schemas and all other text are exact comparisons.
 """
@@ -81,7 +83,47 @@ def refresh_metadata(golden, tools):
     return updated
 
 
-def update_metadata_only():
+def refresh_reviewed_inputs(golden, tools, changes):
+    """Apply the reviewed additions to a copy, then require an exact live match."""
+    baseline = copy.deepcopy(golden["tools"])
+    by_name = {item["name"]: item["inputSchema"] for item in baseline}
+    if not isinstance(changes, dict) or not changes or len(by_name) != len(baseline):
+        raise ValueError("Expected a review of named input changes and unique tools")
+    for name, review in changes.items():
+        if name not in by_name or not isinstance(review, dict) or set(review) - {"add", "extend"}:
+            raise ValueError(f"Unexpected tool or operation for {name}")
+        add, extend = review.get("add", {}), review.get("extend", {})
+        if not (isinstance(add, dict) and isinstance(extend, dict) and (add or extend)):
+            raise ValueError(f"Expected additions for {name}")
+        schema = by_name[name]
+        properties = schema["properties"]
+        for field, values in extend.items():
+            choices = properties.get(field, {}).get("enum")
+            if (not isinstance(choices, list) or not isinstance(values, list) or not values
+                    or any(not isinstance(v, str) or v in choices for v in values)
+                    or len(set(values)) != len(values)):
+                raise ValueError(f"Expected new enum strings for {name}.{field}")
+            choices.extend(values)
+        for field, spec in add.items():
+            if (field in properties or field in schema.get("required", ())
+                    or not isinstance(spec, dict) or not spec):
+                raise ValueError(f"Expected a new optional property for {name}.{field}")
+            properties[field] = copy.deepcopy(spec)
+
+    def contract(inventory):
+        compared = copy.deepcopy(inventory)
+        for tool in compared:
+            tool.pop("description", None)
+            tool["inputSchema"] = without_descriptions(tool["inputSchema"])
+        # JSON distinguishes a boolean false from the number zero.
+        return json.dumps(compared, sort_keys=True, allow_nan=False)
+
+    if contract(baseline) != contract(tools):
+        raise ValueError("Live tools differ from the reviewed inputs. No files written.")
+    return {**copy.deepcopy(golden), "tools": copy.deepcopy(tools)}
+
+
+def update_metadata_only(review_file=None):
     target = Path(__file__).parent / "fixtures/mcp_wire/sdk1.json"
     golden = json.loads(target.read_text(encoding="utf-8"))
     scratch = ROOT / "_scratch/tdqs-wire"
@@ -92,7 +134,11 @@ def update_metadata_only():
             tools = client.request(2, "tools/list")["result"]["tools"]
             assert tools == registry_golden(), "Wire registry differs from product schemas"
             client.save(scratch / "metadata-generation-stdio.jsonl")
-    updated = refresh_metadata(golden, tools)
+    if review_file is None:
+        updated = refresh_metadata(golden, tools)
+    else:
+        changes = json.loads(review_file.read_text(encoding="utf-8"))
+        updated = refresh_reviewed_inputs(golden, tools, changes)
     manifest_path = ROOT / ".mcpb/manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert [t["name"] for t in manifest["tools"]] == list(CORE_STDIO_TOOLS)
@@ -101,7 +147,10 @@ def update_metadata_only():
         bundled["description"] = descriptions[bundled["name"]]
     target.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Metadata-only refresh: {len(tools)} tools; input contracts and other wire fixtures unchanged")
+    if review_file is None:
+        print(f"Metadata-only refresh: {len(tools)} tools; input contracts and other wire fixtures unchanged")
+    else:
+        print(f"Reviewed input additions on {len(changes)} tools. Other wire fixtures unchanged.")
 
 
 def refresh_search(golden, tools, prompt, success):
@@ -170,14 +219,16 @@ def update_search_only():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--search-only", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--reviewed-inputs", type=Path, metavar="PATH",
+                       help="Accept only reviewed new optional fields and enum additions")
+    modes.add_argument("--search-only", action="store_true",
                         help="Refresh only search data, allowed on SDK 2")
-    parser.add_argument("--metadata-only", action="store_true",
+    modes.add_argument("--metadata-only", action="store_true",
                         help="Refresh tool documentation with structural input-contract checks")
     args = parser.parse_args()
-    if args.metadata_only:
-        assert not args.search_only, "Choose only one refresh mode"
-        update_metadata_only()
+    if args.metadata_only or args.reviewed_inputs is not None:
+        update_metadata_only(args.reviewed_inputs)
         return
     if args.search_only:
         update_search_only()

@@ -68,13 +68,19 @@ uoink pack --shelf Research --output ./research-evidence --cues --comments
 
 The [CLI guide](docs/cli.md) covers saving a list, resuming a paused queue and checking what’s missing. The [research guide](docs/research.md) covers finding candidates and checking citations.
 
+### Check a draft against saved videos
+
+In **Research**, choose **Check coverage** to see which videos a report left out. Choose **Check a script** to find a quote in your saved transcripts and play the passage at the cited time. The checker can find matching words. You still have to decide whether the source supports the claim.
+
+**Compare channels** shows how a video's views compare with earlier observations of other videos on that channel at a similar age. The [3.21 release notes](docs/release/RELEASE-NOTES-3.21.0.md) also cover captions-only saves, sponsor tags and the optional [connected library](docs/connected-library.md).
+
 ## Quick start
 
 1. **Install.** Download from **[uoink.app/get](https://uoink.app/get)**, or on a Mac run `brew install --cask ryanbiddy/uoink/uoink`. For Linux, see [the Linux guide](docs/linux.md).
 2. **Connect your AI.** Choose your desktop app in Uoink setup and click **Connect**. Reopen the app. When it reaches Uoink, setup gives you a question about your latest save. For terminal clients, run `uoink connect --list`.
 3. **Ask.** Try *“Find ‘size of Mars’ in my astronomy lectures and link to the exact passage.”* Use a phrase from a video you’ve saved.
 
-Good to know: the Windows installer is unsigned, so SmartScreen asks first (choose **More info → Run anyway**). The Mac app is signed and notarized. The browser button loads from the app's setup screen while the Chrome Web Store listing is pending.
+Good to know: the Windows installer is unsigned, so SmartScreen asks first (choose **More info → Run anyway**). The Mac app is signed and notarized. If you already have Uoink in Chrome, keep that copy. Otherwise you can add the browser button from the app’s setup screen.
 
 ## What you can save
 
@@ -121,15 +127,17 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## Install, step by step
 
-1. **Download the installer.** Download `Uoink-Setup-3.20.0.exe` from the [v3.20.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.20.0). For Windows 10/11; Mac steps are below. The installer is unsigned: if SmartScreen shows "Windows protected your PC", choose **More info -> Run anyway**, and check the file against the SHA-256 listed on the release page.
+Already added Uoink from the Chrome Web Store? Keep that copy. Install or update the desktop app, open it and skip step 3. You can also paste a video link straight into the desktop app.
+
+1. **Download the installer.** Download `Uoink-Setup-3.21.0.exe` from the [v3.21.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0). For Windows 10 or 11. The installer is unsigned. Before opening it, check the SHA-256 against the release page. If the values differ or Windows reports malware, stop. If SmartScreen says “Windows protected your PC”, choose **More info -> Run anyway** only if you trust the source and the file matches.
 2. **Run it.** Defaults install to `%LOCALAPPDATA%\Uoink\` (no admin required). The finish page can launch the helper immediately, and an autostart entry runs it on each login.
 <!-- store-install:start -->
 3. **Load the bundled extension.** On the one-time setup splash, click **Open extensions page** to open your browser's extensions page. If you get a blank tab, enter the address shown on the splash. Click **Copy path** on the splash to copy the installed extension path. Turn on **Developer mode**, click **Load unpacked**, and select that folder. Pin **Uoink** from the browser's Extensions menu.
 <!-- store-install:end -->
 
-**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.20.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. Then load the extension from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
+**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.21.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. If you want the browser button and don’t already have the Chrome extension, load it from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
 
-The store install link is controlled by [store-config.json](extension/store-config.json). When the listing is live, the setup splash and these steps offer **Add to Chrome**, with sideloading under **Advanced**. Release maintainers: follow [SUBMIT-NOW.md](docs/store/SUBMIT-NOW.md).
+The Chrome Web Store and the desktop app update separately. If Chrome offers an older desktop installer, use the release linked above. The desktop setup screen uses [store-config.json](extension/store-config.json) to decide whether to show **Add to Chrome**. Release maintainers can [check the submitted package](docs/store/SUBMIT-NOW.md).
 
 On Linux, including Docker and headless agent sandboxes, see [docs/linux.md](docs/linux.md).
 

@@ -110,6 +110,13 @@
       if (old && row.rank === 7 && old.rank >= 4 && time(old) + 1000 >= (Number(row.startedAt || row.addedAt) || 0)) {
         next = { ...row, ...old, key };
       }
+      // A later helper failure can refer to the same video with a different
+      // pin or capture policy. Keep the local id so success clears that row.
+      if (row.kind === "single" && row.state === "failed" && next.failure
+          && row.source_url && global.STC.extractVideoId(row.source_url)) {
+        next.failure = { ...next.failure, route: "video", url: row.source_url,
+          requested_long_video_mode: row.requested_long_video_mode || row.long_video_mode || "full" };
+      }
       // Running retries supersede the old failure, but keep the pending id
       // and saved corpus attached. A waiting retry keeps its real cause.
       if (["running", "queued", "completed", "succeeded", "cancelled"].includes(next.state)) {

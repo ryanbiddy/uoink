@@ -137,7 +137,7 @@ chrome.commands.onCommand.addListener(async (command) => {
       chrome.tabs.sendMessage(tab.id, { type: "uoinkShortcutTriggered" }, async (response) => {
         if (chrome.runtime.lastError || !response || !response.success) {
           // Fallback: trigger background extract if it's a youtube url
-          const normalized = STC.normalizeYouTubeUrl(tab.url);
+          const normalized = STC.youtubeCaptureUrl(tab.url);
           if (normalized) {
             const active = await getActiveFromStorage();
             const interval = await STC.getInterval();
@@ -341,7 +341,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
-  let normalized = STC.normalizeYouTubeUrl(raw || "");
+  let normalized = STC.youtubeCaptureUrl(raw || "");
   let isTwitter = false;
   let isReddit = false;
   if (!normalized) {
@@ -1218,15 +1218,25 @@ function enqueuePopupCapture(req) {
     }
     // The popup used to check the helper's queue before a video; that
     // check now runs in runExtractJob so the popup never waits on it.
-    if (req.route === "video") job.checkRoom = true;
+    if (req.route === "video") {
+      job.checkRoom = true;
+      if (req.retryMode) job.retryMode = req.retryMode;
+    }
     if (req.saveOnly) job.saveOnly = true;
     if (typeof req.retryOf === "string" && req.retryOf) job.retryOf = req.retryOf.slice(0, 100);
     const same = [running].concat(state.queue).find((other) => sameCapture(other, job));
     if (same) {
+      if ((same.retryMode || "full") !== (job.retryMode || "full")) {
+        return { ok: false, error: "This video is queued with different save options. Let it finish or cancel it first." };
+      }
       // A click or Retry for a capture that's already queued or running
       // (a context-menu one included): no second extraction, and that job
       // answers this popup too: its outcome is published, a failure gets a
       // Recent failures row, and a Retry's record goes once it goes through.
+      if (same !== running && STC.isYouTubeShortUrl(job.url) && !STC.isYouTubeShortUrl(same.url)) {
+        same.url = job.url;
+        await setState({ queue: state.queue });
+      }
       if (same.id) await addPopupJoin(same.id, job);
       drain(); // no-op while running
       return { ok: true, duplicate: true, id: same.id || null };
@@ -1306,6 +1316,7 @@ async function publishPopupResult(job, result) {
     const entry = Object.assign({
       id: job.id, url: job.url, title: job.title || "", route: STC.queueJobRoute(job),
       saveOnly: !!job.saveOnly,
+      ...(job.retryMode ? { requested_long_video_mode: job.retryMode } : {}),
       finishedAt: Date.now(), ...(job.captureResult || {}),
     }, result);
     await chrome.storage.session.set({
@@ -1331,6 +1342,7 @@ function serverQueueHasRoomWithin(ms) {
 function popupFailureExtra(job) {
   const extra = { title: job.title || "", route: STC.queueJobRoute(job) };
   if (job.saveOnly) extra.saveOnly = true;
+  if (job.retryMode) extra.requested_long_video_mode = job.retryMode;
   return extra;
 }
 
@@ -1432,7 +1444,7 @@ async function runExtractJob(job) {
     } else if (job.useReddit) {
       data = await STC.postExtractReddit(job.url, job.interval);
     } else {
-      data = await STC.postExtract(job.url, job.interval);
+      data = await STC.postExtract(job.url, job.interval, job.retryMode);
     }
   } catch (e) {
     console.error("[Uoink] extract request failed", e);

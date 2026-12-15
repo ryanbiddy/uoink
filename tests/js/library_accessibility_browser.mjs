@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { dashboardAsset } from "./dashboard_assets.mjs";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
@@ -17,7 +18,8 @@ test("library cards keep their layout and dialogs retain keyboard focus", async 
       const url = new URL(route.request().url());
       if (url.origin !== "http://fixture.test") return route.abort();
       if (url.pathname === "/dashboard") return route.fulfill({contentType: "text/html", body: html});
-      if (url.pathname === "/dashboard/qrcode.js") return route.fulfill({contentType: "text/javascript", body: ""});
+      const asset = dashboardAsset(url.pathname);
+      if (asset) return route.fulfill(asset);
       if (url.pathname.startsWith("/brand/fonts/")) return route.abort();
       return route.fulfill({json: {ok: true, token: "fixture", hooks: []}});
     });

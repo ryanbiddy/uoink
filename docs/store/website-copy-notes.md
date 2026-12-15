@@ -1,9 +1,29 @@
-# uoink.app install copy for 3.11
+# Connecting the website and the Chrome extension
 
-This is a website handoff, not a deployment. The source of truth is
-`extension/store-config.json`. After changing its URL, run
-`python scripts/sync_store_links.py`. It updates this block and the README.
-The helper splash and extension setup read the same bundled JSON directly.
+Visitors can paste a link into the desktop app and search their first
+transcript without Chrome. Show the desktop download first. Give visitors
+who already have the extension a short instruction.
+
+> Keep your Chrome extension. Install and open the desktop app, then go
+> back to your video and click Uoink.
+
+The submitted Chrome 3.21.0 setup page offers desktop 3.20.0. Check the public
+listing and both installer destinations after publication. Until those
+checks pass, leave `addToChrome` off in the site's `content/flags.json`.
+The site checks the **desktop version** offered by the Store setup page.
+Keep the verified version and URL in the site configuration together.
+
+On supported computers, show **Add to Chrome** beside the desktop app
+requirement once the link is verified. Keep the bundled **Load unpacked**
+instructions under Advanced setup. On a phone, offer to share the desktop link.
+
+## Bundled app and README
+
+`extension/store-config.json` controls the app's Store URL separately
+from the website. After verifying that URL, update `chrome_web_store_url`
+in a future build, run `python scripts/sync_store_links.py` and check
+`python scripts/sync_store_links.py --check`. It updates the README and
+the fallback instructions below. Keep the item ID unchanged.
 
 <!-- store-install:start -->
 Keep the current download and sideload instructions until the store link is live.
@@ -11,13 +31,8 @@ Keep the current download and sideload instructions until the store link is live
 Install the Uoink helper app, then load its bundled extension. On the one-time setup splash, click **Open extensions page** to open your browser's extensions page. If you get a blank tab, enter the address shown on the splash. Click **Copy path** on the splash to copy the installed extension path. Turn on **Developer mode**, click **Load unpacked**, and select that folder. Pin **Uoink** from the browser's Extensions menu.
 <!-- store-install:end -->
 
-Apply that copy to the homepage extension button, `/install`, and any
-"Load unpacked" onboarding instructions. Keep the Uoink helper app requirement
-beside the install button. A store install removes the Developer mode step;
-it does not replace the helper. Show sideloading in an Advanced disclosure
-once the store link is live. Remove any `uoink.video` link in these surfaces.
+## Public privacy page
 
-Before submission, verify `/privacy` includes the opt-in usage counts and
-this affirmative statement: "Uoink's use and transfer of user data complies
-with the Chrome Web Store User Data Policy, including its Limited Use
-requirements." The local repository privacy draft is not the published policy.
+Check [the live policy](https://uoink.app/privacy) for opt-in usage sharing
+and the Limited Use statement in [privacy-practices.md](privacy-practices.md)
+before updating the listing.

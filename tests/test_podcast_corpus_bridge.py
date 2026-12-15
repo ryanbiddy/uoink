@@ -309,6 +309,7 @@ def test_bridge_missing_episode_and_transcript_are_explicit(tmp_path):
 def test_bridge_is_available_through_http_and_full_mcp(tmp_path, monkeypatch):
     idx, episode_id, _feed_url, _guid = _seed_episode(tmp_path)
     monkeypatch.setattr(server, "_get_index", lambda: idx)
+    monkeypatch.setattr(server, "_get_existing_index", lambda **_: idx)
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
     uoink_mcp_tools.bind_backend(server)
 

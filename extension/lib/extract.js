@@ -148,8 +148,24 @@
     return normalized;
   }
 
+  // Classifiers and queue keys use a watch URL. Keep the submitted format
+  // for the capture request, including a pin but no tracking parameters.
+  function youtubeCaptureUrl(rawUrl, source) {
+    const normalized = normalizeYouTubeUrl(rawUrl);
+    if (!normalized || (source !== "short_video" && !isYouTubeShortUrl(rawUrl))) return normalized;
+    const link = new URL(normalized);
+    link.pathname = "/shorts/" + link.searchParams.get("v");
+    link.searchParams.delete("v");
+    return link.href;
+  }
+
+  function captureRequestUrl(source) {
+    return source.action === "video" ? youtubeCaptureUrl(source.canonical, source.source) || source.canonical
+      : source.canonical;
+  }
+
   function momentUrl(url, currentTime) {
-    const normalized = normalizeYouTubeUrl(url);
+    const normalized = youtubeCaptureUrl(url);
     if (!normalized || !Number.isFinite(currentTime) || currentTime <= 15) return normalized;
     const target = new URL(normalized);
     target.searchParams.set("t", Math.floor(currentTime) + "s");
@@ -378,11 +394,15 @@
   // POST /extract with a 10-minute timeout. Returns the server's JSON body
   // (success or {ok: false, error: ...}). Throws only for network failures
   // (server unreachable / aborted).
-  async function postExtract(url, interval) {
+  async function postExtract(url, interval, retryMode) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     const targetUrl = `${SERVER}/extract`;
     const requestBody = { url, interval };
+    // Agent light uses detail on /extract. Other retry modes are validated by the helper.
+    if (retryMode === "agent_light") requestBody.detail = "light";
+    // A fresh YouTube save is explicit. Older popups omit the mode even on Retry.
+    else if (retryMode || extractVideoId(url)) requestBody.long_video_mode = retryMode || "full";
     try {
       let res;
       try {
@@ -911,6 +931,7 @@
   // (normalizeAnyUrl mirrors it), so https://example.com/post#section and
   // https://example.com/post are one capture.
   function queueUrlKey(url) {
+    if (isYouTubeShortUrl(url)) url = normalizeYouTubeUrl(url) || url;
     return normalizeAnyUrl(url) || String(url || "");
   }
 
@@ -1025,7 +1046,7 @@
     const res = await _authedFetch("/mcp/v1/tools/call", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug } }),
+      body: JSON.stringify({ name: "get_uoink_corpus", arguments: { slug, full: true } }),
     });
     const body = await res.json().catch(() => null);
     const data = body && body.result && body.result.structuredContent;
@@ -1491,6 +1512,8 @@
     REQUEST_TIMEOUT_MS,
     extractVideoId,
     normalizeYouTubeUrl,
+    youtubeCaptureUrl,
+    captureRequestUrl,
     momentUrl,
     tabMomentUrl,
     pinnedMessage,

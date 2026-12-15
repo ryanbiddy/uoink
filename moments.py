@@ -96,10 +96,13 @@ def remove(idx, video_id, seconds):
 
 
 def pending_capture(idx, url):
+    # The format survives in the URL on legacy retries and in the source
+    # column on newer rows. A timestamp belongs to the same video either way.
+    from uoink_core.capture_options import capture_aliases
     with idx._lock:
         row = idx._conn.execute(
-            "SELECT pending_id, retry_after FROM capture_queue_rows WHERE url=? "
-            "AND status IN ('pending','running','publishing') ORDER BY pending_id LIMIT 1", (url,)
+            "SELECT pending_id, retry_after FROM capture_queue_rows WHERE url IN (?,?) "
+            "AND status IN ('pending','running','publishing') ORDER BY pending_id LIMIT 1", capture_aliases(url)
         ).fetchone()
         return dict(row) if row else None
 

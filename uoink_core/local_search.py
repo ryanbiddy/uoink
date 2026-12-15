@@ -531,7 +531,7 @@ class VectorStore:
             raise SearchUnavailable("Vector snapshot is refreshing; use keyword search")
         return cache
 
-    def search(self, vector, live, limit, *, clips_only=False):
+    def search(self, vector, live, limit, *, clips_only=False, allow_span=None):
         _, rows, matrix, np = self.cached()
         query = _unit_vector(vector)
         best = {}
@@ -539,13 +539,23 @@ class VectorStore:
             scores = np.einsum("ij,j->i", matrix, np.asarray(query), dtype="float64", optimize=False)
         else:
             scores = (math.fsum(a * b for a, b in zip(query, values)) for values in matrix)
-        for row, score in zip(rows, scores):
+        candidates = zip(rows, scores)
+        if allow_span is not None:
+            # Check only the highest scoring sources needed to fill this page.
+            # Grouping first would lose a source whose best hit is a sponsor.
+            candidates = sorted(candidates, key=lambda pair: (-pair[1], pair[0][0], pair[0][1]))
+        for row, score in candidates:
             identity, passage, fingerprint, span, timestamp = row
             if live.get(identity) != fingerprint or (clips_only and not passage.startswith("clip:")):
                 continue
             key = (identity, passage) if clips_only else identity
             if key not in best or score > best[key].score:
-                best[key] = SearchHit(identity, passage, json.loads(span), timestamp, float(score), fingerprint)
+                coords = json.loads(span)
+                if allow_span is not None and not allow_span(identity, coords, passage):
+                    continue
+                best[key] = SearchHit(identity, passage, coords, timestamp, float(score), fingerprint)
+                if allow_span is not None and len(best) >= limit:
+                    break
         return sorted(best.values(), key=lambda hit: (-hit.score, hit.source_id, hit.passage_id))[:limit]
 
     def remove(self):
@@ -1218,7 +1228,9 @@ class LocalSearch:
             self._activity.release()
 
     def embedding_search(self, query, limit=100, filters=None, *, source_id=None,
-                         source_types=None, clips_only=False):
+                         source_types=None, clips_only=False, skip_sponsors=False):
+        if not isinstance(skip_sponsors, bool):
+            raise ValueError("skip_sponsors must be true or false")
         if not isinstance(query, str):
             raise TypeError("query must be text")
         filters = dict(filters or {})
@@ -1248,12 +1260,18 @@ class LocalSearch:
                 owed = self._owed
             # Cache rebuilds and database invalidation belong to the worker.
             self.store.cached()
-            live = {doc.source_id: doc.fingerprint for doc in self.sources.snapshot(wait=False)}
+            documents = self.sources.snapshot(wait=False)
+            live = {doc.source_id: doc.fingerprint for doc in documents}
             eligible = ({doc.source_id: doc.fingerprint for doc in self.sources.snapshot(
                 filters=filters, source_id=source_id, source_types=source_types, wait=False)}
                 if any(filters.values()) or source_id or source_types else live)
             vector = self._embed([QUERY_PREFIX + query], wait=False, warm_deadline=warm_deadline)[0]
-            hits = self.store.search(vector, eligible, limit, clips_only=clips_only)
+            if skip_sponsors:
+                from uoink_core.sponsor_reads import semantic_filter
+                hits = self.store.search(vector, eligible, limit, clips_only=clips_only,
+                                         allow_span=semantic_filter(self.sources.index, documents))
+            else:
+                hits = self.store.search(vector, eligible, limit, clips_only=clips_only)
             # Recheck after inference so edits/deletes during the query cannot
             # escape through a vector read from the earlier snapshot.
             current = {doc.source_id: doc.fingerprint for doc in self.sources.snapshot(filters=filters, wait=False)}

@@ -25,7 +25,7 @@ def test_popup_zones_and_keyboard_controls():
         assert f'id="{removed}"' not in HTML
 
 
-@pytest.mark.parametrize("group", ["steps", "merge", "render", "routing", "worker", "playlist_primary", "podcast_primary", "podcast_feedback", "source_labels", "current_tab_queue", "x_primary", "x_feedback", "x_posts", "stream", "picker", "sessions"])
+@pytest.mark.parametrize("group", ["steps", "merge", "render", "routing", "shorts", "retry_options", "retry_history", "retry_conflicts", "worker", "playlist_primary", "podcast_primary", "podcast_feedback", "source_labels", "current_tab_queue", "x_primary", "x_feedback", "x_posts", "stream", "picker", "sessions"])
 def test_popup_behaviour(group):
     result = subprocess.run(["node", str(ROOT / "tests/js/rehaul_popup_test.mjs"), group],
                             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=45)

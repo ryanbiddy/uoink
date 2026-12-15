@@ -10,6 +10,15 @@ import uoink_mcp_tools as tools
 from tests.update_mcp_wire_goldens import refresh_metadata
 
 
+@pytest.mark.parametrize("name", ["uoink_video", "uoink_url"])
+def test_video_detail_help_separates_media_requirements_and_defaults(name):
+    spec = tools.TOOL_REGISTRY[name]
+    schema = tools.client_input_schema(spec.input_schema, name)
+    detail = schema["properties"]["detail"]["description"]
+    assert "captions" in detail and "new install" in detail and "agent_default_detail" in detail
+    assert "light and full" in spec.description.lower() and "media runtime" in spec.description
+
+
 def test_client_metadata_preserves_every_input_contract():
     original = copy.deepcopy(tools.list_tools())
     assert set(tools.DESCRIPTIONS) == set(tools.TOOL_REGISTRY)

@@ -4,6 +4,7 @@
 // UOINK_CAPTURE_HARNESS can point to the handoff's _harness directory to
 // reuse its newPage/shot helpers; all AFTER images stay under _scratch/.
 import { createRequire } from "node:module";
+import { dashboardAsset } from "./dashboard_assets.mjs";
 import { readFileSync, mkdirSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import assert from "node:assert/strict";
@@ -18,7 +19,7 @@ const shot = (page, name, options = {}) => capture ? capture.shot(page, name, op
   : page.screenshot({ path: resolve(out, `${name}.png`), ...options });
 const source = readFileSync(resolve(root, "assets/dashboard/index.html"), "utf8");
 const html = source.slice(0, source.indexOf("    init().catch(")) + "</script></body></html>";
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({ headless: true, args: ["--disable-gpu"] });
 const errors = [];
 try {
   for (const theme of ["light", "dark"]) for (const width of [1440, 390]) {
@@ -33,9 +34,8 @@ try {
       assert.notEqual(url.port, "5179", "never contact production helper");
       if (url.hostname !== "uoink.test") return route.abort();
       if (url.pathname === "/dashboard") return route.fulfill({ contentType: "text/html", body: html });
-      if (url.pathname === "/dashboard/qrcode.js") return route.fulfill({
-        contentType: "application/javascript", body: readFileSync(resolve(root, "assets/dashboard/qrcode.js")),
-      });
+      const asset = dashboardAsset(url.pathname);
+      if (asset) return route.fulfill(asset);
       if (url.pathname.startsWith("/brand/fonts/") && /\.(woff|woff2)$/.test(url.pathname)) {
         return route.fulfill({ contentType: "font/woff", body: readFileSync(resolve(root, "assets/brand/fonts", basename(url.pathname))) });
       }
