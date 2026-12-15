@@ -1,8 +1,7 @@
 # Submission kit
 
-A row is ready unless it says **Blocked** or **Needs**, which name what has to
-happen first. Each step needs your accounts, so none of it has been submitted.
-Times are estimates for the hands-on part.
+Check the current listing before submitting to a directory. The times below
+estimate how long the hands-on steps take.
 
 | # | Where | Time | Status |
 |---|---|---|---|
@@ -11,8 +10,8 @@ Times are estimates for the hands-on part.
 | 3 | [mcp.so and PulseMCP](#3-mcpso-and-pulsemcp) | 10 min | Ready |
 | 4 | [Glama score, then awesome-mcp-servers](#4-glama-then-awesome-mcp-servers) | 15 min | **Blocked** on Ryan running the Glama build |
 | 5 | [Raycast Store](#5-raycast-store) | 30 min | **Needs** Ryan's Raycast handle (author 404), then a test run on a Mac |
-| 6 | [Homebrew tap](#6-homebrew-tap) | 10 min | Ready (v3.19.0 is published) |
-| 7 | [winget](#7-winget) | 20 min | Ready (v3.19.0 is published) |
+| 6 | [Homebrew tap](#6-homebrew-tap) | 10 min | Existing tap, check the cask against 3.21.0 |
+| 7 | [winget](#7-winget) | 20 min | 3.21.0 validated locally, ready for a separate submission |
 | 8 | [Flow Launcher store](#8-flow-launcher-store) | 20 min | Ready after a test run on Windows |
 | 9 | [Edge Add-ons](#9-edge-add-ons) | 30 min | Ready; needs a helper release for the new ID |
 | 10 | [Alfred Gallery](#10-alfred-gallery) | later | Use the workflow for a while first |
@@ -46,7 +45,7 @@ Uoink is already in the official MCP Registry (`io.github.ryanbiddy/uoink`).
 Ask for onboarding in [discussion #1257](https://github.com/github/github-mcp-server/discussions/1257):
 
 > Hi! Could `io.github.ryanbiddy/uoink` be onboarded to the GitHub MCP Registry?
-> It's published in the official MCP Registry (3.12.0 is latest). Uoink is a
+> The official MCP Registry lists version 3.21.0. Uoink is a
 > free, MIT, local-first research library: it saves YouTube videos, podcasts and
 > articles as Markdown with timestamped transcripts, and its stdio MCP server lets
 > agents search them and cite the exact moment. Repo:
@@ -104,21 +103,20 @@ npm run lint       # also checks your author handle against raycast.com
 
 ## 6. Homebrew tap
 
-```sh
-gh repo create ryanbiddy/homebrew-uoink --public
-git clone https://github.com/ryanbiddy/homebrew-uoink && cd homebrew-uoink
-mkdir Casks && cp <uoink>/packaging/homebrew/Casks/uoink.rb Casks/
-git add Casks && git commit -m "Add Uoink 3.19.0" && git push
-brew install --cask ryanbiddy/uoink/uoink   # check it
-```
+The [public tap](https://github.com/ryanbiddy/homebrew-uoink) already exists.
+Match its cask to [the release copy](../../packaging/homebrew/Casks/uoink.rb)
+and check the disk image hash against the release’s `SHA256SUMS.txt`.
+See the [Mac instructions](../../packaging/README.md#homebrew-mac).
 
-Then add `brew install --cask ryanbiddy/uoink/uoink` to the README's Mac steps.
+```sh
+brew install --cask ryanbiddy/uoink/uoink
+```
 
 ## 7. winget
 
-Follow [`packaging/README.md`](../../packaging/README.md#winget-windows). The
-manifests are in `packaging/winget/manifests/r/ReplayRyan/Uoink/3.19.0/`.
-Pull request title: `New package: ReplayRyan.Uoink version 3.19.0`.
+The [3.21.0 manifests](../../packaging/winget/manifests/r/ReplayRyan/Uoink/3.21.0/)
+passed local validation. Follow the [submission steps](../../packaging/README.md#winget-windows)
+for a separate Microsoft review.
 
 ## 8. Flow Launcher store
 
