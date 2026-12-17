@@ -634,9 +634,11 @@ $denoExe = Join-Path $denoTmp 'deno.exe'
 if (-not (Test-Path -LiteralPath $denoExe)) { throw 'deno.exe not found inside the Deno release archive' }
 Copy-Item -LiteralPath $denoExe "$StagingDir\bin\deno.exe" -Force
 Remove-Item -Recurse -Force $denoTmp
-$denoVersionLine = (& "$StagingDir\bin\deno.exe" --version | Select-Object -First 1)
+# Consume all output before checking the exit code. Select-Object -First 1
+# can stop Deno early and leave LASTEXITCODE at -1 on Windows PowerShell.
+$denoVersionLine = @(& "$StagingDir\bin\deno.exe" --version)[0]
 if ($LASTEXITCODE -ne 0 -or "$denoVersionLine" -ne "deno $DENO_VERSION (stable, release, x86_64-pc-windows-msvc)") {
-    throw "Staged Deno reports an unexpected version: $denoVersionLine"
+    throw "Staged Deno version check failed (exit $LASTEXITCODE): $denoVersionLine"
 }
 
 # Read only the seven pinned shared-runtime members; do not extract arbitrary
