@@ -164,7 +164,7 @@ def test_mcp_tools_disclose_deferred_mirror_without_changing_inventory(darwin, m
     assert result["capabilities"]["library_mirror"]["available"] is False
     assert result["capabilities"]["library_mirror"]["code"] == CODE
     assert len(uoink_mcp_tools.stdio_tool_names()) == 100
-    assert len(uoink_mcp_tools.stdio_tool_names("core")) == 36
+    assert len(uoink_mcp_tools.stdio_tool_names("core")) == 42
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])

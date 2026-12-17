@@ -312,7 +312,7 @@ def parser():
     connect.add_argument("--manifest", type=Path, help="unpacked Uoink MCPB manifest for windows-odr")
     connect.add_argument("--deeplink", action="store_true", help="print a Cursor or VS Code install link")
     connect.add_argument("--toolset", choices=TOOLSETS, default=None,
-                         help="tools to serve: full (100), core (36), search (9) or research (7); default full, core for Cursor")
+                         help="tools to serve: full (100), core (42), search (9) or research (7); default full, core for Cursor")
     skill = command("skill", help="find or install the Uoink agent skill")
     skill_sub = skill.add_subparsers(dest="skill_command", required=True)
     skill_sub.add_parser("path", help="print where the skill files are")

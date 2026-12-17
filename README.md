@@ -108,7 +108,7 @@ You can also import YouTube Watch Later, X bookmarks and Reddit saves, and [shar
 | **Claude Desktop** | Click **Connect** in setup, or run `uoink connect claude-desktop --write`. The [Claude bundle](docs/mcpb-bundle.md) is available under **More options**. |
 | **ChatGPT desktop and Codex** | Click **Connect** in setup, or run `uoink connect codex --write`. Restart the app to load your local library tools. |
 | **Claude Code** | `uoink connect claude-code --write`, or the plugin: `claude plugin marketplace add ryanbiddy/uoink-agent-kit` |
-| **Cursor** | `uoink connect cursor --write` uses the 36-tool core set. |
+| **Cursor** | `uoink connect cursor --write` uses the 42-tool core set. |
 | **VS Code and more** | `uoink connect --list` lists 48 clients and integrations. Use `uoink connect <client>` to preview a recipe. |
 | **Any agent with a shell** | The `uoink` command: `uoink search "working memory" --limit 5` |
 | **Web chats and phones** | Use **Copy for Claude** or **Copy for ChatGPT** on a save, then paste into your chat. |
@@ -117,7 +117,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## For agents and developers
 
-- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 36 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
+- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 42 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
 - **One launch line for any MCP client:** `"command": "uoink", "args": ["mcp"]`. [Setup by client](docs/connect-your-agent.md#one-launch-command-for-any-mcp-client)
 - **HTTP and OpenAPI:** the same tools at `http://127.0.0.1:5179/mcp/v1` (send the `X-Uoink-Token` header) and an OpenAPI 3.1 surface. Local OpenAPI-capable agents and scripts can drive the same tools through `/openapi/v1/spec.json` and `POST /tools/<name>`.
 - **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running. [CLI commands and exit codes](docs/cli.md).

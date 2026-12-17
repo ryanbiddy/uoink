@@ -145,10 +145,10 @@ This bundle launches `uoink_mcp.py` over stdio. That process advertises
 different adapter; do not copy the stdio capability object onto HTTP
 ([contract](library/PHASE4-CONTRACT-2026-09-08.md)).
 
-### 36 core tools
+### 42 core tools
 
 Starting with 3.19, the desktop bundle sets `UOINK_MCP_TOOLSET=core`. Its
-manifest lists the 36 tools Claude receives on startup. The full stdio registry
+manifest lists the 42 tools Claude receives on startup. The full stdio registry
 still has 100 tools. See the [bundle inventory](../.mcpb/manifest.json) and the
 [full tool reference](v2-mcp.md).
 
@@ -233,7 +233,7 @@ CLI ([protocol-limits note](library/PHASE4-PROTOCOL-LIMITS-2026-09-08.md)
    → confirm `dist/uoink-<VERSION>.mcpb` exists
    (the script derives `<VERSION>` from the repo `VERSION` file).
 2. Double-click it in Claude Desktop → accept the install dir → restart.
-3. In Claude, confirm the 36-tool core list, the five `uoink://library/v1/`
+3. In Claude, confirm the 42-tool core list, the five `uoink://library/v1/`
    templates, and the eleven prompts (including `consult-library`, `evidence-brief`,
    `whats-new`, `reshelve-review`). A smoke call such as
    `list_recent_uoinks` still works. Bounded library reads

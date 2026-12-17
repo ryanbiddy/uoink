@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-EXPECTED_TOOL_COUNTS = {"full": 100, "core": 36, "search": 9, "research": 7}
+EXPECTED_TOOL_COUNTS = {"full": 100, "core": 42, "search": 9, "research": 7}
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -169,7 +169,7 @@ def cli_checks(repo: Path, env: dict, expect: dict, state: str) -> list[dict]:
             counts[toolset] = len(data.get("tools") or [])
         assert counts == EXPECTED_TOOL_COUNTS, f"tool counts {counts}, expected {EXPECTED_TOOL_COUNTS}"
         return " / ".join(str(counts[k]) for k in EXPECTED_TOOL_COUNTS)
-    rows.append(_check("cli tools 100/36/9/7", tools))
+    rows.append(_check("cli tools 100/42/9/7", tools))
 
     def recent():
         data = run("recent", "--limit", "5")

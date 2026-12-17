@@ -36,7 +36,7 @@ def call(name, args):
     return body
 
 
-@pytest.mark.parametrize("mode,count", [("default", 100), ("full", 100), ("core", 36), ("unknown", 100)])
+@pytest.mark.parametrize("mode,count", [("default", 100), ("full", 100), ("core", 42), ("unknown", 100)])
 def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
     env = _isolated_env(str(tmp_path))
     if mode == "default":
@@ -53,7 +53,7 @@ def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
         client.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         listed = client.wait_for(2)["result"]["tools"]
         names = [t["name"] for t in listed]
-        assert len(names) == count and tuple(names[:36]) == CORE_STDIO_TOOLS
+        assert len(names) == count and tuple(names[:42]) == CORE_STDIO_TOOLS
         assert tuple(names) == tools.stdio_tool_names("core" if mode == "core" else "full")
         for tool in listed:
             spec = tools.TOOL_REGISTRY[tool["name"]]
@@ -68,8 +68,8 @@ def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
         assert error == "tool not found" if mode == "core" else "Open Uoink first" in error
         if mode == "unknown":
             assert any("unknown UOINK_MCP_TOOLSET" in line for line in client.stderr_lines)
-        if mode == "full":
-            # Exercise each newly exposed handler in a fresh stdio process with
+        if mode in ("full", "core"):
+            # Exercise all handlers after the original 36 in both modes with
             # no helper. Local operations use disposable storage; network tools
             # receive no URL and refuse before any fetch or credential use.
             fixture_args = {
@@ -88,7 +88,7 @@ def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
                 "list_writing_pieces", "list_style_anchors", "uoink_note",
                 "list_allowed_sites",
             }
-            for request_id, name in enumerate((n for n in names if n not in CORE_STDIO_TOOLS), 4):
+            for request_id, name in enumerate(names[36:], 4):
                 client.send({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                              "params": {"name": name, "arguments": fixture_args.get(name, {})}})
                 response = client.wait_for(request_id)
@@ -108,8 +108,8 @@ def test_real_stdio_toolsets_and_helper_down(tmp_path, mode, count):
                         assert error["code"] != "internal_error", (name, body)
                     else:
                         assert "tool failed:" not in error and "has no attribute" not in error, (name, body)
-            print("helper-down smoke: all 56 new handlers answered; local writes used the temp profile")
-        print(f"stdio smoke: mode={mode}, tools={count}, core-prefix=36, schemas=exact, helper-down=actionable")
+            print(f"helper-down smoke: {len(names[36:])} handlers answered using the temp profile")
+        print(f"stdio smoke: mode={mode}, tools={count}, core-prefix=42, schemas=exact, helper-down=actionable")
     finally:
         client.close()
 
@@ -194,14 +194,15 @@ def test_public_manifest_advertises_full_default():
     manifest = openapi_bridge.build_well_known("http://example.invalid", version="3.10.0", tool_count=100)
     assert manifest["transports"] == ["stdio", "http"]
     assert manifest["stdio_tool_count"] == 100
-    assert manifest["stdio_toolsets"] == {"full": 100, "core": 36, "search": 9, "research": 7}
+    assert manifest["stdio_toolsets"] == {"full": 100, "core": 42, "search": 9, "research": 7}
 
 
-def test_inventory_checker_fails_closed_on_missing_tool(monkeypatch):
+@pytest.mark.parametrize("missing,error", [("uoink_note", RuntimeError), ("uoink_image", AssertionError)])
+def test_inventory_checker_fails_closed_on_missing_tool(monkeypatch, missing, error):
     check = runpy.run_path(str(ROOT / "scripts/check_mcp_inventory.py"))["check"]
     monkeypatch.setattr(tools, "TOOL_REGISTRY", {
-        name: spec for name, spec in tools.TOOL_REGISTRY.items() if name != "uoink_note"})
-    with pytest.raises(AssertionError):
+        name: spec for name, spec in tools.TOOL_REGISTRY.items() if name != missing})
+    with pytest.raises(error):
         check()
 
 

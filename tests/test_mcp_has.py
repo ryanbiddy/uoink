@@ -24,8 +24,9 @@ def env(tmp_path, library):
     return environment
 
 
-@pytest.fixture
-def stdio(tmp_path, env):
+@pytest.fixture(params=["full", "core"])
+def stdio(tmp_path, env, request):
+    env["UOINK_MCP_TOOLSET"] = request.param
     with StdioClient([sys.executable, str(ROOT / "uoink_cli.py"), "mcp"], tmp_path, env) as client:
         client.initialize()
         yield client
@@ -41,18 +42,20 @@ def call(client, args, request_id=3):
     return client.request(request_id, "tools/call", {"name": NAME, "arguments": args})["result"]
 
 
-def test_full_registry_only():
+def test_full_and_core_only():
     names = registry.stdio_tool_names("full")
-    assert len(names) == 100 and names[-1] == NAME
+    assert len(names) == 100 and names[40] == NAME
     assert list(registry.TOOL_REGISTRY)[-1] == NAME
-    for mode, count in (("core", 36), ("search", 9), ("research", 7)):
+    core = registry.stdio_tool_names("core")
+    assert len(core) == 42 and core[40] == NAME
+    for mode, count in (("search", 9), ("research", 7)):
         subset = registry.stdio_tool_names(mode)
         assert len(subset) == count and NAME not in subset
     assert registry.TOOL_REGISTRY[NAME].rate_limiter is not None
 
 
 def test_stdio_schema(stdio):
-    tool = stdio.request(2, "tools/list")["result"]["tools"][-1]
+    tool = stdio.request(2, "tools/list")["result"]["tools"][40]
     assert tool["name"] == NAME and tool["title"] == "Check saved links"
     schema = tool["inputSchema"]
     assert schema["required"] == ["urls"] and schema["additionalProperties"] is False
@@ -137,7 +140,7 @@ def test_http_mcp_and_openapi(tmp_path, env):
     args = {"urls": URLS}
     with HttpClient(tmp_path) as client:
         status, listing = client.post(rpc(1, "tools/list"))
-        assert status == 200 and listing["result"]["tools"][-1]["name"] == NAME
+        assert status == 200 and listing["result"]["tools"][40]["name"] == NAME
         status, reply = client.post(rpc(2, "tools/call", {"name": NAME, "arguments": args}))
         assert status == 200 and not reply["result"]["isError"]
         answer = reply["result"]["structuredContent"]

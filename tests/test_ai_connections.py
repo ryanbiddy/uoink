@@ -386,7 +386,7 @@ def test_written_codex_launch_reads_first_save_with_helper_closed(home, monkeypa
     entry = tomllib.loads(writer.codex_config().read_text(encoding="utf-8"))["mcp_servers"]["uoink"]
     with StdioClient([entry["command"], *entry["args"]], home, env | entry["env"]) as client:
         assert "result" in client.initialize()
-        assert len(client.request(2, "tools/list")["result"]["tools"]) == 36
+        assert len(client.request(2, "tools/list")["result"]["tools"]) == 42
         result = client.request(3, "tools/call", {"name":"search_clips","arguments":{"query":"deterministic"}})
         assert "m2-wire" in str(result) and not result["result"].get("isError")
 
