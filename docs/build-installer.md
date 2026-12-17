@@ -22,6 +22,35 @@ To wipe everything and rebuild from scratch:
 .\build.ps1 -Clean
 ```
 
+## Build an unsigned installer on GitHub
+
+Open **Actions > Windows installer > Run workflow** and select the branch.
+Pushing a `v*` tag also starts a build. Pull requests to `main` run it when
+they change the workflow, `build.ps1`, files under `installer/` or
+`requirements-installer-lock.txt`.
+
+The Windows runner verifies the [Inno Setup 6.7.3 download](https://github.com/jrsoftware/issrc/releases/tag/is-6_7_3)
+by SHA-256 and passes that compiler to `build.ps1 -IsccPath`. The build checks
+cached downloads again and compares the staged Python packages with the lock.
+The job has read access to the repository and needs no signing credentials.
+It never creates or updates a release.
+
+Download `uoink-windows-unsigned-<commit>` from the run within 14 days. On a
+pull request the commit is GitHub's test merge. Extract the archive and run
+this in its folder before testing the installer.
+
+```powershell
+$expected, $file = (Get-Content SHA256SUMS.txt -Raw).Trim() -split '  ', 2
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Installer checksum mismatch'
+}
+```
+
+Compare `dependencies.txt` for package names and versions and
+`staged-files.sha256` for relative paths and file contents. Matching lists
+alone don't prove two installers are byte-identical. Compare the installer
+hashes too. Only test builds from trusted revisions in an isolated install.
+
 ## Windows build prerequisites
 
 You need both of these installed on the Windows build machine:

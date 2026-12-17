@@ -36,7 +36,8 @@ param(
     [switch]$ReleaseSigned,
     [string]$SigningCertificateThumbprint,
     [string]$TimestampUrl,
-    [string]$SignToolPath
+    [string]$SignToolPath,
+    [string]$IsccPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -201,6 +202,13 @@ function Write-Step($msg) {
 }
 
 function Find-Iscc {
+    if ($IsccPath) {
+        # An explicit pin must never fall back to a runner's preinstalled copy.
+        if (-not (Test-Path -LiteralPath $IsccPath -PathType Leaf)) {
+            throw "Requested Inno Setup compiler not found: $IsccPath"
+        }
+        return (Get-Item -LiteralPath $IsccPath).FullName
+    }
     $candidates = @(
         (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe'),
         (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')

@@ -1,0 +1,112 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-installer.yml
+      - build.ps1
+      - installer/**
+      - requirements-installer-lock.txt
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned Windows installer
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check workspace capacity
+        run: |
+          $free = (Get-PSDrive (Get-Location).Drive.Name).Free
+          Write-Host ("Free space before downloads: {0:N1} GiB" -f ($free / 1GB))
+          if ($free -lt 10GB) { throw 'Need 10 GiB free to stage and package the Windows runtime' }
+
+      - name: Install Inno Setup 6.7.3
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          $dest = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $setup
+          $expected = '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732'
+          if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup download failed SHA-256 verification'
+          }
+          $argsList = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', ('/DIR="{0}"' -f $dest)
+          $install = Start-Process -FilePath $setup -ArgumentList $argsList -Wait -PassThru -WindowStyle Hidden
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed ($($install.ExitCode))" }
+
+      # Cache only the archives, bootstrap and model files verified by the build.
+      # Never skip build.ps1 on a hit. It checks each file before using it.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            build/cache/*.zip
+            build/cache/get-pip.py
+            build/cache/whisper-model
+            build/cache/embed-model
+          key: windows-downloads-${{ hashFiles('build.ps1', 'scripts/whisper_model_pin.json', 'scripts/embed_model_pin.json') }}
+
+      - name: Build with the pinned compiler
+        shell: powershell
+        run: |
+          $env:UOINK_ISOLATED_PROFILE = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'build-profile')).FullName
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $env:UOINK_ISOLATED_PORT = $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+          if ($env:UOINK_ISOLATED_PORT -eq '5179') { throw 'Reserved Uoink port' }
+          .\build.ps1 -IsccPath (Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe')
+
+      - name: Verify unsigned output and record staged files and packages
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $exe = Get-Item -LiteralPath "build/Uoink-Setup-$version.exe"
+          $receipt = Get-Content -LiteralPath "$($exe.FullName).signature.json" -Raw | ConvertFrom-Json
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($receipt.status -ne 'unsigned' -or $receipt.sha256 -ne $hash -or
+              (Get-AuthenticodeSignature -LiteralPath $exe.FullName).Status -ne 'NotSigned') {
+            throw 'Expected an unsigned installer matching the build receipt'
+          }
+          $python = 'installer/staging/python/python.exe'
+          $packages = & $python -B scripts/verify_installer_lock.py requirements-installer-lock.txt --print-inventory
+          if ($LASTEXITCODE -ne 0 -or !$packages) { throw 'Missing dependency inventory' }
+          $out = New-Item -ItemType Directory -Path build/artifact
+          Copy-Item -LiteralPath $exe.FullName -Destination $out.FullName
+          "$hash  $($exe.Name)" | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+          $packages | Set-Content "$out/dependencies.txt" -Encoding utf8
+          @'
+          import hashlib
+          from pathlib import Path
+          root = Path("installer/staging")
+          with Path("build/artifact/staged-files.sha256").open("w", encoding="utf-8", newline="\n") as out:
+              for path in sorted(root.rglob("*")):
+                  if path.is_file():
+                      with path.open("rb") as data:
+                          digest = hashlib.file_digest(data, "sha256").hexdigest()
+                      print(digest, path.relative_to(root).as_posix(), sep="  ", file=out)
+          '@ | & $python -B -
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to record staged files' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: uoink-windows-unsigned-${{ github.sha }}
+          path: build/artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Report remaining disk space
+        if: always()
+        run: Get-PSDrive -PSProvider FileSystem
