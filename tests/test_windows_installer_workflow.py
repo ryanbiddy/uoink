@@ -5,13 +5,13 @@ import shutil
 import subprocess
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/windows-installer.yml"
 
 
 def test_unsigned_workflow():
+    yaml = pytest.importorskip("yaml", reason="The portable Mac suite omits PyYAML")
     source = WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.load(source, Loader=yaml.BaseLoader)
     assert workflow["permissions"] == {"contents": "read"}

@@ -24,6 +24,8 @@ jobs:
     name: Build unsigned Windows installer
     runs-on: windows-2025
     timeout-minutes: 60
+    env:
+      PYTHONNOUSERSITE: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -80,6 +82,8 @@ jobs:
             throw 'Expected an unsigned installer matching the build receipt'
           }
           $python = 'installer/staging/python/python.exe'
+          & $python -B scripts/verify_installer_lock.py requirements-installer-lock.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Staged packages differ from the installer lock' }
           $packages = & $python -B scripts/verify_installer_lock.py requirements-installer-lock.txt --print-inventory
           if ($LASTEXITCODE -ne 0 -or !$packages) { throw 'Missing dependency inventory' }
           $out = New-Item -ItemType Directory -Path build/artifact
