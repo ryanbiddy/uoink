@@ -655,10 +655,13 @@ def test_partial_match_beats_unknown_one(library, capsys):
         assert code == (0 if not flags else 3)
 
 
-def test_light_and_complete_stdio(stdio):
+def test_light_and_complete_stdio(stdio, env):
     listing = stdio.request(11, "tools/list")["result"]["tools"]
     schemas = {item["name"]: item["inputSchema"]["properties"] for item in listing}
-    for name in ("uoink_video", "uoink_url"):
+    full = env["UOINK_MCP_TOOLSET"] == "full"
+    assert ("uoink_url" in schemas) is full
+    video_tools = ("uoink_video", "uoink_url") if full else ("uoink_video",)
+    for name in video_tools:
         assert set(schemas[name]["detail"]["enum"]) == {"full", "light", "captions"}
         for policy in ("original_language", "highlights"):
             assert schemas[name][policy]["type"] == "boolean"
