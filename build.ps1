@@ -36,7 +36,8 @@ param(
     [switch]$ReleaseSigned,
     [string]$SigningCertificateThumbprint,
     [string]$TimestampUrl,
-    [string]$SignToolPath
+    [string]$SignToolPath,
+    [string]$IsccPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -201,6 +202,13 @@ function Write-Step($msg) {
 }
 
 function Find-Iscc {
+    if ($IsccPath) {
+        # An explicit pin must never fall back to a runner's preinstalled copy.
+        if (-not (Test-Path -LiteralPath $IsccPath -PathType Leaf)) {
+            throw "Requested Inno Setup compiler not found: $IsccPath"
+        }
+        return (Get-Item -LiteralPath $IsccPath).FullName
+    }
     $candidates = @(
         (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe'),
         (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
@@ -626,9 +634,11 @@ $denoExe = Join-Path $denoTmp 'deno.exe'
 if (-not (Test-Path -LiteralPath $denoExe)) { throw 'deno.exe not found inside the Deno release archive' }
 Copy-Item -LiteralPath $denoExe "$StagingDir\bin\deno.exe" -Force
 Remove-Item -Recurse -Force $denoTmp
-$denoVersionLine = (& "$StagingDir\bin\deno.exe" --version | Select-Object -First 1)
+# Consume all output before checking the exit code. Select-Object -First 1
+# can stop Deno early and leave LASTEXITCODE at -1 on Windows PowerShell.
+$denoVersionLine = @(& "$StagingDir\bin\deno.exe" --version)[0]
 if ($LASTEXITCODE -ne 0 -or "$denoVersionLine" -ne "deno $DENO_VERSION (stable, release, x86_64-pc-windows-msvc)") {
-    throw "Staged Deno reports an unexpected version: $denoVersionLine"
+    throw "Staged Deno version check failed (exit $LASTEXITCODE): $denoVersionLine"
 }
 
 # Read only the seven pinned shared-runtime members; do not extract arbitrary

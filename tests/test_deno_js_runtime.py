@@ -76,6 +76,12 @@ def test_build_pins_deno_and_ejs_with_a_hash():
     assert '"yt-dlp-ejs==$YTDLP_EJS_VERSION"' in BUILD
 
 
+def test_deno_probe_waits_for_the_native_exit_code():
+    # Windows PowerShell may terminate the child with exit -1 on an early pipeline stop.
+    probe = next(line for line in BUILD.splitlines() if "deno.exe" in line and "--version" in line)
+    assert "Select-Object" not in probe
+
+
 def test_ejs_matches_the_lock_hash_line():
     lock = (ROOT / "requirements-installer-lock.txt").read_text(encoding="utf-8")
     assert re.search(r"^yt-dlp-ejs==[\d.]+ --hash=sha256:[0-9a-f]{64}$", lock, re.M)
