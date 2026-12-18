@@ -78,7 +78,7 @@ needs your attention.
 | Toolset | Tools | Use it when |
 |---|---|---|
 | `full` (default) | 100 | Claude Code and other clients without a tool cap. |
-| `core` | 36 | Claude Desktop, ChatGPT / Codex and Cursor use this by default. |
+| `core` | 42 | Claude Desktop, ChatGPT / Codex and Cursor use this by default. |
 | `search` | 9 | You want the library only: capture a link, get a transcript, search, read and cite. |
 | `research` | 7 | Discover and capture sources, retrieve evidence, then publish verified reports. |
 
@@ -90,11 +90,15 @@ uses only sources enabled by the user's `research_network_sources` setting
 
 `search` serves `uoink_url`, `get_transcript`, `search_library`,
 `get_library_item`, `read_library_resource`, `search_clips`,
-`get_citation_map`, `list_recent_uoinks` and `uoink_note`. Cursor users have reported a limit of
-40 tools across all connected servers
-([forum](https://forum.cursor.com/t/tools-limited-to-40-total/67976)), so with
-other servers connected even `core` can push tools out of view. Pick a toolset
-when printing a recipe:
+`get_citation_map`, `list_recent_uoinks` and `uoink_note`.
+
+Cursor [loads MCP tool descriptions on demand](https://cursor.com/blog/dynamic-context-discovery).
+Cursor [warned about performance at 40 tools](https://forum.cursor.com/t/mcp-40-tools-way-to-less/79686/2). After reconnecting, check Cursor's Uoink tool list
+for `uoink_has` and `add_monitored_playlist`, the last two tools in `core`.
+If an older client cuts the list short, update it or run `uoink has <URL>`
+and `uoink call add_monitored_playlist playlist_url=<URL>` from a terminal.
+
+To print a smaller setup for search and reading, run one of these commands.
 
 ```powershell
 uoink connect cursor --toolset search
@@ -281,7 +285,7 @@ no install path:
 On Windows, the PATH command is `cli\uoink.cmd`. A client that starts commands
 without a shell cannot run a `.cmd` file; give it `"command": "cmd"` and
 `"args": ["/c", "uoink", "mcp"]` instead. For clients with tool caps, set
-`UOINK_MCP_TOOLSET=core` (36 tools) or `search` (9 tools) in the entry's
+`UOINK_MCP_TOOLSET=core` (42 tools) or `search` (9 tools) in the entry's
 environment, as with the recipes.
 Stdout carries only JSON-RPC; startup messages and logs go to stderr.
 

@@ -21,7 +21,7 @@ does not prove Claude Code installation or any current CLI capability.
    Settings → Extensions**).
 3. When prompted for the **Uoink install directory**, accept the default
    (`%LOCALAPPDATA%\Uoink`) unless you installed Uoink somewhere else.
-4. Restart Claude Desktop. The 36 core tools, five library resource
+4. Restart Claude Desktop. The 42 core tools, five library resource
    templates, and eleven prompts below appear from the launched child.
 
 ## What this bundle is (and isn't)
@@ -61,8 +61,8 @@ see https://uoink.app/developers. For **Claude Code CLI**, do not use this
 ## What stdio advertises
 
 The bundle starts `uoink_mcp.py` with `UOINK_MCP_TOOLSET=core`. Claude gets
-36 tools, five library resource templates and eleven prompts. The [manifest](manifest.json)
-lists the 36 tools in the order returned by the server.
+42 tools, five library resource templates and eleven prompts. The [manifest](manifest.json)
+lists the 42 tools in the order returned by the server.
 
 Search, recent and mention results report each save's `completeness` and
 `missing` content. A whole-item read over 48 KiB returns `full_required`
@@ -75,7 +75,7 @@ its `@` picker. Claude Code CLI 2.1.261 has no native resource reader; that
 client uses `read_library_resource(uri)` instead
 ([docs/claude-code-mcp.md](../docs/claude-code-mcp.md)).
 
-### 36 core tools
+### 42 core tools
 
 **Legacy (25)**
 
@@ -142,6 +142,17 @@ client uses `read_library_resource(uri)` instead
 | Tool | Role |
 |---|---|
 | `get_transcript` | Read the transcript for a video. |
+
+**Saves and playlists (6)**
+
+| Tool | Role |
+|---|---|
+| `uoink_x` | Save an X post and its author's earlier posts in the thread. |
+| `uoink_page` | Save an allowed article or Hacker News discussion. |
+| `uoink_note` | Save pasted text as a note. |
+| `uoink_reddit_thread` | Save a Reddit post and its comments. |
+| `uoink_has` | Check which links are already in the library. |
+| `add_monitored_playlist` | Watch a playlist for new videos. |
 
 ### Five resource templates (`uoink://library/v1/`)
 

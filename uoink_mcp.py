@@ -11,8 +11,8 @@ while importing the backend.
 The default full toolset serves all 100 tools in TOOL_REGISTRY, with the same
 names, descriptions, schemas, titles and annotations; three schemas with a
 top-level oneOf are flattened for client compatibility (client_input_schema). UOINK_MCP_TOOLSET=core
-serves 36 tools: the v3.9.1 35 plus get_transcript. Those remain first, in their
-original order, in full mode. UOINK_MCP_TOOLSET=search serves 9 tools (capture a
+serves the first 42 tools in full mode, including saves and playlist monitoring.
+UOINK_MCP_TOOLSET=search serves 9 tools (capture a
 link, get a transcript, search, read, cite) for clients that cap or crowd the tool list. Unknown
 toolset values warn on stderr and use full. UOINK_MCP_TOOLSET=research serves
 research tools plus uoink_url (7 tools).

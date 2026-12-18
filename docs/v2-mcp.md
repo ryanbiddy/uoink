@@ -56,10 +56,10 @@ Pass `shelf` on a single-link save to add that shelf to the item. For example, s
 ### Tool-capped clients
 
 `UOINK_MCP_TOOLSET=full` is the default. Set `UOINK_MCP_TOOLSET=core` in the
-client's MCP server environment to keep **36 tools**: the previous 35 plus
-`get_transcript`. They remain first, in their original order, in full mode. Cursor is reported to
-pass only the first 40 tools to its agent; core mode also helps other clients
-with a tool cap. Restart the MCP connection after changing the environment.
+client's MCP server environment to keep **42 tools**. The first 36 keep their
+order. After `get_transcript`, core adds `uoink_x`, `uoink_page`, `uoink_note`,
+`uoink_reddit_thread`, `uoink_has` and `add_monitored_playlist`. These 42 tools
+come first in full mode. Restart the connection after changing the environment.
 Unknown values emit a stderr warning and use full.
 
 For example, add `"UOINK_MCP_TOOLSET": "core"` to the `env` object in Cursor's

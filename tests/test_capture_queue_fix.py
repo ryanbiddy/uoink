@@ -211,7 +211,7 @@ def test_activity_keeps_failed_rows_and_pause(queue, monkeypatch):
 
 def test_no_raw_epoch_in_text():
     status = {"ok": True, "data_dir": "fixture", "version": "fixture", "helper_running": False,
-              "tool_counts": {"full": 100, "core": 36}, "youtube_pacer": {"gap_seconds": 60, "reason": "pace",
+              "tool_counts": {"full": 100, "core": 42}, "youtube_pacer": {"gap_seconds": 60, "reason": "pace",
               "next_allowed_at": 1796971234.51234}}
     assert "1796971234.51234" not in cli.human(status)
 

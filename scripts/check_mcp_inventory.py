@@ -30,11 +30,13 @@ def check() -> None:
     assert len(names) == len(set(names)) == len(tools.TOOL_REGISTRY) == 100
     assert all(tools.OUTPUT_SCHEMAS[n]["properties"]["shelves"]["items"]["type"] == "string"
                for n in tools.SHELF_SAVE_TOOLS)
-    assert names[:36] == tools.CORE_STDIO_TOOLS
+    assert names[:42] == tools.CORE_STDIO_TOOLS
+    assert names[35:42] == ("get_transcript", "uoink_x", "uoink_page", "uoink_note",
+                            "uoink_reddit_thread", "uoink_has", "add_monitored_playlist")
     assert tools.stdio_tool_names("core") == tools.CORE_STDIO_TOOLS
     assert len(set(tools.SEARCH_STDIO_TOOLS)) == 9 and set(tools.SEARCH_STDIO_TOOLS) <= set(names), "search toolset drift"
     research = tuple(n for n in tools.TOOL_REGISTRY if n.startswith("research_")) + ("uoink_url",)
-    assert tools.stdio_tool_names("research") == research and len(research) <= 10
+    assert tools.stdio_tool_names("research") == research and len(research) == 7
     doc = (ROOT / "docs/v2-mcp.md").read_text(encoding="utf-8")
     headings = re.findall(r"^### ([a-z][a-z_]+)$", doc, re.M)
     assert len(headings) == len(names) and set(headings) == set(names), "tool reference drift"
@@ -49,7 +51,7 @@ def check() -> None:
             "Review the registry and input schemas before refreshing metadata. See docs/GLAMA-BUILD.md."
         )
     assert literal_pin("tests/test_c01_mcp_stdio.py", "CANONICAL_STDIO_TOOLS") == set(names)
-    assert literal_pin("tests/test_c01_mcp_stdio.py", "CORE_STDIO_TOOLS") == names[:36]
+    assert literal_pin("tests/test_c01_mcp_stdio.py", "CORE_STDIO_TOOLS") == names[:42]
     assert literal_pin("scripts/install_receipt/p4_common.py", "EXPECTED_STDIO_TOOLS") == names
     hints = {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"}
     for name, spec in tools.TOOL_REGISTRY.items():
@@ -69,7 +71,7 @@ def check() -> None:
                 text = sections[1] if len(sections) > 1 else ""
         counts = [int(n) for n in re.findall(pattern, text, re.I)]
         assert counts and all(n == len(names) for n in counts), (path, counts)
-    print(f"MCP inventory OK: full={len(names)}, core=36, search=9, research={len(research)}; docs, bundle, receipt and metadata agree")
+    print(f"MCP inventory OK: full={len(names)}, core=42, search=9, research={len(research)}; docs, bundle, receipt and metadata agree")
 
 
 if __name__ == "__main__":

@@ -81,6 +81,12 @@ CORE_STDIO_TOOLS = (
     "publish_library_brief",
     "export_cited_range",
     "get_transcript",
+    "uoink_x",
+    "uoink_page",
+    "uoink_note",
+    "uoink_reddit_thread",
+    "uoink_has",
+    "add_monitored_playlist",
 )
 
 CANONICAL_STDIO_TOOLS = {
@@ -314,7 +320,7 @@ def test_stdio_handshake_under_embeddable_path_rules():
                     "stdio tool surface drift: "
                     f"missing={sorted(CANONICAL_STDIO_TOOLS - set(names))}, "
                     f"extra={sorted(set(names) - CANONICAL_STDIO_TOOLS)}")
-            _assert(tuple(names[:36]) == CORE_STDIO_TOOLS, "legacy tool order drift")
+            _assert(tuple(names[:42]) == CORE_STDIO_TOOLS, "legacy tool order drift")
             _assert(set(names) == set(uoink_registry_names()), "registry inventory drift")
             _assert(not REMOVED_STDIO_ALIASES.intersection(names),
                     f"removed aliases returned by tools/list: {names}")
@@ -371,7 +377,7 @@ def test_removed_aliases_are_rejected_and_manifest_matches():
     )
     manifest_names = {tool["name"] for tool in manifest["tools"]}
     _assert(manifest["server"]["mcp_config"]["env"]["UOINK_MCP_TOOLSET"] == "core"
-            and manifest_names == set(CORE_STDIO_TOOLS), "Claude's bundle must advertise its 36 core tools")
+            and manifest_names == set(CORE_STDIO_TOOLS), "Claude's bundle must advertise its 42 core tools")
     _assert(manifest["privacy_policies"] == ["https://uoink.app/privacy"],
             "MCPB must publish the privacy-policy link")
     # MCPB 0.4 uses a strict name/description tool schema: a title here would

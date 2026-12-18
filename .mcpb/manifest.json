@@ -4,7 +4,7 @@
   "display_name": "Uoink",
   "version": "3.21.0",
   "description": "Search and cite your saved YouTube and podcast transcripts in Claude, from your local Uoink library on Windows.",
-  "long_description": "Use Uoink when you want Claude to find what a saved video or podcast said, cite the timestamp, capture a new link or save a research note. This bundle connects Claude Desktop to the local MCP server in your installed Uoink app for Windows 10/11, which reads your Markdown and JSON library, including YouTube transcripts, frames and comments. Install Uoink from https://uoink.app/install first. Core capture is local and needs no API key; optional AI features use your own Anthropic key. Claude gets 36 tools for working with your library.",
+  "long_description": "Use Uoink when you want Claude to find what a saved video or podcast said, cite the timestamp, capture a new link or save a research note. This bundle connects Claude Desktop to the local MCP server in your installed Uoink app for Windows 10/11, which reads your Markdown and JSON library, including YouTube transcripts, frames and comments. Install Uoink from https://uoink.app/install first. Core capture is local and needs no API key; optional AI features use your own Anthropic key. Claude gets 42 tools for working with your library.",
   "author": {
     "name": "Ryan Biddy",
     "url": "https://uoink.app"
@@ -60,7 +60,7 @@
   "tools": [
     {
       "name": "uoink_video",
-      "description": "Save one YouTube transcript in Markdown. Light and full video saves need the local media runtime. New installs use detail=light for agents. Existing settings take precedence. Choose detail=full for screenshots or detail=captions for captions alone without media or local transcription. Use uoink_playlist for batches and uoink_url for other supported video platforms or long-video modes. Returns the saved corpus and file paths. Failures can leave partial files. Recapturing can replace saved text and metadata."
+      "description": "Save one YouTube transcript in Markdown. Light and full video saves need the local media runtime. New installs use detail=light for agents. Existing settings take precedence. Choose detail=full for screenshots or detail=captions for captions alone without media or local transcription. Use uoink_playlist for batches and uoink_url (in full mode) for other supported video platforms or long-video modes. Returns the saved corpus and file paths. Failures can leave partial files. Recapturing can replace saved text and metadata."
     },
     {
       "name": "uoink_playlist",
@@ -80,7 +80,7 @@
     },
     {
       "name": "search_uoinks",
-      "description": "Find whole saved items by text, with optional channel and hook filters. Use to select corpora; use search_clips for timed transcript windows, search_library for bounded revision-bound retrieval, or query_by_facets for exact stored labels. Returns ranked item snippets and search-mode metadata. Semantic modes depend on the local index and helper; unavailable semantic search falls back to keyword with a reason. Each hit reports the saved item's completeness and missing content."
+      "description": "Find whole saved items by text, with optional channel and hook filters. Use to select corpora; use search_clips for timed transcript windows, search_library for bounded revision-bound retrieval, or query_by_facets (in full mode) for exact stored labels. Returns ranked item snippets and search-mode metadata. Semantic modes depend on the local index and helper; unavailable semantic search falls back to keyword with a reason. Each hit reports the saved item's completeness and missing content."
     },
     {
       "name": "search_clips",
@@ -100,11 +100,11 @@
     },
     {
       "name": "classify_hook",
-      "description": "Classify a saved capture's opening with Anthropic and replace its stored hook analysis. Use to run the classifier; use get_taxonomy to inspect saved classifications or classify_facets to store your own labels. Requires a saved Anthropic key and sends saved title, transcript and comment context to the provider. Returns the hook, explanation, confidence and correction count, and appends a taxonomy entry."
+      "description": "Classify a saved capture's opening with Anthropic and replace its stored hook analysis. Use to run the classifier; use get_taxonomy to inspect saved classifications or classify_facets (in full mode) to store your own labels. Requires a saved Anthropic key and sends saved title, transcript and comment context to the provider. Returns the hook, explanation, confidence and correction count, and appends a taxonomy entry."
     },
     {
       "name": "get_taxonomy",
-      "description": "Read saved hook-classification rows, optionally restricted to a channel or hook. Use to inspect prior classifier results; use get_facet_taxonomy for allowed labels, classify_hook to run the classifier, or analyze_self_channel for own-channel trends. Returns a bounded taxonomy list without rerunning analysis."
+      "description": "Read saved hook-classification rows, optionally restricted to a channel or hook. Use to inspect prior classifier results; use get_facet_taxonomy (in full mode) for allowed labels, classify_hook to run the classifier, or analyze_self_channel (in full mode) for own-channel trends. Returns a bounded taxonomy list without rerunning analysis."
     },
     {
       "name": "get_citation_map",
@@ -128,11 +128,11 @@
     },
     {
       "name": "list_podcast_feeds",
-      "description": "List registered podcast feeds newest first, including their saved polling settings. Use to obtain a feed_id before polling or removal; use list_podcast_episodes to inspect episodes and list_sources for standing-source consent. Returns feeds and their count. This call reads saved registrations without fetching RSS."
+      "description": "List registered podcast feeds newest first, including their saved polling settings. Use to obtain a feed_id before polling or removal; use list_podcast_episodes to inspect episodes and list_sources (in full mode) for standing-source consent. Returns feeds and their count. This call reads saved registrations without fetching RSS."
     },
     {
       "name": "remove_podcast_feed",
-      "description": "Stop monitoring a registered podcast feed. Use after list_podcast_feeds identifies the feed; use set_source_consent to disable capture while retaining detection. A source-linked feed is archived and disabled; a legacy unlinked feed is deleted with its tracked episode rows. Returns whether a row was affected; already published corpora are not removed."
+      "description": "Stop monitoring a registered podcast feed. Use after list_podcast_feeds identifies the feed; use set_source_consent (in full mode) to disable capture while retaining detection. A source-linked feed is archived and disabled; a legacy unlinked feed is deleted with its tracked episode rows. Returns whether a row was affected; already published corpora are not removed."
     },
     {
       "name": "poll_podcast_feed",
@@ -160,7 +160,7 @@
     },
     {
       "name": "get_library_activity",
-      "description": "Report saved-library capture activity, shelf churn and standing-source observations for a time interval. Use for counts and revision-bound drill-down; use get_library_brief_input for a daily writing packet or source_status for one source's observations. Start with a summary, then reuse its report_revision for detail pages. Returns deterministic metrics and evidence; stale detail revisions require a fresh summary."
+      "description": "Report saved-library capture activity, shelf churn and standing-source observations for a time interval. Use for counts and revision-bound drill-down; use get_library_brief_input for a daily writing packet or source_status (in full mode) for one source's observations. Start with a summary, then reuse its report_revision for detail pages. Returns deterministic metrics and evidence; stale detail revisions require a fresh summary."
     },
     {
       "name": "search_library",
@@ -176,7 +176,7 @@
     },
     {
       "name": "get_playbook_input",
-      "description": "Prepare cited local evidence and instructions for a client-written research report. Use for creator comparisons, transcript analysis, comment mining or repurposing; use analyze_self_channel for computed own-channel performance, search_library for ad hoc retrieval and get_library_brief_input for a dated operational brief. Returns instruction, packet and packet_hash within the library read budget. The client does the analysis; no model is called. Argument selectors depend on the selected playbook."
+      "description": "Prepare cited local evidence and instructions for a client-written research report. Use for creator comparisons, transcript analysis, comment mining or repurposing; use analyze_self_channel (in full mode) for computed own-channel performance, search_library for ad hoc retrieval and get_library_brief_input for a dated operational brief. Returns instruction, packet and packet_hash within the library read budget. The client does the analysis; no model is called. Argument selectors depend on the selected playbook."
     },
     {
       "name": "discover_candidates",
@@ -201,6 +201,30 @@
     {
       "name": "get_transcript",
       "description": "Get the transcript of one YouTube video, with honest provenance. Use when you need what a video says; use search_clips to find passages across saved items or uoink_video to save a video with screenshots. Order: the saved library copy (no network), then captions fetched on this computer's own connection, then local Whisper on the audio when YouTube refuses captions (429, bot check) or has none. Returns source (library, captions, auto_captions or whisper), language, a plain why on any fallback, and the text; long transcripts page with next_cursor. Nothing is added to the library."
+    },
+    {
+      "name": "uoink_x",
+      "description": "Capture an X post and its author's earlier chain as a local text corpus item. Use for post text; use uoink_url (in full mode) for an X video capture or uoink_page for general webpage prose. Requires x_text_capture_enabled and public source access. Returns the saved item ID, title, captured-tweet count and metadata; disabled capture or extraction failure returns an error. Recapturing a source can replace its saved corpus and metadata."
+    },
+    {
+      "name": "uoink_page",
+      "description": "Save an allowed webpage or a Hacker News discussion as local Markdown. A Hacker News item uses Algolia's public API and includes nested replies. A comment link highlights that reply in the saved story. Agents need a listed host unless the owner enables public page capture. Use uoink_url (in full mode) for videos, uoink_x for post chains or uoink_reddit_thread for comments. The helper fetches static HTML without a screenshot. Save a page that needs JavaScript from its open tab using the extension. Returns extracted content and metadata. A null video_id means the save failed. Recapturing a source can replace its saved corpus and metadata."
+    },
+    {
+      "name": "uoink_note",
+      "description": "Save user-provided text as a local searchable note with title and attribution. Use for pasted ideas or prose without fetching a source; use uoink_page for a web article or uoink_image (in full mode) for pixels. Returns the saved item ID, slug and metadata. Empty or invalid notes are refused; title can be derived from the text."
+    },
+    {
+      "name": "uoink_reddit_thread",
+      "description": "Capture a Reddit post and filtered comment tree as a local discussion corpus. Use when replies matter; use uoink_page for general webpage prose or uoink_url (in full mode) for video extraction. Fetches Reddit's public JSON without API credentials or the page allowlist, then saves nested replies with source_type reddit_thread. Returns captured content, comment counts and the saved item ID; fetch or save failures return an error. Recapturing a source can replace its saved corpus and metadata."
+    },
+    {
+      "name": "uoink_has",
+      "description": "Check whether links are already in the library before saving a batch. Links match by what they point to: YouTube, X, Reddit and Hacker News IDs. Web links ignore tracking parameters. This tool never fetches anything."
+    },
+    {
+      "name": "add_monitored_playlist",
+      "description": "Register a YouTube playlist for ongoing metadata monitoring. Use for repeated observation; use uoink_playlist for a one-time capture batch or register_source (in full mode) for the general source interface. Returns the existing row for a duplicate URL. Managed playlists start with capture consent off and clamp polling to at least 15 minutes; capture requires separate source consent and the resident helper."
     }
   ],
   "compatibility": {

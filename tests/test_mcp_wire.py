@@ -52,8 +52,8 @@ def inventory():
     frozen = copy.deepcopy(tools.list_tools())
     full, core = registry_golden(), registry_golden("core")
     assert full == GOLDEN["tools"]
-    assert core == full[:36]
-    assert len(full) == 100 and len(core) == 36
+    assert core == full[:42]
+    assert len(full) == 100 and len(core) == 42
     assert tools.list_tools() == frozen
     changed = set()
     for tool in full:
