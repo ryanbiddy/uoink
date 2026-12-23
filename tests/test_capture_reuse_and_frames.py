@@ -150,6 +150,8 @@ def render_seeks(monkeypatch, failures):
             path.write_bytes(b"truncated")
         elif failures.get(seconds) == "exit":
             raise subprocess.CalledProcessError(1, cmd)
+        elif failures.get(seconds) == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 20)
         elif seconds not in failures:
             Image.new("RGB", (320, 180), "blue").save(path)
         return subprocess.CompletedProcess(cmd, 0)
@@ -157,7 +159,7 @@ def render_seeks(monkeypatch, failures):
     monkeypatch.setattr(server, "_run_subprocess", fixture)
 
 
-@pytest.mark.parametrize("failure", ["bad", "missing", "exit"])
+@pytest.mark.parametrize("failure", ["bad", "missing", "exit", "timeout"])
 def test_sheet_reports_only_readable_tiles(library, monkeypatch, failure):
     render_seeks(monkeypatch, {4: failure})
     info = _metadata(subtitles={"en": [{}]}, chapters=[{"start_time": t} for t in (4, 9)])
