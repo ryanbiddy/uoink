@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Coverage counts videos whose IDs start with `sk-`.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
+- On Windows, opening Uoink again no longer occasionally opens a second dashboard window
+  because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
 
 ## [3.21.0] - 2026-12-15

@@ -53,6 +53,7 @@ def _source_tree(path):
 
 def _load(path, names, scope, *, constants=(), class_name=None):
     scope.setdefault("uoink_usage", uoink_usage)
+    scope.setdefault("explicit_save", index_module.explicit_save)
     tree = _source_tree(path)
     body = tree.body
     if class_name:

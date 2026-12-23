@@ -118,7 +118,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "__name__": "offline_import_errors", "Path": Path,
         "BaseHTTPRequestHandler": BaseHTTPRequestHandler,
         "json": json, "re": re, "secrets": secrets, "subprocess": subprocess,
-        "index": index, "time": time, "threading": threading, "uuid": uuid,
+        "index": index, "explicit_save": index.explicit_save, "time": time, "threading": threading, "uuid": uuid,
         "urlparse": urlparse, "os": SimpleNamespace(environ={}),
         "HOST": "127.0.0.1", "PORT": PORT, "TOKEN": "synthetic-test-token",
         "VERSION": "test", "DESKTOP_ROOT": output, "DATA_ROOT": tmp_path,
