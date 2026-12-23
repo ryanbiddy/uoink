@@ -606,7 +606,11 @@ class _FocusServer:
                     or request.get("v") != 2):
                 return _FAILED
             expires = request["expires"]
-            if type(expires) not in (float, int) or not 0 < expires - time.monotonic() <= _REPLY_WAIT_S:
+            # Add the wait to this clock reading exactly as the client did. Subtracting
+            # instead can round above the limit when both read the same clock tick,
+            # which refuses a fresh request and opens a second window.
+            now = time.monotonic()
+            if type(expires) not in (float, int) or not now < expires <= now + _REPLY_WAIT_S:
                 return _FAILED
             url = request["url"]
             if url is not None and (not _allowed_url(url) or len(url) > _MAX_URL):
