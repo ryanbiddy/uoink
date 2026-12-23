@@ -1371,11 +1371,15 @@ def add_monitored_playlist(args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(url, str) or not url.strip():
         return _err("playlist_url (string) is required")
     name = args.get("name")
-    interval = args.get("poll_interval_min") or 5
+    if name is not None and not isinstance(name, str):
+        return _err("name must be a string.", code="invalid_arguments")
+    interval = args.get("poll_interval_min")
+    if interval is not None and type(interval) is not int:
+        return _err("poll_interval_min must be an integer.", code="invalid_arguments")
     try:
         return _ok(playlist=_mp.add_playlist(
             server._get_index(), url.strip(),
-            name=name, poll_interval_min=int(interval),
+            name=name, poll_interval_min=interval or 5,
             normalize_playlist_url=server._normalize_playlist_url))
     except ValueError as e:
         return _err(str(e))

@@ -242,9 +242,10 @@ def _edit(db, row, sidecar, cues, action, payload):
             or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", label)):
         raise _Error("invalid_label", "Choose a label of 1 to 120 characters.")
     duration = sidecar.get("duration_seconds", sidecar.get("duration"))
-    if not _time(duration) or not duration:
-        duration = max((cue["end"] for cue in cues if "held_line" not in cue), default=0)
-    if end > duration:
+    # A feed can state a shorter length than the downloaded audio. A timed line
+    # proves the recording runs at least that long.
+    spoken = max((cue["end"] for cue in cues if "held_line" not in cue), default=0)
+    if end > (max(duration, spoken) if _time(duration) else spoken):
         raise _Error("invalid_range", "The range ends after the recording.")
     db.execute("INSERT INTO sponsor_reads(video_id,start_ms,end_ms,label,kind) VALUES(?,?,?,?,'manual') "
                "ON CONFLICT(video_id,start_ms,end_ms,kind) DO NOTHING", (*key, label.strip()))

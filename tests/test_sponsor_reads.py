@@ -83,6 +83,20 @@ def test_invalid_ranges_do_not_write(media, start, end):
     assert len(action(idx, "list")["ranges"]) == 1
 
 
+def test_a_timed_line_past_the_stated_length_can_be_tagged(media):
+    # Ads inserted into a podcast download make it longer than the feed says.
+    _, idx, path = media
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(dict(data, duration_seconds=11)), encoding="utf-8")
+    ad = action(idx, "suggest")["suggestions"][0]
+    assert (ad["start"], ad["end"]) == (12, 15)
+    assert action(idx, "add", start=12, end=15)["excluded_cues"] == 3
+    assert action(idx, "add", start=15, end=20.5)["code"] == "invalid_range"
+    path.write_text(json.dumps(dict(data, duration_seconds=30)), encoding="utf-8")
+    assert action(idx, "add", start=20, end=30)["ok"]
+    assert action(idx, "add", start=20, end=30.1)["code"] == "invalid_range"
+
+
 def test_bad_input_and_missing_or_deleted_item(media):
     _, idx, _ = media
     for kwargs in ({"label": "x"*121}, {"label": "\x00"}, {"item_id": "../outside"},
