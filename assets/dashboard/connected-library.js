@@ -323,6 +323,7 @@
         parts.push(phone(), computer());
       } else {
         parts.push(row(button("Check status", check, "ghost")));
+        if (status.phone && !pending) parts.push(phone(false));
       }
       const pause = paused || !on ? button("Resume sharing", () => change("resume", "Resuming…"))
         : button("Pause sharing", () => change("pause", "Pausing…"), "ghost");
@@ -341,7 +342,7 @@
       body.replaceChildren(...parts);
     }
 
-    function phone() {
+    function phone(on = true) {
       const section = group("", head("Phone"),
         sub("Read only. The phone can search, read and copy, but it can’t change shelves, notes, pins or hidden saves. It needs Tailscale signed in to the same network."));
       if (status.phone) {
@@ -350,8 +351,12 @@
             () => change("revoke_phone", "Removing the phone…", "Phone removed."), "Remove phone access", "Keep phone", remove));
         }, "ghost");
         remove.classList.add("connected-caution");
-        section.append(row(button("Pair a new phone", () => invite("phone")), remove),
-          sub("A new phone replaces this one when it connects."));
+        if (on) {
+          section.append(row(button("Pair a new phone", () => invite("phone")), remove),
+            sub("A new phone replaces this one when it connects."));
+        } else {
+          section.append(row(remove), sub("Resume sharing to pair a new phone."));
+        }
       } else {
         section.append(row(button("Pair a phone", () => invite("phone"))));
       }

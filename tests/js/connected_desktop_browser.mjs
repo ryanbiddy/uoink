@@ -157,6 +157,10 @@ function backend(only) {
       s.cfg = {}; s.last = {}; s.warning = null; s.warningCode = null;
       return { ...status(), archive: "my-edits-" + HERE + ".jsonl" };
     }
+    if (action === "revoke_phone") {
+      require_(Object.keys(s.cfg).length, "Connect this library first.", "disabled");
+      s.cfg.phone = null; s.invitation = null; return status();
+    }
     if (["search", "read", "edit"].includes(action)) {
       require_(Object.keys(s.cfg).length, "Connect this library first.", "disabled");
       if (action === "search") {
@@ -224,7 +228,6 @@ function backend(only) {
       s.cfg.peer = { address, id: PEER };
       return status();
     }
-    if (action === "revoke_phone") { s.cfg.phone = null; s.invitation = null; return status(); }
     if (action === "sync") { s.starting = true; s.refreshing = 2; return { requested: true }; }
     if (action === "media") {
       const d = docs[p.item_id];
@@ -445,6 +448,15 @@ try {
     await click("Pause sharing");
     await dialog.getByText("Sharing is paused").waitFor();
     assert.equal(be.cfg.peer.id, PEER);
+    // A lost phone can be removed without turning sharing back on.
+    assert.equal(await dialog.getByRole("button", { name: "Pair a new phone" }).count(), 0);
+    await click("Remove phone");
+    await click("Remove phone access");
+    await dialog.getByText("Phone removed.").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Remove phone" }).count(), 0);
+    assert.equal(be.cfg.phone, null);
+    assert.equal(be.cfg.paused, true);
+    be.cfg.phone = "f".repeat(64);
     await page.locator("#studyClose").click();
     await page.evaluate(() => navigateTo("#library"));
     await page.getByRole("button", { name: "Connected library", exact: true }).click();
