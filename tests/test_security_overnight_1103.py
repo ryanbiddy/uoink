@@ -105,6 +105,8 @@ def test_shipped_pins_clear_the_known_advisories():
     assert "$PILLOW_VERSION = '13.0.0'" in build
     # GHSA-6q48-6c7w-9gw2 (certifi emSign roots): fixed in 2026.10.18.
     assert _pin("requirements-installer-lock.txt", "certifi") >= (2026, 10, 18)
+    # filelock 4.2.12 has 30 advisories (GHSA-v72p-9mx4-gh3c and others): fixed in 4.3.0.
+    assert _pin("requirements-installer-lock.txt", "filelock") >= (4, 3, 0)
 
 
 def test_vulnerability_contact_uses_a_domain_with_mail():
