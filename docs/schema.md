@@ -446,8 +446,9 @@ pending -> running -> succeeded
 
 #### Retention Behavior
 
-- Queued yoink rows persist in `pending_yoinks` for auditing and historical log display in the extension.
-- Succeeded and failed rows are not automatically purged in Sprint 19 (future hardening in v2.1 will add capped/age-based pruning).
+- The daily trash pass drops succeeded and cancelled rows 30 days after they finished.
+- Failed rows are not dropped by age, because Activity still offers to retry them.
+- When the table holds 1,000 rows, adding one also drops the oldest finished rows that have no `source`.
 
 ## Indexes
 

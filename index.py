@@ -69,6 +69,8 @@ _PENDING_TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # pending_yoinks without bound. Live (pending / running) rows are never
 # evicted -- they're load-bearing for the retry worker.
 _PENDING_TABLE_CAP = 1000
+# Finished queue rows (saved or cancelled) are dropped after this many days.
+_PENDING_RETENTION_DAYS = 30
 
 # Shared with the server's in-memory Activity history.
 TERMINAL_JOB_RETENTION = 200
@@ -3732,6 +3734,15 @@ class Index:
         """The rows of every item still in the trash."""
         with self._lock:
             return [dict(row) for row in self._conn.execute("SELECT * FROM yoinks WHERE deleted_at IS NOT NULL")]
+
+    def prune_pending(self, now: datetime) -> int:
+        """Drop queue rows that finished more than 30 days ago. Failed rows
+        stay, because Activity still offers to retry them. Returns the count."""
+        cutoff = (now - timedelta(days=_PENDING_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+        with self.write_transaction() as db:
+            return db.execute(
+                "DELETE FROM pending_yoinks WHERE queue_status IN ('succeeded','cancelled') "
+                "AND coalesce(updated_at,queued_at)<?", (cutoff,)).rowcount
 
     # ---- rate-limit retry queue (Sprint 19 / C4) ------------------------
     def enqueue_pending_once(self, url: str, interval: int,

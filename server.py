@@ -19013,6 +19013,10 @@ def _start_trash_purge_thread() -> None:
                 _purge_trash()
             except Exception:
                 log.exception("trash purge pass crashed")
+            try:
+                _get_index().prune_pending(datetime.now())
+            except Exception:
+                log.exception("queue cleanup failed")
             time.sleep(_TRASH_PURGE_INTERVAL_SEC)
 
     threading.Thread(target=_runner, name="trash-purge", daemon=True).start()
