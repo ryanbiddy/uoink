@@ -69,6 +69,8 @@ _PENDING_TERMINAL_STATES = ("succeeded", "failed", "cancelled")
 # pending_yoinks without bound. Live (pending / running) rows are never
 # evicted -- they're load-bearing for the retry worker.
 _PENDING_TABLE_CAP = 1000
+# Finished queue rows (saved or cancelled) are dropped after this many days.
+_PENDING_RETENTION_DAYS = 30
 
 # Shared with the server's in-memory Activity history.
 TERMINAL_JOB_RETENTION = 200
@@ -134,6 +136,27 @@ _TERMINAL_JOB_STATES = ("completed", "failed", "cancelled")
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+_save_intent = threading.local()
+
+
+@contextmanager
+def explicit_save(asked_at: str | None = None):
+    """Mark this thread's saves as asked for by a person or their agent.
+
+    Such a save brings back an item that was in the trash when it was asked
+    for. Any other write (a followed source, an import, a repair) refreshes a
+    removed item and leaves it removed. A queue worker passes the time the row
+    was queued, so an item removed after that stays removed. The outermost
+    mark wins, because a worker saves through the same tools an agent calls."""
+    previous = getattr(_save_intent, "asked_at", None)
+    if previous is None:
+        _save_intent.asked_at = asked_at or _now_iso()
+    try:
+        yield
+    finally:
+        _save_intent.asked_at = previous
 
 
 # Capture paths disagree on yoinked_at: videos write local time with no zone
@@ -1833,6 +1856,10 @@ class Index:
                 f"ON CONFLICT(video_id) DO UPDATE SET {update_set}",
                 values,
             )
+            asked_at = None if rescanning else getattr(_save_intent, "asked_at", None)
+            restored = asked_at is not None and self._conn.execute(
+                "UPDATE yoinks SET deleted_at=NULL WHERE video_id=? AND deleted_at<=?",
+                (video_id, asked_at)).rowcount > 0
             # Migration 0038's indexed publish day, from the metadata. Checked,
             # not assumed: an index on an older schema has no such column.
             ready = getattr(self, "_published_day_ready", None)
@@ -1897,6 +1924,9 @@ class Index:
             self.sync_capture_shelves(video_id, root=record.get("_storage_root"))
         self._invalidate_library_sources([video_id])
         self._notify_source_changed(video_id)
+        if restored:
+            # The mirror dropped its copy when the item was removed.
+            self.library_service()._emit_mirror_event("restore", video_id=video_id)
 
     def published_day_sql(self, alias: str = "y") -> str:
         """SQL for a row's publish day: migration 0038's indexed column, or
@@ -1998,8 +2028,22 @@ class Index:
         return int(row[0]) if row else 0
 
     def delete_yoink(self, video_id: str) -> None:
-        """Delete a yoink and its citations (FK cascade) and FTS row."""
+        """Delete a yoink and everything derived from it.
+
+        Most item tables cascade. These do not: the FTS row, taxonomy,
+        item_opens and claims carry no foreign key, and an entity's mention
+        count has to be lowered before its mentions cascade away.
+
+        Histories and tombstones that name the item are kept on purpose:
+        engagement_events, the library_* and connected_* ledgers, source_items,
+        podcast_episodes and mobile_queue_events."""
         with self._lock, self._rollback_on_error():
+            self._conn.execute(
+                "UPDATE entities SET mention_count=MAX(0, mention_count - (SELECT COUNT(*) FROM entity_mentions m "
+                "WHERE m.entity_id=entities.entity_id AND m.video_id=?)) WHERE entity_id IN "
+                "(SELECT entity_id FROM entity_mentions WHERE video_id=?)", (video_id, video_id))
+            for table in ("taxonomy", "item_opens", "claims"):
+                self._conn.execute(f"DELETE FROM {table} WHERE video_id=?", (video_id,))
             self._conn.execute("DELETE FROM yoinks WHERE video_id=?", (video_id,))
             self._conn.execute("DELETE FROM yoinks_fts WHERE video_id=?", (video_id,))
             self._conn.commit()
@@ -3685,6 +3729,20 @@ class Index:
                 "WHERE deleted_at IS NOT NULL AND deleted_at < ?", (cutoff,)
             ).fetchall()
         return [r["video_id"] for r in rows]
+
+    def deleted_yoinks(self) -> list[dict]:
+        """The rows of every item still in the trash."""
+        with self._lock:
+            return [dict(row) for row in self._conn.execute("SELECT * FROM yoinks WHERE deleted_at IS NOT NULL")]
+
+    def prune_pending(self, now: datetime) -> int:
+        """Drop queue rows that finished more than 30 days ago. Failed rows
+        stay, because Activity still offers to retry them. Returns the count."""
+        cutoff = (now - timedelta(days=_PENDING_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+        with self.write_transaction() as db:
+            return db.execute(
+                "DELETE FROM pending_yoinks WHERE queue_status IN ('succeeded','cancelled') "
+                "AND coalesce(updated_at,queued_at)<?", (cutoff,)).rowcount
 
     # ---- rate-limit retry queue (Sprint 19 / C4) ------------------------
     def enqueue_pending_once(self, url: str, interval: int,

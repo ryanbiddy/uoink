@@ -1959,7 +1959,9 @@ Re-capturing a failed or cancelled pick replaces its reservation. ETA assumes se
 work: 0.5–1 minute per captioned source and 10–15 minutes per audio hour for ASR.
 For unknown durations, ETA assumes 75 minutes of audio from the 15-minute reserve.
 
-Other skips are `unknown_key`, `not_capturable` and `podcast_capture_later`.
+Other skips are `unknown_key`, `not_capturable`, `podcast_capture_later` and
+`removed_from_library`. The last one applies to `top`: a video the user removed
+is captured again only when `keys` names it.
 The video worker requires video files and screenshots, so direct podcast audio
 enclosures are deferred. Podcast pages without audio URLs are not capturable.
 After a research capture saves captions without a caption refusal or ASR fallback,

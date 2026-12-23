@@ -7421,7 +7421,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     if name in SHELF_SAVE_TOOLS and isinstance(arguments, dict):
         import shelf_router
         scope = shelf_router.capture_hints(getattr(_backend, "DATA_ROOT", None), arguments.get("url"))
-    with scope:
+    asked = nullcontext()
+    if name in SINGLE_SAVE_TOOLS or name == "episode_to_corpus":
+        from index import explicit_save
+        asked = explicit_save()
+    with scope, asked:
         result = _dispatch_tool(name, arguments, origin=origin, session_hash=session_hash)
         if name in SINGLE_SAVE_TOOLS:
             return _single_save_result(name, arguments if isinstance(arguments, dict) else {}, result)

@@ -15163,7 +15163,7 @@
       listImportEl("listImportStatus").textContent = (data.message || "") +
         (listImportState.truncated ? " Staged the first 5,000 items." : "");
       const videos = Array.isArray(data.videos) ? data.videos : [];
-      const shown = videos.slice(0, 8).map((v) => `<li><span>${htmlEscape(v.title || (v.kind === "post" ? v.url : `YouTube video ${v.video_id}`))}</span>${v.in_library ? `<span class="list-import-chip">in your library</span>` : ""}</li>`);
+      const shown = videos.slice(0, 8).map((v) => `<li><span>${htmlEscape(v.title || (v.kind === "post" ? v.url : `YouTube video ${v.video_id}`))}</span>${v.in_library || v.removed ? `<span class="list-import-chip">${v.removed ? "you removed this" : "in your library"}</span>` : ""}</li>`);
       if (videos.length > 8) shown.push(`<li><span>and ${videos.length - 8} more</span></li>`);
       listImportEl("listImportPreview").innerHTML = shown.join("");
       const credit = listImportEl("listImportCredit");

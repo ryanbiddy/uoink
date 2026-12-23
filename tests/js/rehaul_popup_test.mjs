@@ -725,6 +725,19 @@ const groups = {
     assert.match(env.clipboard[0], /ONE/); assert.doesNotMatch(env.clipboard[0], /TWO/);
     assert.equal(env.store.local.pending_picker, undefined);
     assert.ok(env.el("open-library"));
+
+    // The clipboard copy embeds a few of the saved screenshots. Unticking one
+    // must drop that image, not the one at the same position in the full list.
+    const shots = Array.from({ length: 10 }, (_, i) => `Screenshot at 0:${i}0`);
+    const capped = await popupEnv({ store: { local: { pending_picker: { title: "Long", folder: "/fixture/long",
+      yoink_md: shots.map((alt, i) => `![${alt}](/fixture/shot_${i}.jpg)`).join("\n"),
+      corpus_md_paste: [0, 3, 6, 9].map(i => `![${shots[i]}](data:image/jpeg;base64,IMG${i})`).join("\n"),
+    } }, sync: {}, session: {} } });
+    const picker = capped.el("pending-picker");
+    const labels = [...picker.querySelectorAll("label")];
+    assert.deepEqual(labels.map(l => l.textContent), [0, 3, 6, 9].map(i => shots[i]));
+    labels[1].querySelector("input").checked = false; picker.querySelector("button").click(); await settle();
+    assert.deepEqual(capped.clipboard[0].match(/IMG\d/g), ["IMG0", "IMG6", "IMG9"]);
   },
   async sessions() {
     let active = null; const calls = [];
