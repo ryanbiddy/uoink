@@ -156,3 +156,33 @@ def test_invite_expires_and_never_becomes_a_bearer_for_content(linked, monkeypat
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 700)
     assert proxy.request(A, "/api/claim", {"kind":"phone"}, token)[0] == 403
+
+
+@pytest.mark.parametrize("reason", ["not_paired", "private_only", "paused"])
+def test_a_peer_refusal_never_reads_as_a_lost_phone_pairing(machines, linked, monkeypatch, reason):
+    a, b, proxy = linked
+    (capture(machines[1]) / "thumbnail.jpg").write_bytes(b"picture")
+    link = a.manage("invite", {"kind": "computer"})["link"]
+    b.manage("join", {"link": link, "confirm": True})
+    b.sync()
+    a.sync()
+    invite = a.manage("invite", {"kind": "phone"})["link"]
+    token = proxy.request(A, "/api/claim", {"kind": "phone"}, urlsplit(invite).fragment)[1]["token"]
+    medium = a.catalog.read(VIDEO)["media"][0]
+    wanted = {"item_id": VIDEO, "device": medium["device"], "key": medium["key"], "offset": 0}
+    assert proxy.request(A, "/api/media", wanted, token)[0] == 200
+    if reason == "not_paired":
+        # The other computer starts over. This one still holds its old key.
+        b.manage("disable", {"confirm": True})
+        b.manage("enable", {"address": B, "confirm": True})
+    else:
+        def refuse(*args):
+            raise LinkError("Refused", reason)
+        monkeypatch.setattr(a, "_send", refuse)
+    status, reply = proxy.request(A, "/api/media", wanted, token)
+    assert (status, reply["code"]) == (400, "peer_offline")
+    assert proxy.request(A, "/api/read", {"item_id": VIDEO}, token)[0] == 200
+    # The desktop owner still sees the actual reason.
+    with pytest.raises(LinkError) as caught:
+        a.manage("media", wanted)
+    assert caught.value.code == reason

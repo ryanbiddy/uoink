@@ -559,7 +559,14 @@ class Service:
         if action == "read":
             return self.catalog.read(data.get("item_id"))
         if action == "media":
-            return self._medium(data, local_only=computer)
+            try:
+                return self._medium(data, local_only=computer)
+            except LinkError as error:
+                # These describe this computer's link to its peer. The reader's own
+                # key was accepted above, and a phone erases its copies on not_paired.
+                if error.code in ("not_paired", "private_only", "paused"):
+                    raise LinkError("Cannot reach the other computer.", "peer_offline") from None
+                raise
         require(computer and action == "changes", *_DENIED)
         return {"changes": self.catalog.changes(data.get("cursor")), "device": self.catalog.device}
 
