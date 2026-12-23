@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import socket
 import sys
@@ -41,6 +42,7 @@ class FakeWindow:
         self.events.loaded.set()
         self.calls = []
         self.queued = []
+        self.posted = threading.Event()
         self.gui_threads = []
         self.show_delay = show_delay
         self.show_error = show_error
@@ -65,6 +67,7 @@ class FakeWindow:
     def post(self, callback):
         if self.show_delay:
             self.queued.append(callback)
+            self.posted.set()
         else:
             thread = threading.Thread(target=callback, name="mock-winforms")
             self.gui_threads.append(thread)
@@ -148,6 +151,82 @@ class FakeApi:
 
     def close(self, handle):
         self.calls.append(("close", handle))
+
+
+class MemoryPipeApi(FakeApi):
+    """Both ends of one message pipe in memory, for the real client and listener."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listening = threading.Event()
+        self.connected = threading.Event()
+        self.inbox = {"client": queue.Queue(), "server": queue.Queue()}
+
+    @property
+    def activations(self):
+        return [call for call in self.calls if call[0] == "activate"]
+
+    def create_server(self, pipe):
+        self.listening.set()
+        return "server"
+
+    def accept(self, handle, stop):
+        while not stop.is_set():
+            if self.connected.wait(0.01):
+                return True
+        return False
+
+    def connect(self, pipe, wait_s):
+        if not self.listening.wait(wait_s):
+            return None
+        self.connected.set()
+        return "client"
+
+    def send(self, handle, data, timeout_s=2.0):
+        self.inbox["server" if handle == "client" else "client"].put(data)
+
+    def recv(self, handle, timeout_s):
+        try:
+            return self.inbox[handle].get(timeout=timeout_s)
+        except queue.Empty:
+            return None
+
+    def linger(self, handle, timeout_s):
+        self.recv(handle, timeout_s)
+
+    def disconnect(self, handle):
+        self.connected.clear()
+
+    def close(self, handle):
+        super().close(handle)
+        if handle == "client":
+            self.inbox["server"].put(None)  # A closed pipe ends the other side's read.
+
+
+class HeldClock:
+    """The dashboard module's time. It stands still from hold() until advance()."""
+
+    sleep = staticmethod(time.sleep)
+    time = staticmethod(time.time)
+
+    def __init__(self):
+        self.now = None
+
+    def monotonic(self):
+        return time.monotonic() if self.now is None else self.now
+
+    def hold(self, now):
+        self.now = now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+
+# Uptimes in seconds. Adding 0.3 rounds up at 2048.5 and down at 1024.5; adding
+# 5.0 rounds up at 4091.002, where the sum crosses a power of two.
+ROUNDS_UP = 2048.5
+ROUNDS_DOWN = 1024.5
+ROUNDS_UP_DEFAULT_WAIT = 4091.002
 
 
 def _run_main(monkeypatch, api_factory, argv=(), platform="win32", broken=None):
@@ -434,6 +513,31 @@ def test_listener_only_opens_its_own_dashboard_address(url):
     assert server.window.calls == []
 
 
+@pytest.mark.parametrize("wait_s, now", [
+    (0.3, ROUNDS_UP), (0.3, ROUNDS_DOWN), (dash._REPLY_WAIT_S, ROUNDS_UP_DEFAULT_WAIT)])
+def test_listener_accepts_a_request_read_in_the_same_clock_tick(monkeypatch, wait_s, now):
+    # Windows' monotonic clock moves in steps of about 16 ms, so the listener
+    # often reads the very value the client added its reply wait to.
+    clock = HeldClock()
+    clock.hold(now)
+    monkeypatch.setattr(dash, "time", clock)
+    monkeypatch.setattr(dash, "_REPLY_WAIT_S", wait_s)
+    request = {"uoink": "dashboard-focus", "v": 2, "url": None, "expires": now + wait_s}
+    assert json.loads(_server().answer(json.dumps(request).encode())) == {"ok": True, "hwnd": 777}
+
+
+@pytest.mark.parametrize("offset", [0.0, -0.001, 0.301, 60.0])
+def test_listener_refuses_an_expired_or_too_distant_deadline(monkeypatch, offset):
+    clock = HeldClock()
+    clock.hold(ROUNDS_UP)
+    monkeypatch.setattr(dash, "time", clock)
+    monkeypatch.setattr(dash, "_REPLY_WAIT_S", 0.3)
+    server = _server()
+    request = {"uoink": "dashboard-focus", "v": 2, "url": None, "expires": ROUNDS_UP + offset}
+    assert server.answer(json.dumps(request).encode()) == dash._FAILED
+    assert server.window.calls == [] and server.api.calls == []
+
+
 @pytest.mark.parametrize("raw", [None, b"", b"not json", b"[]", b'{"uoink": "other"}', b"\xff"])
 def test_listener_refuses_requests_it_does_not_understand(raw):
     server = _server()
@@ -571,10 +675,22 @@ def test_real_pipe_without_a_listener_fails_fast():
     assert time.monotonic() - started < 1.0
 
 
-@WIN_ONLY
-def test_real_pipe_hung_window_times_out_and_falls_back(monkeypatch):
+@pytest.mark.parametrize("held_at", [ROUNDS_UP, ROUNDS_DOWN])
+@pytest.mark.parametrize("api_type", [MemoryPipeApi, pytest.param(RealPipeApi, marks=WIN_ONLY)])
+def test_real_pipe_hung_window_times_out_and_falls_back(monkeypatch, api_type, held_at):
     monkeypatch.setattr(dash, "_REPLY_WAIT_S", 0.3)
-    api = RealPipeApi()
+    clock = HeldClock()
+    monkeypatch.setattr(dash, "time", clock)
+    api = api_type()
+    server_pid = api.server_pid
+
+    def hold_clock_once_connected(pipe):
+        # From here a slow machine cannot use up the deadline before the
+        # listener queues the request. Both sides still really wait 0.3 s.
+        clock.hold(held_at)
+        return server_pid(pipe)
+
+    monkeypatch.setattr(api, "server_pid", hold_clock_once_connected)
     name = _unique_name()
     window = FakeWindow(show_delay=1.5)
     server = dash._FocusServer(api, name, window)
@@ -583,9 +699,12 @@ def test_real_pipe_hung_window_times_out_and_falls_back(monkeypatch):
         started = time.monotonic()
         assert dash._hand_off(api, name, dash._dashboard_url() + '#activity', 3.0) is False
         assert time.monotonic() - started < 1.4
+        # The client can give up before the listener thread has had its turn.
+        assert window.posted.wait(5)
         assert len(window.queued) == 1
-        time.sleep(0.1)  # The GUI resumes after the client has already fallen back.
+        clock.advance(0.4)  # The GUI resumes after the client has already fallen back.
         window.drain_gui()
+        assert len(window.gui_threads) == 1 and not window.gui_threads[0].is_alive()
         assert window.calls == [] and api.activations == []
     finally:
         server.stop.set()
