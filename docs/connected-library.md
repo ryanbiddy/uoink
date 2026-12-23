@@ -157,6 +157,30 @@ If you want to start over, **Archive edits and start sharing** writes recovered
 edits to `connected/my-edits-recovered-<id>.jsonl`, clears those old copies
 and starts a new pairing. The archive can include edits from both computers.
 
+## Restoring a backup
+
+You can put an older `index.db` back on a paired computer without pairing again.
+Changes made after the restore reach the other computer, even if it still runs
+3.21.0. Uoink numbers each change from the computer's clock, so a new change
+always comes after the ones the other computer has already read.
+
+If the restored computer made changes with 3.21.0 or with a clock that was
+behind, the other computer may have skipped them. When the other computer asks
+for changes past the end of the restored history, the restored computer first
+reads everything it missed. Then it sends its shelves, pins, notes, Hide choices
+and saves again. Its restored version of a save, pin, note or Hide choice
+replaces a later version the other computer had read from it.
+
+- An older backup doesn't count as a delete. The other computer keeps copies and
+  edits that the backup doesn't have. They don't return to the restored computer.
+- The other computer's own saves, shelves and edits stay as they are.
+- Uoink can't detect a restore if the new history had already passed the old
+  position before the update or before the clock was corrected. If changes are
+  still missing, disconnect both computers and pair again.
+- A phone asks for each save directly, so it doesn't have a position to correct.
+  If you open a kept save that the restored computer no longer has, the phone
+  removes its offline copy.
+
 ## When something fails
 
 | Message | What to do |
@@ -167,4 +191,4 @@ and starts a new pairing. The archive can include edits from both computers.
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
 | Uoink couldn't read the other computer's changes | Check that both computers have the latest Uoink, then choose Update now. |
-| The other computer needs to pair again | Disconnect on both computers and pair again. |
+| The other computer needs to pair again | Update Uoink on both computers. If the message stays, disconnect on both computers and pair again. |

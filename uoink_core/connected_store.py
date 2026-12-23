@@ -1,7 +1,9 @@
 """Two-device library. Only explicitly selected source fields cross the wire.
 
 Each author keeps the last operation for each field. A sequence number is
-never reused. 'observed' records the opposite author's high water mark at
+never reused, even after index.db goes back to a backup: numbers follow the
+clock, so they pass every number the peer already holds. 3.21.0 counted from
+1 and can read these numbers. 'observed' records the opposite author's high water mark at
 edit time. This lets a removal cover only adds already seen, and makes a
 concurrent change independent of clocks and the order of delivery.
 """
@@ -12,6 +14,7 @@ import json
 import re
 import secrets
 import threading
+import time
 
 import library_lookup
 import library_pack
@@ -24,6 +27,8 @@ from uoink_core.connected_text import (
 )
 
 _MAX_SEQ = 2**53 - 1
+_COUNTED = 2**40  # Milliseconds passed this in 2004. Lower numbers came from 3.21.0.
+_MAX_FLOOR = 2**52  # A peer's number can't use up the ones this computer needs.
 _MAX_BATCH = 9 * 1024**2
 
 
@@ -62,9 +67,13 @@ def _maxseq(db, actor=None, other_than=None):
     return row[0] or 0
 
 
-def _write(db, actor, item_id, field, value):
+def _now():
+    return min(int(time.time() * 1000), _MAX_FLOOR)
+
+
+def _write(db, actor, item_id, field, value, floor=0):
     _check(field, value)
-    seq = _maxseq(db, actor) + 1
+    seq = max(_maxseq(db, actor), floor, _now()) + 1
     db.execute("INSERT OR REPLACE INTO connected_events VALUES(?,?,?,?,?,?)",
                (actor, seq, item_id, field, _maxseq(db, other_than=actor), encode(value)))
 
@@ -148,6 +157,8 @@ class Catalog:
         self.idx, self.root, self.roots, self.device = idx, root, roots, device
         self.reader = LibraryReader(None, data_root=root)
         self._scan = threading.Lock()
+        self._floor = 0  # The highest number of ours that the peer is known to hold.
+        self._resend = False
 
     def cursor(self, actor):
         with self.idx._lock:
@@ -167,10 +178,38 @@ class Catalog:
                 used += size
                 event["value"] = json.loads(event["value"])
                 changes.append(event)
+            if not changes and _maxseq(self.idx._conn, self.device) < cursor < _MAX_FLOOR:
+                # The peer holds later changes than this index, which must be a
+                # restored backup. Edits made since then can sit below the
+                # cursor if they were counted, or stamped by a clock that is behind.
+                self._floor = max(self._floor, cursor)
+                self._resend = self._resend or cursor < _COUNTED or cursor >= _now()
         return changes
 
-    def apply(self, sender, changes):
-        """Validate the entire page before advancing the durable cursor."""
+    def resend(self):
+        """Give this computer's changes new numbers after a restore, so the peer reads them.
+
+        Call after applying everything the peer has. A change the peer already
+        answered keeps its number, or a removed shelf or pin would come back.
+        """
+        if not self._resend:
+            return
+        with self.idx.write_transaction() as db:
+            seq = max(_maxseq(db, self.device), self._floor, _now())
+            for row in db.execute(
+                    "SELECT seq FROM connected_events mine WHERE actor=? AND NOT EXISTS ("
+                    "SELECT 1 FROM connected_events peer WHERE peer.item_id=mine.item_id AND peer.field=mine.field "
+                    "AND peer.actor<>mine.actor AND peer.observed>=mine.seq) ORDER BY seq", (self.device,)).fetchall():
+                seq += 1
+                db.execute("UPDATE connected_events SET seq=? WHERE actor=? AND seq=?", (seq, self.device, row[0]))
+        self._resend = False
+
+    def apply(self, sender, changes, *, restored=False):
+        """Validate the entire page before advancing the durable cursor.
+
+        The peer can only have observed numbers this index issued. Pass restored
+        when the index went back to a backup and no longer has all of them.
+        """
         require(device_id(sender) and sender != self.device)
         require(isinstance(changes, list) and len(changes) <= 128)
         if not changes:
@@ -187,17 +226,20 @@ class Catalog:
                                    (sender, self.device)).fetchone(), "Disconnect the previous computer first.")
             known = _maxseq(db, sender)
             local = _maxseq(db, self.device)
-            changed = set()
+            changed, floor = set(), self._floor
             for ev in changes:
                 if ev["seq"] <= known:
                     continue
-                require(ev["observed"] <= local, "The other computer needs to pair again.", "sync_reset")
+                require(ev["observed"] <= local or restored and ev["observed"] < _MAX_FLOOR,
+                        "The other computer needs to pair again.", "sync_reset")
+                floor = max(floor, ev["observed"])
                 item = ev["item_id"]
                 db.execute("INSERT OR REPLACE INTO connected_events VALUES(?,?,?,?,?,?)",
                            (sender, ev["seq"], item, ev["field"], ev["observed"], encode(ev["value"])))
                 changed.add(item)
             for item in changed:
                 _project(db, item)
+        self._floor = floor
 
     @staticmethod
     def leftovers(idx):
@@ -322,7 +364,7 @@ class Catalog:
             require(item and (operation == "restore" or not item["hidden"]), "That save is unavailable.", "item_missing")
             if operation in ("change_note", "remove_note"):
                 require(any(n["id"] == field[5:] for n in item["notes"]))
-            _write(db, self.device, key, field, value)
+            _write(db, self.device, key, field, value, self._floor)
             db.execute("INSERT OR IGNORE INTO connected_edits VALUES(?,?)", (key, field))
             _project(db, key)
         return {"item_id": key, "updated": True}
@@ -384,7 +426,7 @@ class Catalog:
             if not current or row != dict(current):
                 return False  # Changed under us. Try again on the next pass.
             def update(field, value):
-                _write(db, self.device, key, field, value)
+                _write(db, self.device, key, field, value, self._floor)
             if sig != old.get("signature") or old.get("removed"):
                 update("source", data)
             old_shelves, old_pins = json.loads(old.get("shelves", "{}")), json.loads(old.get("pins", "{}"))
@@ -402,6 +444,6 @@ class Catalog:
     def _remove(self, key):
         with self.idx.write_transaction() as db:
             # Only the explicit Hide action may hide the peer's own capture.
-            _write(db, self.device, key, "source", None)
+            _write(db, self.device, key, "source", None, self._floor)
             db.execute("UPDATE connected_scans SET removed=1 WHERE item_id=?", (key,))
             _project(db, key)

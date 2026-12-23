@@ -593,11 +593,22 @@ class Service:
                             peer = self._cfg["peer"]
                         if not page["changes"]:
                             result["online"] = True
+                            with self._lock:
+                                if stop.is_set() or self._cfg.get("peer") != peer:
+                                    return {"cancelled": True}
+                                catalog.resend()
                             break
                         with self._lock:
                             if stop.is_set() or self._cfg.get("peer") != peer:
                                 return {"cancelled": True}
-                            catalog.apply(peer["id"], page["changes"])
+                            try:
+                                catalog.apply(peer["id"], page["changes"])
+                            except LinkError as exc:
+                                if exc.code != "sync_reset":
+                                    raise
+                                # This index went back to a backup. The peer
+                                # had seen changes that are no longer in it.
+                                catalog.apply(peer["id"], page["changes"], restored=True)
                         require(catalog.cursor(peer["id"]) > cursor)
                         result["received"] += len(page["changes"])
                     else:
