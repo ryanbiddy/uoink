@@ -6,6 +6,7 @@ Run with the isolated profile documented in PHASE4-ACCEPTANCE-2026-09-08.md.
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 import sys
 import hashlib
 import json
@@ -25,6 +26,12 @@ from tests.phase4_fixtures import (
     MockClock, arm_mirror_timeout_at_boundary, build_test_card, make_disposable_index,
     parse_fenced_document, seed_shelf, seed_yoink_item,
 )
+
+
+# Setup and success-path syncs do real file I/O through a helper process. A slow
+# Windows runner can need more than the shipped two seconds for that, so only
+# the tests of the deadline itself pass a small budget_s.
+SETUP_BUDGET_S = 30.0
 
 
 @pytest.fixture
@@ -49,6 +56,7 @@ def env(tmp_path_factory):
     delivery = mirror.Mirror(
         idx, reader, store, data_root=root / "d", consent=consent,
         enabled=True, clock=clock.monotonic, wall_clock=clock.wall)
+    delivery.resync = partial(delivery.resync, budget_s=SETUP_BUDGET_S)
     obj = SimpleNamespace(root=root, idx=idx, clock=clock, reader=reader,
                           store=store, vault=vault, mirror=delivery)
     yield obj
@@ -59,13 +67,29 @@ def item_file(env, vid="a"):
     return env.vault / mirror.MIRROR_ROOT / mirror.item_relpath(vid)
 
 
-def export(env, *ids, budget_s=mirror.DEFAULT_BUDGET_S):
+def export(env, *ids, budget_s=SETUP_BUDGET_S):
     for vid in ids or ("a",):
         env.mirror.on_committed_event("capture", video_id=vid)
     result = env.mirror.resync(budget_s=budget_s)
     assert result["ok"], result
     for vid in ids or ("a",):
         assert item_file(env, vid).is_file(), result
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="library_mirror_unavailable_macos: gate covered in test_mac_capabilities.py")
+def test_only_deadline_tests_sync_on_a_small_budget(env, monkeypatch):
+    budgets = []
+
+    def record(*, max_files, budget_s):
+        budgets.append(budget_s)
+        return {"ok": False}
+
+    monkeypatch.setattr(env.mirror, "_resync_locked", record)
+    with pytest.raises(AssertionError):
+        export(env)  # The recorded sync writes nothing, so the helper must still fail.
+    env.mirror.resync()
+    env.mirror.resync(budget_s=0.1)
+    assert budgets == [SETUP_BUDGET_S, SETUP_BUDGET_S, 0.1]
 
 
 def mutate_clip(env, vid="a"):
