@@ -59,10 +59,10 @@ DENO_BLOCK = """\
 - **Use:** yt-dlp runs YouTube's player code in Deno to read the video's format
   list. Deno runs that code in its sandbox, with no file or network access.
   Uoink downloads nothing at runtime for this.
-- **yt-dlp-ejs 0.8.0** (https://github.com/yt-dlp/ejs) is the pip package that
+- **yt-dlp-ejs 0.9.0** (https://github.com/yt-dlp/ejs) is the pip package that
   holds the scripts yt-dlp hands to Deno. Its own code is under the Unlicense.
   The wheel also bundles meriyah (ISC) and astring (MIT). The
-  [complete notices](third-party-notices/yt-dlp-ejs-0.8.0-LICENSES.txt) are the
+  [complete notices](third-party-notices/yt-dlp-ejs-0.9.0-LICENSES.txt) are the
   wheel's LICENSE file plus the notice header of its `lib.min.js`, unchanged.
 """
 

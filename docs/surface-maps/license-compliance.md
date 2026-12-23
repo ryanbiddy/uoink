@@ -51,7 +51,7 @@ enforces this on every build.
 Windows now bundles `deno.exe` (MIT) in `bin`, the Mac app bundles `Helpers/deno` (same licence file), and the pip graph adds
 `yt-dlp-ejs` (Unlicense, with ISC and MIT parts inside its wheel). The license
 texts are `third-party-notices/deno-2.9.8-MIT-LICENSE.txt` and
-`third-party-notices/yt-dlp-ejs-0.8.0-LICENSES.txt`. `build.ps1` pins their
+`third-party-notices/yt-dlp-ejs-0.9.0-LICENSES.txt`. `build.ps1` pins their
 SHA-256 and `gen_third_party_notices.py` carries the `DENO_BLOCK` entry.
 
 ### 3. THIRD-PARTY-NOTICES.md, generated

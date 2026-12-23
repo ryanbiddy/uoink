@@ -146,8 +146,8 @@ The 3.18.1 inventory starts with the 3.18.0 installer. Updated entries use the s
 | uvicorn | 0.54.0 | BSD-3-Clause | https://uvicorn.dev/ |
 | whisperx | 3.8.6 | BSD-2-Clause | https://github.com/m-bain/whisperx |
 | yarl | 1.25.1 | Apache-2.0 | https://github.com/aio-libs/yarl |
-| yt-dlp | 2026.10.26 | Unlicense | https://github.com/yt-dlp/yt-dlp |
-| yt-dlp-ejs | 0.8.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
+| yt-dlp | 2026.12.06 | Unlicense | https://github.com/yt-dlp/yt-dlp |
+| yt-dlp-ejs | 0.9.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
 
 ## Supplemental upstream notices
 
@@ -227,10 +227,10 @@ the upstream JavaScript implementation. See the
 - **Use:** yt-dlp runs YouTube's player code in Deno to read the video's format
   list. Deno runs that code in its sandbox, with no file or network access.
   Uoink downloads nothing at runtime for this.
-- **yt-dlp-ejs 0.8.0** (https://github.com/yt-dlp/ejs) is the pip package that
+- **yt-dlp-ejs 0.9.0** (https://github.com/yt-dlp/ejs) is the pip package that
   holds the scripts yt-dlp hands to Deno. Its own code is under the Unlicense.
   The wheel also bundles meriyah (ISC) and astring (MIT). The
-  [complete notices](third-party-notices/yt-dlp-ejs-0.8.0-LICENSES.txt) are the
+  [complete notices](third-party-notices/yt-dlp-ejs-0.9.0-LICENSES.txt) are the
   wheel's LICENSE file plus the notice header of its `lib.min.js`, unchanged.
 
 
