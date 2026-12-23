@@ -449,6 +449,8 @@ def test_stdio_usage_failures_preserve_responses_and_connection_counts(monkeypat
 
     monkeypatch.setattr(usage, "count", count)
     monkeypatch.setattr(usage, "mcp_call", call)
+    # Searches in earlier tests share this process's 30-a-minute limit.
+    monkeypatch.setattr(tools.TOOL_REGISTRY["search_uoinks"].rate_limiter, "_calls", [])
 
     async def connection():
         incoming, reads = anyio.create_memory_object_stream(0)
