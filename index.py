@@ -1998,8 +1998,22 @@ class Index:
         return int(row[0]) if row else 0
 
     def delete_yoink(self, video_id: str) -> None:
-        """Delete a yoink and its citations (FK cascade) and FTS row."""
+        """Delete a yoink and everything derived from it.
+
+        Most item tables cascade. These do not: the FTS row, taxonomy,
+        item_opens and claims carry no foreign key, and an entity's mention
+        count has to be lowered before its mentions cascade away.
+
+        Histories and tombstones that name the item are kept on purpose:
+        engagement_events, the library_* and connected_* ledgers, source_items,
+        podcast_episodes and mobile_queue_events."""
         with self._lock, self._rollback_on_error():
+            self._conn.execute(
+                "UPDATE entities SET mention_count=MAX(0, mention_count - (SELECT COUNT(*) FROM entity_mentions m "
+                "WHERE m.entity_id=entities.entity_id AND m.video_id=?)) WHERE entity_id IN "
+                "(SELECT entity_id FROM entity_mentions WHERE video_id=?)", (video_id, video_id))
+            for table in ("taxonomy", "item_opens", "claims"):
+                self._conn.execute(f"DELETE FROM {table} WHERE video_id=?", (video_id,))
             self._conn.execute("DELETE FROM yoinks WHERE video_id=?", (video_id,))
             self._conn.execute("DELETE FROM yoinks_fts WHERE video_id=?", (video_id,))
             self._conn.commit()
