@@ -94,5 +94,5 @@ Uoink this page in, and the page text goes only to the local helper.
 **Deno, yt-dlp-ejs and qrcode-generator.** These are described in
 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). Their license files in this
 folder: [Deno 2.9.8 MIT license](deno-2.9.8-MIT-LICENSE.txt),
-[yt-dlp-ejs 0.8.0 notices](yt-dlp-ejs-0.8.0-LICENSES.txt) and
+[yt-dlp-ejs 0.9.0 notices](yt-dlp-ejs-0.9.0-LICENSES.txt) and
 [qrcode-generator 1.4.4 MIT license](qrcode-generator-1.4.4-MIT-LICENSE.txt).

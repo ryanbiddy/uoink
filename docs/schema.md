@@ -389,7 +389,13 @@ Purge behavior:
 - A daemon trash-purge thread runs once at helper startup, then every 24 hours.
 - Rows whose `deleted_at` is older than 30 days are hard-deleted.
 - The helper removes the trash folder and calls `index.delete_yoink(video_id)`.
-- Foreign-key cascades clear `citations`, `entity_mentions`, and `taxonomy_corrections`; the helper also removes the standalone `yoinks_fts` row.
+- Foreign-key cascades clear `citations`, `entity_mentions`, `taxonomy_corrections` and the other item tables. `delete_yoink` also removes the rows without a foreign key: `yoinks_fts`, `taxonomy`, `item_opens` and `claims`.
+- Reading history, assignment ledgers and followed-source tombstones that name the item are kept. Tombstones stop a followed source from saving it again.
+
+Saving a removed item again:
+
+- A save a person or their agent asks for clears `deleted_at`. The old copy stays in `_yoink-trash/` until 30 days after the removal.
+- Followed sources, playlist jobs, list imports, repairs and queue rows added before the removal leave the item removed.
 
 ### Sprint 19 - Rate-limit queue (migration 0005)
 
@@ -440,8 +446,9 @@ pending -> running -> succeeded
 
 #### Retention Behavior
 
-- Queued yoink rows persist in `pending_yoinks` for auditing and historical log display in the extension.
-- Succeeded and failed rows are not automatically purged in Sprint 19 (future hardening in v2.1 will add capped/age-based pruning).
+- The daily trash pass drops succeeded and cancelled rows 30 days after they finished.
+- Failed rows are not dropped by age, because Activity still offers to retry them.
+- When the table holds 1,000 rows, adding one also drops the oldest finished rows that have no `source`.
 
 ## Indexes
 

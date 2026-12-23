@@ -1371,11 +1371,15 @@ def add_monitored_playlist(args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(url, str) or not url.strip():
         return _err("playlist_url (string) is required")
     name = args.get("name")
-    interval = args.get("poll_interval_min") or 5
+    if name is not None and not isinstance(name, str):
+        return _err("name must be a string.", code="invalid_arguments")
+    interval = args.get("poll_interval_min")
+    if interval is not None and type(interval) is not int:
+        return _err("poll_interval_min must be an integer.", code="invalid_arguments")
     try:
         return _ok(playlist=_mp.add_playlist(
             server._get_index(), url.strip(),
-            name=name, poll_interval_min=int(interval),
+            name=name, poll_interval_min=interval or 5,
             normalize_playlist_url=server._normalize_playlist_url))
     except ValueError as e:
         return _err(str(e))
@@ -7421,7 +7425,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None = None, *,
     if name in SHELF_SAVE_TOOLS and isinstance(arguments, dict):
         import shelf_router
         scope = shelf_router.capture_hints(getattr(_backend, "DATA_ROOT", None), arguments.get("url"))
-    with scope:
+    asked = nullcontext()
+    if name in SINGLE_SAVE_TOOLS or name == "episode_to_corpus":
+        from index import explicit_save
+        asked = explicit_save()
+    with scope, asked:
         result = _dispatch_tool(name, arguments, origin=origin, session_hash=session_hash)
         if name in SINGLE_SAVE_TOOLS:
             return _single_save_result(name, arguments if isinstance(arguments, dict) else {}, result)

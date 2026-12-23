@@ -64,6 +64,15 @@ def test_digest_is_distinct_from_readiness(study):
     assert dispatch("coverage", shelf="Missing")["total"] == 0
 
 
+def test_a_video_id_that_resembles_a_key_is_still_counted(study):
+    put(study, "sk-Ab3dEf9h", [cue("Thick ice")])
+    put(study, "two", [cue("Red sky")])
+    assert dispatch("coverage")["total"] == 2
+    review = dispatch("coverage", covered_ids="sk-Ab3dEf9h")
+    assert review["counts"]["represented"] == 1 and review["outside"] == 0
+    assert not dispatch("coverage", covered_ids="sk-Ab3dEf9hAb3dEf9hAb3dEf9h")["ok"]
+
+
 def test_run_uses_receipts_not_candidates_or_dropped_claims(study):
     run = research.create_run(server.DATA_ROOT, {"question": "What did the team record?"})
     for item in ("a", "b", "c", "d", "e"):

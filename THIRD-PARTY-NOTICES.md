@@ -31,7 +31,7 @@ The 3.18.1 inventory starts with the 3.18.0 installer. Updated entries use the s
 | defusedxml | 0.7.1 | Python Software Foundation License | https://github.com/tiran/defusedxml |
 | einops | 0.8.2 | MIT License | https://github.com/arogozhnikov/einops |
 | faster-whisper | 1.2.1 | MIT License | https://github.com/SYSTRAN/faster-whisper |
-| filelock | 4.2.12 | MIT | https://github.com/tox-dev/filelock |
+| filelock | 4.3.0 | MIT | https://github.com/tox-dev/filelock |
 | flatbuffers | 25.12.19 | Apache Software License | https://google.github.io/flatbuffers/ |
 | fonttools | 4.63.0 | MIT | http://github.com/fonttools/fonttools |
 | frozenlist | 1.8.0 | Apache-2.0 | https://github.com/aio-libs/frozenlist |
@@ -146,8 +146,8 @@ The 3.18.1 inventory starts with the 3.18.0 installer. Updated entries use the s
 | uvicorn | 0.54.0 | BSD-3-Clause | https://uvicorn.dev/ |
 | whisperx | 3.8.6 | BSD-2-Clause | https://github.com/m-bain/whisperx |
 | yarl | 1.25.1 | Apache-2.0 | https://github.com/aio-libs/yarl |
-| yt-dlp | 2026.10.26 | Unlicense | https://github.com/yt-dlp/yt-dlp |
-| yt-dlp-ejs | 0.8.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
+| yt-dlp | 2026.12.06 | Unlicense | https://github.com/yt-dlp/yt-dlp |
+| yt-dlp-ejs | 0.9.0 | Unlicense AND MIT AND ISC | https://github.com/yt-dlp/ejs |
 
 ## Supplemental upstream notices
 
@@ -227,10 +227,10 @@ the upstream JavaScript implementation. See the
 - **Use:** yt-dlp runs YouTube's player code in Deno to read the video's format
   list. Deno runs that code in its sandbox, with no file or network access.
   Uoink downloads nothing at runtime for this.
-- **yt-dlp-ejs 0.8.0** (https://github.com/yt-dlp/ejs) is the pip package that
+- **yt-dlp-ejs 0.9.0** (https://github.com/yt-dlp/ejs) is the pip package that
   holds the scripts yt-dlp hands to Deno. Its own code is under the Unlicense.
   The wheel also bundles meriyah (ISC) and astring (MIT). The
-  [complete notices](third-party-notices/yt-dlp-ejs-0.8.0-LICENSES.txt) are the
+  [complete notices](third-party-notices/yt-dlp-ejs-0.9.0-LICENSES.txt) are the
   wheel's LICENSE file plus the notice header of its `lib.min.js`, unchanged.
 
 

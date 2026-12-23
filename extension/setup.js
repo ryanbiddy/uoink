@@ -36,7 +36,8 @@ function scrollBehavior() {
 
 async function showStoreInstall() {
   const url = await globalThis.UoinkStore?.load();
-  if (!url) return;
+  // The store's own copy has nothing to add.
+  if (!url || url.endsWith("/" + chrome.runtime.id)) return;
   $("store-install-link").href = url;
   $("store-install").hidden = false;
 }

@@ -101,7 +101,7 @@ class LinkModal extends Modal {
 	}
 
 	onOpen() {
-		this.setTitle("Uoink a link");
+		this.titleEl.setText("Uoink a link");
 		let value = this.initial;
 		const submit = () => {
 			const url = asHttpUrl(value);

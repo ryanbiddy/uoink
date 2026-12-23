@@ -127,7 +127,9 @@ After 30 days, the helper hard-deletes expired trash:
 - The trash folder is removed from disk.
 - The `yoinks` row is deleted from `index.db`.
 - Related rows cascade out of `citations`, `entity_mentions`, and `taxonomy_corrections`.
-- The standalone FTS row is removed by the index helper.
+- The index helper removes the rows that do not cascade: full-text search, hook taxonomy, last-opened time and extracted claims.
+
+If you save the same link again before then, the item comes back with the new copy. The old copy stays in the trash until its 30 days are up. Followed sources, playlists and list imports do not bring back something you deleted.
 
 The purge runs once at helper startup and then every 24 hours while the helper is running.
 

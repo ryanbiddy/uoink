@@ -21,7 +21,7 @@ def test_installer_lock_is_complete_and_exact() -> None:
     locked = verify.read_lock(LOCK)
 
     assert len(locked) >= 100
-    assert locked["yt-dlp"] == "2026.10.26"
+    assert locked["yt-dlp"] == "2026.12.06"
     assert locked["pillow"] == "13.0.0"
     assert locked["mcp"] == "2.3.0"
     assert locked["mcp-types"] == "2.3.0"
@@ -188,7 +188,7 @@ def test_sdk2_hash_rows_and_version_constraint_export(tmp_path):
         "httpx2": "f05c13aade4c45dbf1c9060647a1058f0acad62398fad96e741269edb33d46f5",
         "httpcore2": "16051ae2a42f776007543f32de9349a317b23d2cbb4e1456b4bac0e88b87419a",
         "truststore": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
-        "yt-dlp-ejs": "79300e5fca7f937a1eeede11f0456862c1b41107ce1d726871e0207424f4bdb4",
+        "yt-dlp-ejs": "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b",
         "nltk": "769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51",
     }
     destination = tmp_path / "constraints.txt"

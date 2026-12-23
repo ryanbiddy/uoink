@@ -143,11 +143,11 @@ $FFMPEG_SHARED_VERSION = 'n7.1.5'
 $FFMPEG_SHARED_URL = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-win64-lgpl-shared-7.1.zip'
 $FFMPEG_SHARED_SHA256 = '0f376f96fb38554ccefb1b2ae9c7c6a7b351f0e60a372b38262c320e8392c5d0'
 # yt-dlp pip pin -- bump after compatibility-testing a new release.
-$YTDLP_VERSION  = '2026.10.26'
+$YTDLP_VERSION  = '2026.12.06'
 # yt-dlp-ejs holds the scripts yt-dlp runs to solve YouTube's player challenges.
 # It must equal the version in yt-dlp's pyproject.toml (the `default` extra) at
 # the tag above, or yt-dlp ignores it. Bump the two together.
-$YTDLP_EJS_VERSION = '0.8.0'
+$YTDLP_EJS_VERSION = '0.9.0'
 # Deno is the JavaScript runtime yt-dlp runs those scripts in. It runs them in
 # its sandbox, with no file or network access. Official denoland/deno release,
 # MIT. The zip holds only deno.exe. The SHA-256 below is from the release's own
@@ -672,7 +672,7 @@ $noticePins = @{
     'antlr4-python3-runtime-4.9.3-LICENSE.txt' = 'b1b379fcaf3219593a4c433feb1b35c780bed23fafaae440b1ae2771a9521e3a'
     'proxy-tools-0.1.0-UPSTREAM-LICENSE.txt' = 'a428fb8a2e762af3eb0a6edbbb88e9b42ccfee80fd9b423958bcacf9b9abbfe4'
     'deno-2.9.8-MIT-LICENSE.txt' = 'f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588'
-    'yt-dlp-ejs-0.8.0-LICENSES.txt' = 'fa363489f159111e612b36c6e82677f8693ae8cdf7ab644160dbd0059bcf2880'
+    'yt-dlp-ejs-0.9.0-LICENSES.txt' = '02459d9d5f62ec1fb44a52286b08c7326554008640a0046ed1bcdf598ffdaf81'
     'defuddle-0.19.6-MIT-LICENSE.txt' = 'c63e6774d9c9da3de01428e0809080c4758de3636c8e9e6fe51525c9ab4cd092'
 }
 $noticeLock = @(Get-Content -LiteralPath $InstallerLock | ForEach-Object { $_.Trim() })
@@ -691,7 +691,7 @@ foreach ($noticeRelative in @('THIRD-PARTY-NOTICES.md', 'third-party-notices\REA
         'third-party-notices\antlr4-python3-runtime-4.9.3-LICENSE.txt',
         'third-party-notices\proxy-tools-0.1.0-UPSTREAM-LICENSE.txt',
         'third-party-notices\deno-2.9.8-MIT-LICENSE.txt',
-        'third-party-notices\yt-dlp-ejs-0.8.0-LICENSES.txt',
+        'third-party-notices\yt-dlp-ejs-0.9.0-LICENSES.txt',
         'third-party-notices\scrapecreators-social-media-research-skills-MIT-LICENSE.txt',
         'third-party-notices\mozilla-readability-APACHE-2.0.txt',
         'third-party-notices\qrcode-generator-1.4.4-MIT-LICENSE.txt',

@@ -1023,9 +1023,11 @@ def fetch_source(spec: dict, *, offset: int, limit: int,
 # ---------------------------------------------------------------------------
 
 def build_preview(spec: dict, batch: dict, *, offset: int, limit: int,
-                  in_library: Callable[[str], bool], data_root: Path | None = None) -> dict:
+                  in_library: Callable[[str], bool], removed: Callable[[str], bool] | None = None,
+                  data_root: Path | None = None) -> dict:
     items = []
     already = 0
+    left_out = 0
     registry = load_registry(data_root)["items"] if data_root is not None else {}
     captured_ids = {key for key, row in registry.items()
                     if row.get("kind") == "post" and row.get("status") == "captured"}
@@ -1041,12 +1043,15 @@ def build_preview(spec: dict, batch: dict, *, offset: int, limit: int,
             have = have or it["video_id"] in captured_ids or it["item_key"] in captured_keys
         already += int(have)
         items.append({**it, "in_library": have})
+        if not have and removed is not None and removed(it["video_id"]):
+            items[-1]["removed"] = True
+            left_out += 1
     found = len(items)
     total = batch.get("total")
     end = offset + found
     has_more = (total is not None and end < total) or (total is None and found >= limit)
     kind = batch.get("source", spec["kind"])
-    new_count = found - already
+    new_count = found - already - left_out
     return {
         "ok": True,
         "source": {
@@ -1061,16 +1066,17 @@ def build_preview(spec: dict, batch: dict, *, offset: int, limit: int,
         "total": total,
         "found": found,
         "already": already,
+        "removed": left_out,
         "new": new_count,
         "has_more": bool(has_more and found > 0),
         "next_offset": end if (has_more and found > 0) else None,
-        "message": preview_message(found, already, total=total, offset=offset,
+        "message": preview_message(found, already, left_out, total=total, offset=offset,
                                    noun="post" if kind in (SOURCE_X_BOOKMARKS, SOURCE_REDDIT_SAVED) else "video"),
         "videos": items,
     }
 
 
-def preview_message(found: int, already: int, *, total: int | None = None,
+def preview_message(found: int, already: int, removed: int = 0, *, total: int | None = None,
                     offset: int = 0, noun: str = "video") -> str:
     if found == 0:
         return f"Found no {noun}s in this list." if offset == 0 else f"No more {noun}s in this list."
@@ -1080,6 +1086,8 @@ def preview_message(found: int, already: int, *, total: int | None = None,
         text += f" ({offset + 1}-{offset + found} of {total})"
     if already:
         text += f", {already} already in your library"
+    if removed:
+        text += f", {removed} you removed from your library"
     return text + "."
 
 

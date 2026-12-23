@@ -54,7 +54,9 @@ def _require(condition, message="Check the review fields and try again.", code="
 
 
 def _item_id(value):
-    return isinstance(value, str) and _ID.fullmatch(value) and not script_check.sensitive(value)
+    # A YouTube ID can start with a prefix used by API keys. It is still a save.
+    return isinstance(value, str) and _ID.fullmatch(value) and (
+        len(value) == 11 or not script_check.sensitive(value))
 
 
 def _shelves(payload):

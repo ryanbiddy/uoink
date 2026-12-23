@@ -1338,7 +1338,7 @@ Rows older than the 30-day retention window are hard-deleted:
 - The matching `_yoink-trash/` folder is removed.
 - The `yoinks` row is deleted.
 - Foreign-key cascades remove related `citations`, `entity_mentions`, and `taxonomy_corrections` rows.
-- The standalone `yoinks_fts` row is removed by `index.delete_yoink(video_id)`.
+- `index.delete_yoink(video_id)` also removes the `yoinks_fts`, `taxonomy`, `item_opens` and `claims` rows, which have no foreign key.
 
 There is no public "purge now" endpoint in Sprint 18.
 

@@ -214,7 +214,7 @@ def make_sheet(media, frames, *, run, ffmpeg, cancel_event, check_cancel):
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 with Image.open(frame) as image:
                     tiles.append((row, ImageOps.pad(image.convert("RGB"), (320, 180))))
-            except (OSError, subprocess.CalledProcessError):
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 # Near the end of a video even a successful seek can yield no JPEG.
                 continue
         check_cancel(cancel_event)

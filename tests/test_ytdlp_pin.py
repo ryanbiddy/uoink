@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = "2026.10.26"
+EXPECTED = "2026.12.06"
 
 
 def _required_match(path: Path, pattern: str) -> str:
@@ -27,7 +27,8 @@ def test_ytdlp_build_pins_match_current_stable():
 
     assert windows == EXPECTED
     assert linux == EXPECTED
-    # Wheel metadata normalizes zero-padded release components.
+    # Some wheels record "2026.7.4" and others "2026.12.06". The lock must copy the
+    # wheel's spelling: verify_installer_lock.py compares it with the install as text.
     assert tuple(map(int, macos.split("."))) == tuple(map(int, EXPECTED.split(".")))
     # The mac builder now installs the qualified wheel graph from this lock.
     qualification = (ROOT / "scripts/mac/qualify_deps.py").read_text(encoding="utf-8")

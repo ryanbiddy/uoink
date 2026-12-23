@@ -25,6 +25,12 @@ for (const storeUrl of ['', url]) {
     assert.equal(context.UoinkStore.url({...config, chrome_web_store_url: bad}), '');
   }
 
+  // The copy installed from the store never offers itself.
+  context.chrome.runtime.id = id;
+  elements['store-install'].hidden = true;
+  await vm.runInContext('showStoreInstall()', context);
+  assert.equal(elements['store-install'].hidden, true);
+
   const view = await openSplash({store:storeUrl});
   assert.equal(view.el('unpacked').hidden, Boolean(storeUrl));
   if (storeUrl) {

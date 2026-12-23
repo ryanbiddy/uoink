@@ -26,6 +26,7 @@ import ast
 import builtins
 from contextlib import nullcontext
 import copy
+import functools
 import hashlib
 import importlib
 import json
@@ -1424,6 +1425,16 @@ def test_phase6_stale_citation_and_delete_refusals(sandbox):
         assert _rows(conn, table, deleted.item["video_id"]) == []
 
 
+@functools.lru_cache(maxsize=8)
+def _function_nodes(source):
+    """Function definitions by name. Callers copy a node before changing it."""
+    found = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.setdefault(node.name, []).append(node)
+    return found
+
+
 def _function(path, name, namespace):
     """Execute one function definition with injected globals, never its module.
 
@@ -1431,8 +1442,7 @@ def _function(path, name, namespace):
     singleton initialization and resident-worker startup. Assertions target the
     production function body, not a copied implementation in this test.
     """
-    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-    nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
+    nodes = _function_nodes((ROOT / path).read_text(encoding="utf-8")).get(name, [])
     assert len(nodes) == 1, (path, name)
     node = copy.deepcopy(nodes[0])
     node.decorator_list = []

@@ -89,7 +89,7 @@ def test_ejs_matches_the_lock_hash_line():
 
 def test_license_files_are_pinned_and_shipped():
     folder = ROOT / "third-party-notices"
-    for name in ("deno-2.9.8-MIT-LICENSE.txt", "yt-dlp-ejs-0.8.0-LICENSES.txt"):
+    for name in ("deno-2.9.8-MIT-LICENSE.txt", "yt-dlp-ejs-0.9.0-LICENSES.txt"):
         digest = hashlib.sha256((folder / name).read_bytes()).hexdigest()
         assert f"'{name}' = '{digest}'" in BUILD
         assert f"'third-party-notices\\{name}'" in BUILD
