@@ -16,6 +16,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   check for saved links and watch playlists. The MCP server offers 100 tools by default,
   42 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`.
 
+### Changed
+
+- Setup, the README and the Sources page offer the Chrome Web Store listing first.
+  Loading the bundled extension stays available under Advanced.
+- Video capture uses yt-dlp 2026.12.06 (was 2026.10.26) with yt-dlp-ejs 0.9.0.
+- The installer updates filelock to 4.3.0, which fixes published security advisories.
+- The relay uses redis-py 8.2.1.
+- Saved and cancelled queue rows are dropped after 30 days. Failed rows stay so you can retry them.
+
+### Fixed
+
+- Saving a link you removed brings the item back instead of leaving it hidden. List imports
+  and ranked research picks leave removed videos out and say so.
+- The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
+- Unticking a screenshot in the popup picker removes that screenshot from the copy, not a different one.
+- Paired computers keep syncing after one restores an older `index.db`. New edits reach the
+  other computer, even if it still runs 3.21.0.
+- A paired phone keeps its access and offline copies when the second computer refuses a file request.
+- You can tag sponsor reads in lines past a podcast feed's stated length.
+- Coverage counts videos whose IDs start with `sk-`.
+- Highlights saves skip a frame that times out instead of failing.
+- `add_monitored_playlist` refuses names and intervals of the wrong type.
+- The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
+
 ## [3.21.0] - 2026-12-15
 
 ### Added
