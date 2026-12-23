@@ -45,7 +45,7 @@ Routes consumed:
 
 The Sources tab opens with the headline, three learning links, then the `.get-extension` card, then `#sourceMap`.
 
-`.get-extension` (id `#getExtensionCard`) is the in-app path to the browser button (UX-07). It carries:
+`.get-extension` (id `#getExtensionCard`) is the in-app path to the browser button (UX-07). It opens with **Add to Chrome**, which matches `chrome_web_store_url` in `extension/store-config.json`. **Advanced: load the bundled extension** carries:
 
 - An `Open extension folder` button with `data-open-extension`. The delegated click handler calls `GET /open-extension`, which reveals `%LOCALAPPDATA%\Uoink\extension` in the OS file manager so the user can point `Load unpacked` at a folder they can see.
 - A three-step load-unpacked list (extensions page, Developer mode, Load unpacked) whose copy matches the site `/install` steps for Chrome, Edge, and Brave.

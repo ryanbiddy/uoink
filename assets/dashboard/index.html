@@ -2279,6 +2279,15 @@
       color: var(--cream);
     }
 
+    .get-extension-bundled > summary {
+      min-height: 44px;
+      padding-block: 12px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .get-extension-bundled > .get-extension-head { margin-bottom: 14px; }
+
     .get-extension-note {
       margin: 0;
       color: var(--dim);
@@ -6958,8 +6967,15 @@
               <div>
                 <div class="eyebrow">Browser button</div>
                 <h2>Get the extension</h2>
-                <p>The Uoink button lives in a browser extension you load once. It's already on this machine at <code id="extensionPathText">%LOCALAPPDATA%\Uoink\extension</code>.</p>
+                <p>Add the Uoink button from the Chrome Web Store, then pin it from the puzzle-piece Extensions icon. Chrome keeps it up to date. Keep the Uoink app running to save.</p>
               </div>
+              <a class="button" id="extensionStoreLink" href="https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi" data-product-link target="_blank" rel="noopener noreferrer">Add to Chrome</a>
+            </div>
+            <p class="get-extension-note">Uoink is tested in Chrome. Other Chromium browsers may work.</p>
+            <details class="get-extension-bundled">
+              <summary>Advanced: load the bundled extension</summary>
+            <div class="get-extension-head">
+              <p>A copy is already on this machine at <code id="extensionPathText">%LOCALAPPDATA%\Uoink\extension</code>. Use one copy of Uoink at a time.</p>
               <button class="button" type="button" data-open-extension>Open extension folder</button>
             </div>
             <ol class="get-extension-steps">
@@ -6969,8 +6985,7 @@
               <li id="extensionMacPickerHint" hidden>On a Mac that folder is inside the hidden Library. In the <strong>Load unpacked</strong> window press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>G</kbd>, paste the path the button copied, press Return, then click <strong>Select</strong>.</li>
               <li>Click the puzzle-piece Extensions icon in the toolbar and pin <strong>Uoink</strong>, so the Uoink button stays visible.</li>
             </ol>
-            <p class="get-extension-note">Uoink is tested in Chrome. Other Chromium browsers may work.</p>
-            <p class="get-extension-note">Chrome Web Store review is still pending, so you load it unpacked for now.</p>
+            </details>
           </div>
           <div class="source-map-heading">
             <h2>Capture now</h2>
@@ -8525,6 +8540,7 @@
         "https://github.com/ryanbiddy/uoink/releases",
         "https://github.com/ryanbiddy/uoink/issues",
         "https://github.com/ryanbiddy/uoink/blob/main/docs/relay.md",
+        "https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi",
         "https://claude.ai/new",
         "https://claude.ai/download",
         "https://youtube.com/",

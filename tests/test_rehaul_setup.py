@@ -1,5 +1,6 @@
 ﻿"""Install / verify / first capture contracts. Browser and helper I/O are stubbed."""
 from pathlib import Path
+import json
 import re
 import subprocess
 
@@ -20,6 +21,12 @@ def test_dashboard_extension_steps_use_first_run_browser_and_finish_with_pin():
         'Click <strong>Load unpacked</strong> and pick the <code>extension</code> folder that just opened.',
         'Click the puzzle-piece Extensions icon in the toolbar and pin <strong>Uoink</strong>, so the Uoink button stays visible.',
     ]
+    # Loading the bundled copy is the fallback, folded under the store link.
+    assert card.index('id="extensionStoreLink"') < card.index("<details") < card.index('<ol class="get-extension-steps">')
+    assert "review is still pending" not in card
+    store = json.loads((ROOT / "extension/store-config.json").read_text(encoding="utf-8"))["chrome_web_store_url"]
+    assert store and f'id="extensionStoreLink" href="{store}" data-product-link' in card
+    assert f'"{store}",' in DASHBOARD.split("function isProductUrl(target)", 1)[1].split("];", 1)[0]
     support = "Uoink is tested in Chrome. Other Chromium browsers may work."
     assert support in card
     assert "Chrome, Edge, Brave, Arc or Comet" in (ROOT / "assets/splash/index.html").read_text(encoding="utf-8")
