@@ -1183,13 +1183,18 @@ async function refreshPicker() {
   if (!payload) return;
   const details = element("details", "picker");
   details.appendChild(element("summary", "", `Choose screenshots: ${payload.title || "Capture"}`));
-  const shots = [...String(payload.yoink_md || "").matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)].filter(m => !m[2].startsWith("data:"));
+  // The clipboard copy can embed fewer screenshots than were saved, so list the
+  // ones it holds and take only their thumbnails from the full Markdown.
+  const source = payload.corpus_md_paste || payload.yoink_md || "";
+  const files = new Map([...String(payload.yoink_md || "").matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)]
+    .filter(m => !m[2].startsWith("data:")).map(m => [m[1], m[2]]));
+  const shots = [...source.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)];
   const choices = shots.map((shot, i) => {
     const label = element("label", "picker-choice");
     const check = document.createElement("input"); check.type = "checkbox"; check.checked = true;
     const img = document.createElement("img"); img.width = 64; img.height = 40; img.alt = "";
     label.append(check, img, document.createTextNode(shot[1] || `Screenshot ${i + 1}`)); details.appendChild(label);
-    STC.getScreenshotThumbnail(shot[2]).then(src => {
+    if (files.has(shot[1])) STC.getScreenshotThumbnail(files.get(shot[1])).then(src => {
       if (pickerPayload !== payload || closed) { if (src.startsWith("blob:")) URL.revokeObjectURL(src); return; }
       if (src.startsWith("blob:")) pickerUrls.push(src); img.src = src;
     }).catch(() => {});
@@ -1199,7 +1204,6 @@ async function refreshPicker() {
   copy.addEventListener("click", async () => {
     copy.disabled = true;
     let i = 0;
-    const source = payload.corpus_md_paste || payload.yoink_md || "";
     const selected = source.replace(/!\[[^\]]*\]\([^)]+\)/g, match => choices[i++]?.checked === false ? "" : match);
     if (await writeClipboardText(selected)) {
       // A new capture may have arrived while the clipboard was writing.
