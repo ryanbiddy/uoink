@@ -3,20 +3,20 @@
 # engine and pinned base model bundled by the Windows installer.
 # Podcast diarization uses optional WhisperX: install.sh --with-whisperx adds
 # requirements-linux-whisperx.txt (CPU torch from https://download.pytorch.org/whl/cpu).
-mcp==2.3.0
-mcp-types==2.3.0
-httpx2==2.16.2
-httpcore2==2.16.2
+mcp==2.4.0
+mcp-types==2.4.0
+httpx2==2.18.1
+httpcore2==2.18.1
 truststore==0.10.5
-yt-dlp==2026.12.06
+yt-dlp==2026.12.12
 yt-dlp-ejs==0.9.0
 Pillow==13.0.0
-PyYAML==6.0.3
+PyYAML==6.0.5
 faster-whisper==1.2.1
 # The bundled model uses these decoders and model loaders.
-av==18.0.0
-ctranslate2==4.8.1
-numpy==2.4.6
-onnxruntime==1.27.0
-huggingface_hub==0.36.2
-tokenizers==0.22.2
+av==19.1.0
+ctranslate2==4.9.4
+numpy==2.5.5
+onnxruntime==1.32.0
+huggingface_hub==2.8.0
+tokenizers==1.0.0
