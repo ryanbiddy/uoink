@@ -834,6 +834,11 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
             if replacement_total > budget:
                 skipped.append({"key": key, "reason": "asr_budget"})
                 continue
+            if args.get("keys") is None and not reuse and (index.get_yoink(video_id) or {}).get("deleted_at"):
+                # The ranking chose this one. Only a named pick brings back
+                # something the user removed.
+                skipped.append({"key": key, "reason": "removed_from_library"})
+                continue
             url = list_imports.watch_url(video_id)
             if reuse:
                 pending_id, inserted = pending["pending_id"], False

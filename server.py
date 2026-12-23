@@ -104,6 +104,7 @@ import yt_extract  # noqa: E402
 from yt_extract import slugify, fmt_time  # noqa: E402
 import moments  # noqa: E402
 import index  # noqa: E402  -- local SQLite library-index module
+from index import explicit_save  # noqa: E402
 import _platform  # noqa: E402  -- cross-platform path / OS helpers
 import migrate_install  # noqa: E402  -- one-time Yoink->Uoink install migration
 import channels  # noqa: E402  -- v2.5 P3 your-channel registry + recognition
@@ -18918,8 +18919,9 @@ def _remove_pending_brief_purge(video_id: str) -> None:
 def _purge_trash() -> int:
     """One trash-purge pass: hard-delete every soft-deleted yoink past the
     30-day retention window -- both its _yoink-trash/ folder and its index
-    row (the FK cascade then clears its citations, entity_mentions, and
-    taxonomy_corrections). Returns the number purged."""
+    row with everything derived from it (see Index.delete_yoink). Then drops
+    old trash folders left behind by items that were saved again. Returns the
+    number of items purged."""
     try:
         idx = _get_index()
         stale = idx.prune_trash(datetime.now())
@@ -18969,7 +18971,32 @@ def _purge_trash() -> int:
             log.exception("trash purge: failed to purge %s", video_id)
     if purged:
         log.info("trash purge: hard-removed %d expired yoink(s)", purged)
+    try:
+        _purge_superseded_trash(idx)
+    except Exception:
+        log.exception("trash purge: could not clear old trash folders")
     return purged
+
+
+_TRASH_FOLDER_RE = re.compile(r"__deleted-(\d{4}-\d\d-\d\dT\d{6})$")
+
+
+def _purge_superseded_trash(idx) -> None:
+    """Saving a removed item again brings its row back but leaves the old copy
+    in the trash. Drop such a copy 30 days after the removal, like any other."""
+    root = _trash_root()
+    if not root.is_dir():
+        return
+    cutoff = _fs_safe_ts((datetime.now() - timedelta(days=index._TRASH_RETENTION_DAYS)).isoformat(timespec="seconds"))
+    expired = [folder for folder in root.glob("*/*")
+               if (match := _TRASH_FOLDER_RE.search(folder.name)) and match[1] < cutoff
+               and folder.is_dir() and not folder.is_symlink() and not folder.parent.is_symlink()]
+    if not expired:
+        return
+    held = {_trash_folder_for(row) for row in idx.deleted_yoinks()}
+    for folder in expired:
+        if checked_path(DESKTOP_ROOT, folder) not in held:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def _start_trash_purge_thread() -> None:
@@ -19130,7 +19157,8 @@ def _retry_pending_one(source_class=None) -> bool:
                 timing["pending_id"] = pending_id
                 timing["session_id"] = row.get("session_id")
                 timing["cancel_event"] = cancel_event
-                ok = capture_queue.settle(sys.modules[__name__], idx, row)
+                with explicit_save(row["queued_at"]):
+                    ok = capture_queue.settle(sys.modules[__name__], idx, row)
                 if timing["admitted"] and not timing["refused"] and idx.pending_status(pending_id) == "succeeded":
                     _get_youtube_pacer().clean_save()
                 return ok
@@ -19222,12 +19250,13 @@ def _retry_pending_one(source_class=None) -> bool:
                         current_phase = phase
 
                     _raise_if_cancelled(cancel_event)
-                    result = _run_extraction(url, interval, folder,
-                                             metadata=metadata, topic=topic,
-                                             long_video_mode=long_video_mode,
-                                             phase_callback=phase_cb, pending_id=pending_id,
-                                             cancel_event=cancel_event,
-                                             **({"source_type": SOURCE_TYPE_SHORT_VIDEO} if short_url else {}))
+                    with explicit_save(row["queued_at"]):
+                        result = _run_extraction(url, interval, folder,
+                                                 metadata=metadata, topic=topic,
+                                                 long_video_mode=long_video_mode,
+                                                 phase_callback=phase_cb, pending_id=pending_id,
+                                                 cancel_event=cancel_event,
+                                                 **({"source_type": SOURCE_TYPE_SHORT_VIDEO} if short_url else {}))
             except BaseException as e:
                 import capture_queue
                 if cancel_event.is_set():
@@ -20501,9 +20530,11 @@ def _serve_capture(handler, method, body):
     if not isinstance(body, dict):
         return method(body)
     from contextlib import nullcontext
+    from index import explicit_save
     import shelf_router
     requested = body.get("shelf")
-    with shelf_router.capture_hints(DATA_ROOT, body.get("url")) if requested else nullcontext():
+    with (shelf_router.capture_hints(DATA_ROOT, body.get("url")) if requested else nullcontext(),
+          explicit_save()):
         status, reply = _handler_reply(handler, method, body)
         if reply.get("ok") and not reply.get("queued"):
             idx = _get_index()
@@ -20985,6 +21016,11 @@ def _list_import_in_library(video_id: str) -> bool:
     return bool(row and not row.get("deleted_at"))
 
 
+def _list_import_removed(video_id: str) -> bool:
+    row = _get_index().get_yoink(video_id)
+    return bool(row and row.get("deleted_at"))
+
+
 def _list_import_preview(text, offset=0, limit=list_imports.DEFAULT_LIMIT) -> dict:
     """Read one batch of a list source and mark what the library has.
     Raises list_imports.ImportListError with a user-facing message."""
@@ -20994,7 +21030,8 @@ def _list_import_preview(text, offset=0, limit=list_imports.DEFAULT_LIMIT) -> di
     batch = list_imports.fetch_source(
         spec, offset=off, limit=lim, data_root=DATA_ROOT, ytdlp_playlist=_list_import_ytdlp)
     return list_imports.build_preview(
-        spec, batch, offset=off, limit=lim, in_library=_list_import_in_library, data_root=DATA_ROOT)
+        spec, batch, offset=off, limit=lim, in_library=_list_import_in_library,
+        removed=_list_import_removed, data_root=DATA_ROOT)
 
 
 def _list_import_start(text, offset=0, limit=list_imports.DEFAULT_LIMIT, *,
@@ -21004,7 +21041,13 @@ def _list_import_start(text, offset=0, limit=list_imports.DEFAULT_LIMIT, *,
     idx = _get_index()
     queued: list[dict] = []
     skipped = 0
+    removed = 0
     for item in preview["videos"]:
+        if item.get("removed"):
+            # A list names everything on it, so it is not a request to bring
+            # back one item the user removed.
+            removed += 1
+            continue
         if item.get("in_library"):
             skipped += 1
             continue
@@ -21034,6 +21077,8 @@ def _list_import_start(text, offset=0, limit=list_imports.DEFAULT_LIMIT, *,
         parts.append(f"{waiting} already waiting in the queue")
     if skipped:
         parts.append(f"{skipped} already in your library")
+    if removed:
+        parts.append(f"left out {removed} you removed from your library")
     message = ", ".join(parts) + "."
     if queued:
         message += " They capture one at a time in the background."
@@ -28589,7 +28634,8 @@ class Handler(BaseHTTPRequestHandler):
             with capture_queue.capture_scope(interactive=True):
                 return _serve_capture(self, self._handle_extract_any, body)
         if bare.startswith("/yoinks/") and bare.endswith("/reyoink"):
-            return self._handle_reyoink(bare)
+            with explicit_save():
+                return self._handle_reyoink(bare)
         if bare.startswith("/library/transcript-backfill/"):
             action = bare[len("/library/transcript-backfill/"):]
             return self._handle_transcript_backfill(action if "/" not in action else "", body)
@@ -28694,7 +28740,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_session_start(body)
         if bare == "/session/add":
             import capture_queue
-            with capture_queue.capture_scope(interactive=True):
+            with capture_queue.capture_scope(interactive=True), explicit_save():
                 return self._handle_session_add(body)
         if bare == "/session/close":
             return self._handle_session_close(body)
@@ -28770,7 +28816,8 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/podcasts/episodes/transcribe":
             return self._handle_podcasts_episode_transcribe(body)
         if bare == "/podcasts/episodes/to-corpus":
-            return self._handle_podcasts_episode_to_corpus(body)
+            with explicit_save():
+                return self._handle_podcasts_episode_to_corpus(body)
         if bare == "/suggestions/podcasts/refresh":
             return self._handle_podcast_suggestions_refresh(body)
         if bare == "/suggestions/podcasts/dismiss":
@@ -28810,7 +28857,8 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/detect":
             return self._handle_detect()
         if bare == "/extract/page/dom":
-            return self._handle_extract_page_dom(body)
+            with explicit_save():
+                return self._handle_extract_page_dom(body)
         if bare == "/extract/page/allowlist":
             return self._handle_page_allowlist_modify(body)
 
