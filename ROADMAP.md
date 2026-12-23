@@ -2,17 +2,17 @@
 
 What's shipped is in [CHANGELOG.md](./CHANGELOG.md). This page covers what comes next. Plans change, so treat it as direction, not a promise.
 
-## Next: 3.19.0, the first five minutes
+## Next
 
-Saving and searching work well once Uoink is set up. Getting there is the hard part, so the next release is about setup:
+No theme has been chosen for the release after 3.21.0. Changes already merged are under Unreleased in the changelog.
 
-- **A real "connected" check.** The setup screen confirms the browser button can reach the app instead of asking you to say it's done.
-- **Connect your AI during setup.** A setup step that adds Uoink to Claude Desktop, Claude Code, Cursor or another client and shows it working.
+## Recently finished
 
-## In progress
-
-- **Chrome Web Store listing.** The browser button is in review. Until it's live, it loads from the app's setup screen.
+- **Setup.** 3.19.0 added a real check that the browser button can reach the app, and a step that connects your AI client.
+- **Chrome Web Store listing.** The [listing](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi) is public and has offered 3.21.0 since December 15, 2026. The Store and the desktop app update separately.
 
 ## Ideas
+
+[BACKLOG.md](./BACKLOG.md) lists the open ideas and the ones already ruled out, with reasons. None of them has a date.
 
 Have one? Open a [discussion](https://github.com/ryanbiddy/uoink/discussions) before writing code, so the work lands here instead of beside it.
