@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = "2026.10.26"
+EXPECTED = "2026.11.23"
 
 
 def _required_match(path: Path, pattern: str) -> str:

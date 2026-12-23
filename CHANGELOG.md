@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   check for saved links and watch playlists. The MCP server offers 100 tools by default,
   42 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`.
 
+### Changed
+
+- Video capture uses yt-dlp 2026.11.23 (was 2026.10.26). yt-dlp-ejs stays at 0.8.0.
+
 ## [3.21.0] - 2026-12-15
 
 ### Added
