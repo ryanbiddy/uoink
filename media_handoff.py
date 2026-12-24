@@ -16,6 +16,7 @@ import corpus_provider
 CONTRACT = "uoink.media.handoff"
 VERSION = 1
 OPERATION = "resolve"
+X_VIDEO_MAX_SECONDS = 10 * 60
 _SUPPORTED_MEDIA_TYPES = {
     "video/mp4",
     "video/mpeg",
@@ -195,13 +196,7 @@ def _hash_file(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def resolve(idx, item_id: str) -> dict:
-    """Resolve one indexed item's explicitly retained video, without globbing."""
-    provider = corpus_provider.UoinkCorpusProvider(idx, Path("."))
-    try:
-        row = provider._live_row(item_id)
-    except corpus_contract.ContractError as error:
-        raise _provider_error(error) from error
+def _media_source(row: dict):
     raw_corpus_path = row.get("corpus_path")
     if not isinstance(raw_corpus_path, str) or not raw_corpus_path:
         raise _unsafe("corpus item path is nonconformant")
@@ -229,6 +224,50 @@ def resolve(idx, item_id: str) -> dict:
     schema_version = sidecar.get("schema_version", 1)
     if not isinstance(schema_version, int) or isinstance(schema_version, bool):
         raise _unsafe()
+    return folder, sidecar, source_url, schema_version
+
+
+def resolve(idx, item_id: str) -> dict:
+    """Resolve one indexed item's explicitly retained video, without globbing."""
+    provider = corpus_provider.UoinkCorpusProvider(idx, Path("."))
+    try:
+        row = provider._live_row(item_id)
+    except corpus_contract.ContractError as error:
+        raise _provider_error(error) from error
+    folder, sidecar, source_url, schema_version = _media_source(row)
+    if row.get("source_type") == "x_thread" and item_id.startswith("x_") and source_url:
+        import capture_queue
+        import x_extractor
+
+        # Use capture's post selection. TwitterIE keys the video by media ID,
+        # so find the live video by post URL and verify its sidecar separately.
+        target = x_extractor.video_post_url(_json_object(row.get("metadata_json")), source_url)
+        post_id = x_extractor.tweet_id_from_url(target)
+        if post_id and (match := capture_queue.saved_match(idx._path.parent, target, video=True)):
+            try:
+                video = provider._live_row(match["item_id"])
+                video_folder, clip, clip_url, version = _media_source(video)
+                if (clip.get("video_id") == match["item_id"]
+                        and x_extractor.tweet_id_from_url(clip_url) == post_id):
+                    return _handoff(item_id, source_url, video_folder, clip, version)
+            except corpus_contract.ContractError as error:
+                if error.code != "not_found":
+                    raise _provider_error(error) from error
+            except ContractError as error:
+                # A malformed sibling must not break the text save.
+                if error.code != "provider_nonconformant":
+                    raise
+    return _handoff(item_id, source_url, folder, sidecar, schema_version)
+
+
+def x_video_limit_text(seconds: float) -> str:
+    if seconds % 60 == 0:
+        minutes = int(seconds // 60)
+        return "1 minute" if minutes == 1 else f"{minutes} minutes"
+    return "1 second" if seconds == 1 else f"{seconds} seconds"
+
+
+def _handoff(item_id, source_url, folder, sidecar, schema_version):
     data = {
         "item_ref": f"uoink://item/{quote(str(item_id), safe='')}",
         "state": "not_kept",
@@ -242,6 +281,10 @@ def resolve(idx, item_id: str) -> dict:
     }
     raw_media = sidecar.get("media_file")
     if raw_media is None:
+        limit = sidecar.get("x_video_limit_seconds")
+        if sidecar.get("platform") == "twitter" and type(limit) in (int, float) and limit > 0:
+            data["message"] = (f"This X video runs longer than {x_video_limit_text(limit)}, "
+                               "so Uoink didn't keep the file.")
         return success(data)
     media_path = _resolve_media(folder, raw_media)
     if media_path is None:

@@ -63,18 +63,22 @@ URL, before normalization.
 
 ## Keeping the media file (E-1, opt-in)
 
-By default the downloaded clip is deleted once screenshots + transcript are
-extracted, same as every video capture. The `keep_media` setting (backend
-settings field, default **OFF**, settable via `POST /settings
-{"keep_media": true}`) keeps the downloaded file in the uoink folder for
-**short-video captures only** -- long-form captures always delete their
-media, whatever the flag says, because their files can run to gigabytes.
-When a clip is kept, the JSON sidecar records its filename in a
-`media_file` field (e.g. `"media_file": "video.mp4"`; the file sits next to
-the sidecar), so downstream tools -- the Zing director is the customer this
-exists for -- can find the clip without globbing. With the flag off the
-sidecar carries no `media_file` field and behavior is identical to before
-the flag existed. No dashboard control yet; backend setting only.
+To keep clips for Zing, send `POST /settings` with `{"keep_media": true}`.
+The setting defaults to off. If you already enabled it for TikTok, Instagram
+Reels or YouTube Shorts, it now covers native X videos up to **10 minutes**
+as well. Connected Library can offer kept files to a paired device.
+
+For X, Uoink checks the post URL and requires yt-dlp's `twitter` extractor.
+A link that opens a YouTube video doesn't qualify. Full and lite saves keep
+the whole file if yt-dlp reports a positive duration within the limit.
+Uoink checks the duration before download. Longer videos can still download
+for screenshots. Unknown lengths, light saves and chunked saves keep no clip.
+
+The video's JSON sidecar records a kept filename in `media_file`. If the
+limit prevented retention, it records `x_video_limit_seconds` instead.
+A post URL can return the text item first. Uoink looks up the selected
+video post by URL and checks the video sidecar before handing Zing the
+same file. The post ID and the video's media ID can differ.
 
 ## Honest failure
 
@@ -105,7 +109,9 @@ video" on a TikTok / Reel / Short tab.
 - `tests/test_keep_media.py`: the E-1 `keep_media` flag -- default OFF
   deletes media exactly as before (and adds no sidecar field), ON +
   `short_video` keeps the file and records `media_file` in the sidecar,
-  ON + a regular video still deletes (scope is short_video only).
+  ON + a regular YouTube video still deletes the file.
+- `tests/test_short_capture_routing.py` checks native X retention, post and
+  media IDs, damaged sidecars and Connected Library file listings.
 - `tests/js/classifier_test.mjs`: the extension classifier for TikTok, the
   `vm.` short link, Instagram Reels (with and without the author prefix),
   YouTube Shorts (canonical is the watch URL), and the guard that a regular

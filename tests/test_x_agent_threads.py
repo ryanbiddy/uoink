@@ -292,6 +292,16 @@ def test_the_thread_answer_fills_what_the_budget_cut(net, helper, monkeypatch): 
 
 
 # ---- a normal short post is unchanged ---------------------------------------------
+def test_cli_capture_text_only_x(net, helper, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setattr(server.Handler, "_handle_extract", lambda *a: pytest.fail("unexpected video"))
+    assert cli.main(["capture", SHORT["url"]]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    assert reply["ok"] and reply["posts_saved"] == 1
+    _, posts, corpus = saved_posts(helper, reply["video_id"])
+    assert posts[0]["text"] == SHORT["syndication"]["text"]
+    assert posts[0]["text"] in corpus
+
+
 def test_a_short_post_saves_as_before(net, helper):  # noqa: F811
     saved = tools.call_tool("uoink_x", {"url": SHORT["url"]})
     assert saved["ok"], saved
@@ -306,6 +316,18 @@ def test_a_short_post_saves_as_before(net, helper):  # noqa: F811
 
 
 # ---- uoink_x stays text-only; capture carries the same keys -----------------------
+def test_cli_text_renders_slim_x_reply(net, helper, capsys):  # noqa: F811
+    args = ["uoink_x", "url=" + SHORT["url"]]
+    assert cli.main(["call", *args]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    post = reply["metadata"]["x_capture"]["posts"][0]
+    assert "capture_provider" not in post
+    assert cli.main(["call", "--text", *args]) == 0
+    output = capsys.readouterr().out
+    assert f"[{reply['video_id']}]" in output
+    assert f"Post {post['id']}: Text: {post['text_completeness']}." in output
+
+
 def test_uoink_x_never_starts_a_video_download(net, helper, monkeypatch):  # noqa: F811
     video = dict(THREAD["fxtwitter_posts"][LAST], media={"videos": [
         {"type": "video", "url": "https://video.example.test/clip.mp4", "thumbnail_url": "https://video.example.test/c.jpg"}]})

@@ -1146,12 +1146,7 @@ def _default_settings() -> dict:
         # from X's own logged-out endpoints either way (x_fulltext).
         "fxtwitter_enrichment_enabled": False,
         "fxtwitter_thread_lookup": False,
-        # E-1 (Zing enabler): keep the downloaded media file for short-video
-        # captures instead of deleting it after extraction, so a downstream
-        # director tool (Zing) can analyze the actual clip (cuts / captions /
-        # audio). OPT-IN, default OFF -- disk cost is real. Scope is
-        # source_type='short_video' ONLY; long-form captures always delete
-        # their media regardless of this flag.
+        # Opt in to keeping short videos and X videos for Zing.
         "keep_media": False,
         "keep_podcast_audio": True,
         # Dashboard appearance: "system" follows the OS (prefers-color-scheme);
@@ -10214,10 +10209,19 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
     # Short directory and corpus names leave room for atomic-write temp names
     # under Windows MAX_PATH, even in long topics with a long capture slug.
     _raise_if_cancelled(cancel_event)
-    keep_media = (
-        source_type == SOURCE_TYPE_SHORT_VIDEO
+    # TwitterIE can follow a post's external link to another extractor.
+    x_video = (
+        _detect_platform_from_url(url) == PLATFORM_TWITTER
+        and metadata.get("extractor") == "twitter"
+        and not long_video_chunks
+    )
+    keep_requested = (
+        (source_type == SOURCE_TYPE_SHORT_VIDEO or x_video)
         and not transcript_only
         and bool(_read_settings().get("keep_media"))
+    )
+    keep_media = keep_requested and (
+        source_type == SOURCE_TYPE_SHORT_VIDEO or 0 < duration <= media_handoff.X_VIDEO_MAX_SECONDS
     )
     stage_root = None
     if refreshing:
@@ -10760,13 +10764,6 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # behavior. Consumers see `comments_status: "pending"` until the
         # worker either succeeds (`fetched`), finds none (`disabled`), or
         # fails (`unavailable`).
-        #
-        # E-1 (Zing enabler): opt-in keep_media retains the downloaded media
-        # file for SHORT-VIDEO captures only, so a downstream director tool
-        # (Zing) can analyze the actual clip (cuts / captions / audio). Scoped
-        # to short_video because shorts are tens of MB while long-form media
-        # can run to gigabytes. Default OFF: deletion below stays the unchanged
-        # path and the sidecar gains no field.
         try:
             sidecar = {
                 "schema_version": 2,  # bumped: structured screenshots + comments
@@ -10885,6 +10882,8 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             # sidecar stays byte-identical to before.
             if keep_media:
                 sidecar["media_file"] = video_files[0].name
+            elif keep_requested and x_video and duration > media_handoff.X_VIDEO_MAX_SECONDS:
+                sidecar["x_video_limit_seconds"] = media_handoff.X_VIDEO_MAX_SECONDS
             # A5: extraction-time health snapshot, stored on the sidecar.
             sidecar["health"] = compute_health(sidecar)
             # v2.5: stamp the per-file data-shape version. Lets v2.5+ readers tell
@@ -22093,9 +22092,9 @@ def _zing_probe() -> dict:
 _ZING_ERROR_TEXT = {
     "invalid_ref": "Zing did not accept this item.",
     "uoink_unavailable": "Zing could not reach Uoink. Check that Uoink is running, then try again.",
-    "media_unavailable": ("Keep this item's media first. Uoink keeps the video only for short "
-                          "videos, and only when the keep_media setting is on, so turn it on "
-                          "and capture the item again."),
+    "media_unavailable": ("Keep this item's media first. For short videos, turn on keep_media "
+                          "and capture in full mode. This also works for native X videos "
+                          f"up to {media_handoff.x_video_limit_text(media_handoff.X_VIDEO_MAX_SECONDS)} long."),
     "project_exists": "Zing already has a project for this item. Open it from Zing.",
     "failed": "Zing could not start. Try again.",
     "download_failed": "Zing could not download the video. Check your connection and the link, then try again.",
@@ -26188,9 +26187,7 @@ class Handler(BaseHTTPRequestHandler):
             "fxtwitter_thread_lookup",
             "fxtwitter_enrichment_enabled",  # 3.18 FxTwitter for X text (default OFF)
             "keep_podcast_audio",
-            "keep_media",                   # E-1 Zing enabler -- keep
-                                            # short-video media after
-                                            # extraction (default OFF)
+            "keep_media",                   # short videos and X videos (default OFF)
             "relay_enabled",                # Uoink Relay phone inbox
                                             # (default OFF)
         )

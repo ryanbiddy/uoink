@@ -289,13 +289,27 @@ an item that already has one running is 409 `busy`; a start failure is 502
 download percent Zing reported (0-100, or null; it can stall or jump). When
 `done`, `page`, `project`, `reused` and `downloaded` are set. When `error`,
 `error` and a plain-words `message` are set. Zing's codes map as `invalid_ref`,
-`uoink_unavailable`, `media_unavailable` (keep the item's media first: the
-`keep_media` setting, short videos only), `project_exists`, `download_failed`
-and `failed`; no first line within the timeout is `timeout`. `download_needed`
+`uoink_unavailable`, `media_unavailable` (see `keep_media` below),
+`project_exists`, `download_failed` and `failed`. If Zing sends no first line
+within the time limit, the code is `timeout`. `download_needed`
 means Uoink did not keep the video and Zing needs the user's OK to fetch it;
 `host` is then the host of the item's own source link as Uoink stores it (never
 parsed from Zing's message). If the item has no http(s) source link it is
 reported as `media_unavailable`. An unknown job id is 404.
+
+If you already enabled `keep_media` for Shorts, full and lite saves now
+also keep native X videos [up to the X limit](short-video-capture.md#keeping-the-media-file-e-1-opt-in).
+The setting defaults to off. Connected Library can offer kept files to a
+paired device. An X URL needs yt-dlp's `twitter` extractor and a positive
+reported duration. Light and chunked saves keep no X clip.
+
+`GET /api/corpus/v1/items/<id>/kept-media` accepts the video ID or the
+text item ID a post URL can return. It preserves the requested `item_ref`
+and `source_url`. For text items, Uoink looks up the selected post URL
+and checks the video's ID and post before returning media. A missing row,
+mismatched post or malformed video sidecar leaves the text item at HTTP
+200 with `data.state` set to `not_kept`. If the duration limit blocked
+retention, `data.message` gives the limit that applied at capture.
 
 Jobs live in memory only (cap 100; the oldest finished job is dropped first) and
 are lost on a helper restart; the Zing child itself is detached and is never
