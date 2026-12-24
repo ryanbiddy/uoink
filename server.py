@@ -9358,10 +9358,20 @@ def _video_capture_id(url: str, metadata: dict) -> str:
 
 
 def _video_capture_folder(parent: Path, url: str, metadata: dict) -> Path:
-    """Keep the title readable while reserving space for source identity."""
+    """Keep the title readable while reserving space for source identity.
+
+    A long title shortens so no file of the save passes the Windows path
+    limit: neither the deepest name a capture folder holds nor a name that
+    repeats the folder's own. Room stays free for a "_99" suffix
+    (_create_video_entry_folder). Ordinary paths keep 63 characters.
+    """
+    from uoink_core.storage import CAPTURE_DEEPEST_NAME, CAPTURE_OWN_NAME_EXTRA, WINDOWS_MAX_PATH
     title_slug = slugify(metadata.get("title") or "Untitled") or "video"
     suffix = hashlib.sha256(_video_capture_source(url).encode("utf-8")).hexdigest()[:16]
-    return parent / f"{title_slug[:63]}_{suffix}"
+    free = WINDOWS_MAX_PATH - len(str(parent)) - 2 - len("_99")
+    longest = min(free - CAPTURE_DEEPEST_NAME, (free - len("_99") - CAPTURE_OWN_NAME_EXTRA) // 2)
+    stem = title_slug[:max(0, min(63, longest - len(suffix) - 1))]
+    return parent / (f"{stem}_{suffix}" if stem else suffix)
 
 
 def _indexed_video_capture(url: str, metadata: dict) -> dict | None:

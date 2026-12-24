@@ -83,6 +83,49 @@ class LibraryPathError(OSError):
     """A path does not satisfy the library's ownership or link policy."""
 
 
+# Windows refuses a path of 260 characters or more unless long paths are
+# turned on, and helper programs (yt-dlp, ffmpeg) may refuse one even then.
+# Names made from titles shorten so a save stays inside this limit.
+WINDOWS_MAX_PATH = 259
+# The longest name written inside a capture folder, measured from the folder,
+# among names that do not repeat the folder's own name. Every writer, at its
+# longest (taken from a run of the whole test suite that recorded each name):
+#   100 .media-inputs/transcript-before-<64 hex>.txt    retranscription backup (server._replace_transcript)
+#    97 .media-inputs/.<64 hex>.json.<8>.tmp           its temporary copy when library_media
+#                                                      writes without a publication root
+#    84 captions-before-<64 hex>.bak                    caption repair backup (caption_repair.repair)
+#    83 .media-inputs/<64 hex>.json, .s-<8>/m/<64 hex>.json   media input record, its refresh backup
+#    55 .metadata.json.<pid>.<thread id>.xfix.tmp      X text repair, 10-digit Windows ids
+#    53 .media-inputs/transcript-before-<16 hex>.json   retranscription details backup
+#    51 .media-inputs/.<32 hex>.tmp, .s-<8>/n/.<32 hex>.tmp   atomic_output temporary copies
+#    49 .s-<8>/n/screenshots/chunk_001_shot_0001.jpg, .s-<8>/n/screenshots/.asr-<8>/audio.m4a
+#    45 .s-<8>/n/.frames-<8>/highlights.jpg             highlight sheet frames
+#   <45 .s-<8>/n/video.<kind>.<lang>.<ext>, .asr-<8>/chunk-000.wav, metadata.json,
+#       transcript.txt, thumbnail.jpg, top-comments.json, capture-not-finished.txt,
+#       .capture-source.json, <id>_yoink_comments.info.json
+# yt-dlp's own partial files (video-chunk-001.f<format>.<ext>.part-Frag<n>.part,
+# .ytdl, .temp.<ext>) stay under 100 for format ids up to 38 characters.
+# tests/test_title_safe_names.py records what a save, refresh, retranscription
+# and caption repair write and fails on a longer name.
+CAPTURE_DEEPEST_NAME = 100
+# Names that repeat the folder's own name, at most that name plus:
+#    35 .<name>.md.<pid>.<thread id>.xfix.tmp   X text repair, 10-digit Windows ids
+#    19 .<name>.json.<8>.tmp                    library_media without a publication root
+#    18 <name>.json.<8>.tmp                     publication retry (index.PublicationRetryQueue)
+#     5 <name>.json                             the sidecar
+CAPTURE_OWN_NAME_EXTRA = 35
+
+
+class PathTooLongError(LibraryPathError):
+    """Even the shortest name made from a title would not fit the Windows path limit."""
+
+    def __init__(self, length: int):
+        super().__init__(
+            f"This save needs a path of {length} characters, and Windows allows {WINDOWS_MAX_PATH}. "
+            "Choose a shorter folder for the Uoink library.")
+        self.length = length
+
+
 @dataclass(frozen=True)
 class StorageSubtree:
     """A fixed child of a configured root. Only the configured root may be linked."""
