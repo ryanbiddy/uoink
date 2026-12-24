@@ -322,17 +322,19 @@ jobs:
           fi
 
   stdlib-tests:
-    name: stdlib tests
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
+    name: stdlib tests (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps: &stdlib_steps
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-mcp.txt
+      - uses: actions/setup-node@v7
+        with:
+          cache: npm
+          cache-dependency-path: tests/js/reader/package-lock.json
       - name: Install ffmpeg (Linux)
         # Linux reports media_requires_ffmpeg without ffmpeg/ffprobe on PATH;
         # Windows assumes the installer-bundled copy. Capture tests need media.
@@ -347,10 +349,75 @@ jobs:
         # page capture tests then run offline against the fixtures.
         run: npm ci --prefix tests/js/reader --ignore-scripts --no-audit --no-fund
       - name: Run tests
+        if: runner.os == 'Linux'
         # The Living Library tests import top-level modules (index, server,
         # library_*) directly, so the checkout root must be on PYTHONPATH.
-        env:
+        env: &test_env
           PYTHONPATH: ${{ github.workspace }}
           PYTHONDONTWRITEBYTECODE: "1"
           UOINK_READER_BENCH_REQUIRED: "1"
         run: pytest tests/
+      - name: Run Windows partition
+        if: runner.os == 'Windows'
+        id: partition
+        env: *test_env
+        shell: python {0}
+        run: |
+          import hashlib
+          import os
+          import pytest
+
+          part = os.environ["PART"]
+          if part not in ("early", "late"):
+              raise SystemExit("Invalid partition")
+
+          class Partition:
+              @pytest.hookimpl(trylast=True)
+              def pytest_collection_modifyitems(self, config, items):
+                  # Both hosts must collect the identical suite before splitting.
+                  ids = sorted(item.nodeid for item in items)
+                  digest = hashlib.sha256("\n".join(ids).encode()).hexdigest()
+                  keep, omit = [], []
+                  for item in items:
+                      path = item.nodeid.split("::", 1)[0].replace(chr(92), "/")
+                      side = "early" if path < "tests/test_m" else "late"
+                      (keep if side == part else omit).append(item)
+                  if not keep or not omit:
+                      raise pytest.UsageError("Empty partition")
+                  print(f"{part}: {len(keep)} of {len(items)} collected")
+                  with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                      print(f"{part}={digest}", file=out)
+                  config.hook.pytest_deselected(items=omit)
+                  items[:] = keep
+
+          raise SystemExit(pytest.main(["tests/"], plugins=[Partition()]))
+
+  windows-partitions:
+    name: Windows pytest (${{ matrix.part }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [early, late]
+    env:
+      PART: ${{ matrix.part }}
+    outputs:
+      early: ${{ steps.partition.outputs.early }}
+      late: ${{ steps.partition.outputs.late }}
+    steps: *stdlib_steps
+
+  windows-result:
+    name: stdlib tests (windows-latest)
+    needs: windows-partitions
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both Windows runs and matching collections
+        env:
+          RESULT: ${{ needs.windows-partitions.result }}
+          EARLY: ${{ needs.windows-partitions.outputs.early }}
+          LATE: ${{ needs.windows-partitions.outputs.late }}
+        run: |
+          test "$RESULT" = success
+          test -n "$EARLY"
+          test "$EARLY" = "$LATE"
