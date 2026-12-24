@@ -9,6 +9,7 @@ import sqlite3
 
 import _platform
 import shelf_router
+import transcript_review
 from uoink_core import x_evidence
 import uoink_install_isolation as isolation
 
@@ -113,7 +114,13 @@ def video_capture_facts(sidecar):
     """Small facts for the index. A caption timestamp alone isn't speech."""
     if "transcript" not in sidecar and sidecar.get("source_type") not in (None, "video", "short_video", "episode"):
         return {}
+    long_media = (sidecar.get("source_type") in (None, "video", "short_video", "episode")
+                  and (transcript_review._seconds(sidecar.get("duration_seconds")) or 0)
+                  >= transcript_review.COVERAGE_MIN_SECONDS)
     return {
+        # Long media always carries the key; null records that the captions
+        # cover it or the words are not captions (transcript_review holds the rule).
+        **({"caption_coverage": transcript_review.caption_coverage(sidecar)} if long_media else {}),
         "has_transcript_words": any(isinstance(entry, dict) and str(entry.get("text") or "").strip()
                                     for entry in sidecar.get("transcript") or []),
         "has_supporting_content": bool(sidecar.get("description") or sidecar.get("screenshots")
@@ -121,6 +128,11 @@ def video_capture_facts(sidecar):
         **({"x_text": sidecar["x_text"]} if sidecar.get("x_text") else {}),
         **({"long_video_mode": "agent_light"} if sidecar.get("long_video_mode") == "agent_light" else {}),
     }
+
+
+def coverage_state(row):
+    """The indexed caption coverage state of a saved row, or None."""
+    return _object(_object(row.get("metadata_json")).get("caption_coverage")).get("state") if row else None
 
 
 def is_light_capture(row):
@@ -186,8 +198,12 @@ def add_search_completeness(idx, rows, *, key="video_id", query=None):
         row.update(facts.get(row.get(key), {"completeness": "unknown", "missing": []}))
 
 
-def item_completeness(row, metadata=None, *, indexed_words=False):
-    """Assess the indexed evidence, using the same rules after a save and on lookup."""
+def item_completeness(row, metadata=None, *, indexed_words=False, coverage=True):
+    """Assess the indexed evidence, using the same rules after a save and on lookup.
+
+    coverage=False leaves caption coverage out, as before it existed. The
+    connected library uses it, so its documents and how it picks between
+    copies stay exactly as they were."""
     if not row:
         return {"completeness": "empty", "missing": []}
     meta = _object(row.get("metadata_json")) if metadata is None else metadata
@@ -197,6 +213,7 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
     indexed_words = indexed_words and uses_indexed_words(meta, kind)
     media = kind in ("video", "short_video", "episode", "podcast") or "has_transcript_words" in meta or indexed_words
     missing = []
+    judge_coverage, coverage = coverage, None
     health = _object(row["health_score_json"]) if "health_score_json" in row.keys() else {}
     usable = (meta.get("has_supporting_content") is True or health.get("screenshots") == "ok"
               or str(health.get("comments") or "").startswith("ok"))
@@ -204,6 +221,8 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
         body = True if indexed_words else meta.get("has_transcript_words")
         if body is None and health.get("transcript") in ("missing", "no audio", "no speech"):
             body = False
+        if judge_coverage and meta.get("transcript_source") in (None, "captions"):
+            coverage = transcript_review.coverage_field(meta.get("caption_coverage"))
         if body is False:
             missing.append("transcript")
     elif kind in ("page", "x_article", "x_thread", "reddit_thread", "hn_thread"):
@@ -235,6 +254,8 @@ def item_completeness(row, metadata=None, *, indexed_words=False):
         status = "empty" if body is False and not usable else "partial"
     else:
         status = "complete" if body is True else "unknown"
+    if coverage and body is True:
+        return {"completeness": status, "missing": missing, "caption_coverage": coverage}
     return {"completeness": status, "missing": missing}
 
 
@@ -274,7 +295,14 @@ def saved_video_fields(side):
             "captions_refused": side.get("captions_skipped_reason") == "captions_rate_limited",
             "long_video_mode": side.get("long_video_mode"), "long_video_chunks": side.get("long_video_chunks") or [],
             "processed_media_seconds": side.get("processed_media_seconds"),
-            "source_duration_seconds": side.get("duration_seconds")}
+            "source_duration_seconds": side.get("duration_seconds"),
+            **caption_coverage_of(side)}
+
+
+def caption_coverage_of(side):
+    """{"caption_coverage": ...} for a sidecar whose captions stop early, else {}."""
+    shown = transcript_review.coverage_field(transcript_review.caption_coverage(side))
+    return {"caption_coverage": shown} if shown else {}
 
 
 def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=False):
@@ -447,7 +475,7 @@ def link_completeness(url, get_index):
     best = _best_match(items)
     if best is None:
         return {"completeness": "none", "missing": []}
-    return {"completeness": best["completeness"], "missing": best["missing"]}
+    return {k: best[k] for k in ("completeness", "missing", "caption_coverage") if k in best}
 
 
 def _add_connected(root, db, matches, shelf):
@@ -479,7 +507,7 @@ def _add_connected(root, db, matches, shelf):
                         completeness=row["completeness"], missing=row["missing"],
                         connected=True, local=previous is not None)
             if previous and _best_match([previous, item]) is previous:
-                item.update(completeness=previous["completeness"], missing=previous["missing"])
+                item.update({k: previous[k] for k in ("completeness", "missing", "caption_coverage") if k in previous})
             hits.append(item)
     except FileNotFoundError:
         return {"ok": False, "code": "disabled", "error": "Set up the connected library in Settings first."}

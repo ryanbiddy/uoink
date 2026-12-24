@@ -126,6 +126,9 @@ def test_video_refusal(media, helper, monkeypatch, capsys, entry, reason, code, 
     assert result["retryable"] is temporary and status == (4 if temporary else 1)
     if cooldown and temporary:
         assert type(result["retry_after_seconds"]) is int and result["retry_after_seconds"] == 30
+    elif temporary:
+        # No known cooldown: the first wait Uoink's own queue would use.
+        assert result["retry_after_seconds"] == (1800 if code == "bot_check" else 300)
     else:
         assert "retry_after_seconds" not in result
 
@@ -182,7 +185,8 @@ def test_save_never_probes_a_resident_helper(media, monkeypatch):
     monkeypatch.setattr(server, "_youtube_bot_check_until", None)
     monkeypatch.setattr(runtime, "helper_running", lambda _: True)
     monkeypatch.setattr(server, "_helper_health_status", lambda: pytest.fail("save probed HTTP"))
-    assert "retry_after_seconds" not in tools.call_tool("uoink_video", {"url": YT})
+    # The default wait, not a pause read from the helper.
+    assert tools.call_tool("uoink_video", {"url": YT})["retry_after_seconds"] == 1800
 
 
 CAPTION_WARNING = "WARNING: Unable to download video subtitles: HTTP Error 429"
@@ -413,7 +417,7 @@ runpy.run_module("uoink_mcp", run_name="__main__")
         reply = client.request(2, "tools/call", {"name": "uoink_url", "arguments": {"url": X}})["result"]
         refusal = client.request(3, "tools/call", {"name": "uoink_video", "arguments": {"url": YT}})["result"]
     refused = json.loads(refusal["content"][0]["text"])
-    assert refused["code"] == "bot_check" and "retry_after_seconds" not in refused
+    assert refused["code"] == "bot_check" and refused["retry_after_seconds"] == 1800
     result = json.loads(reply["content"][0]["text"])
     assert result["ok"] and result["item_id"] and result["partial"]
     assert result["code"] == "video_failed" and result["video"]["code"] == "failed"

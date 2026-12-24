@@ -481,6 +481,17 @@ def validate_assembly(data: Any) -> None:
         )
 
 
+def _validate_caption_coverage(value: Any) -> None:
+    """Optional with search_details: how far a saved caption track reaches."""
+    from transcript_review import LIMITED_STATES
+    value = _exact_keys(value, {"state", "reach_seconds", "covered_seconds", "duration_seconds", "note"},
+                        "search caption_coverage")
+    if (value["state"] not in LIMITED_STATES or not isinstance(value["note"], str) or any(
+            isinstance(value[key], bool) or not isinstance(value[key], (int, float)) or value[key] < 0
+            for key in ("reach_seconds", "covered_seconds", "duration_seconds"))):
+        raise ContractError("provider_nonconformant", "invalid search caption_coverage", status=500)
+
+
 def validate_data(operation: str, data: Any, *, search_details=False) -> None:
     if operation not in OPERATIONS:
         raise ContractError(
@@ -511,7 +522,10 @@ def validate_data(operation: str, data: Any, *, search_details=False) -> None:
                         or len(set(missing)) != len(missing)
                         or (state == "complete" and missing)):
                     raise ContractError("provider_nonconformant", "invalid search completeness", status=500)
-                item = {key: value for key, value in item.items() if key not in ("completeness", "missing")}
+                if "caption_coverage" in item:
+                    _validate_caption_coverage(item["caption_coverage"])
+                item = {key: value for key, value in item.items()
+                        if key not in ("completeness", "missing", "caption_coverage")}
             validate_item_ref(item, search_details=search_details)
         page = _exact_keys(
             data["page"],

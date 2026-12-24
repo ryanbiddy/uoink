@@ -304,6 +304,7 @@ def test_cancel_after_metadata_429_backoff_survives_reopen(retry, monkeypatch):
     _load(ROOT / "server.py", {
         "_fetch_metadata", "_is_youtube_rate_limit", "_youtube_429_endpoints",
         "_youtube_rate_limit_detail", "_subprocess_output", "_error_lines_or_text", "_refusal_diagnostic", "_error_lines", "_permanent_video_refusal", "_temporary_refusal_signal", "_bot_check_message",
+        "_youtube_session_limit_message",
     }, retry.scope, constants={"COMMENTS_TIMEOUT_SEC", "_RATE_LIMIT_INITIAL_BACKOFF_SEC"})
     events = []
 

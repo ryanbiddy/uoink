@@ -1,11 +1,11 @@
-"""E-1 (Zing enabler): opt-in keep_media retains short-video media files.
+"""E-1 (Zing enabler): opt-in keep_media retains short videos and X videos.
 
 `_run_extraction` deletes the downloaded video once screenshots + transcript
 are extracted. Right for long-form sources (media can run to gigabytes), but
 it starves the planned director tool (Zing), which needs the actual clip to
 analyze cuts / captions / audio. The `keep_media` setting -- OPT-IN, default
 OFF -- keeps the downloaded file in the uoink folder for short-video
-captures ONLY and records its filename in the JSON sidecar (`media_file`)
+and eligible X video captures and records its filename in the JSON sidecar (`media_file`)
 so downstream tools can find it without globbing.
 
 Run: python tests/test_keep_media.py   (also collected by pytest)
@@ -167,7 +167,7 @@ def test_on_short_video_keeps_file_and_records_sidecar(monkeypatch):
     print("ok  keep_media ON + short_video: file kept, sidecar media_file set")
 
 
-# ---- (3) ON + regular video: still deletes (scope is short_video only) ------
+# ---- (3) ON + regular video: still deletes (regular YouTube video) ------
 def test_on_regular_video_still_deletes(monkeypatch):
     sidecar, leftovers = _run_mocked_extraction(
         monkeypatch, settings={"keep_media": True}, source_type=None,

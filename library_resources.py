@@ -688,6 +688,21 @@ def _document_body(document: str, **fields) -> dict:
     return body
 
 
+def _caption_coverage(item, index=None) -> dict:
+    """{"caption_coverage": ...} for an indexed item whose captions stop early,
+    else {}. An older row proves its words by its indexed citations, exactly as
+    lookup, search and recent read it."""
+    import library_lookup
+    try:
+        if index is not None and getattr(index, "read_snapshot", None):
+            shown = library_lookup.saved_item_completeness(dict(item), lambda: index).get("caption_coverage")
+        else:
+            shown = library_lookup.item_completeness(item).get("caption_coverage")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {}
+    return {"caption_coverage": shown} if shown else {}
+
+
 def _success(**fields) -> dict:
     return {"ok": True, "schema_version": SCHEMA_VERSION, "contract_version": CONTRACT_VERSION, **fields}
 
@@ -2422,6 +2437,8 @@ class LibraryReader:
             corpus_admission=corpus_admission,
             pins=self._pins(op, item),
             source_link=safe_url(card.get("url")),
+            # Captions that stop early (cut_short, ends_early), as every reader says.
+            **_caption_coverage(item, self.index),
         )
         _check_wire(result, what="get_library_item", next_step="search_library")
         return result

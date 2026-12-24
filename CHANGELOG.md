@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The installer updates filelock to 4.3.0, which fixes published security advisories.
 - The relay uses redis-py 8.2.1.
 - Saved and cancelled queue rows are dropped after 30 days. Failed rows stay so you can retry them.
+- If you already turned on `keep_media` for Shorts, full and lite saves now
+  also keep native X videos [up to the X limit](docs/surface-maps/short-video-capture.md#keeping-the-media-file-e-1-opt-in).
+  Connected Library can offer those files to a paired device. The setting
+  stays off by default. Unknown lengths, external links, light saves and
+  chunked saves don't qualify.
+- When a post URL finds the text item first, Zing can use that item to
+  find the kept video. If the length limit prevented the save, the media
+  response explains why.
 
 ### Fixed
 
@@ -41,6 +49,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
+- Uoink now warns when a video's captions stop early. When the captions of a video ten
+  minutes or longer end before 90% of it, local readers add `caption_coverage` (state
+  `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
+  note such as "The captions stop at 0:39 of 30:00"): saves, `/extract` busy and timestamp
+  replies, `has`, lookup, search with `search_details=true`, recent, `get`,
+  `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard's details
+  and research. CLI text output prints the note. Research counts a `cut_short` source as
+  partial, not ready ("0 ready; 1 partial (captions stop early)"). Older saves are judged by
+  a read-only background scan (25 rows and 32 MB per tick).
+- This is a warning only. Completeness verdicts, `has --complete` exit codes, refetch,
+  retry, queue and save behavior are unchanged, and no transcript file is written, backed
+  up or restored. A truthful "incomplete" verdict would make existing callers run a full
+  save again, which can overwrite transcript edits; that waits for coordinated transcript
+  writing. The connected library's documents and choice between copies are unchanged.
 
 ## [3.21.0] - 2026-12-15
 

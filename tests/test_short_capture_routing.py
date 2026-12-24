@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import capture_queue
+import media_handoff
 import moments
 import server
 import uoink_cli as cli
@@ -601,3 +602,199 @@ def test_legacy_retry_still_requires_the_helper_token(keep_clips, extension_capt
     assert status == 403 and not result["ok"]
     assert not keep_clips.calls and not keep_clips.idx.get_yoink(VIDEO)
     assert server._list_public_jobs("single") == [failed]
+
+
+# yt-dlp TwitterIE reports the media ID as id and the status ID as display_id.
+X_MEDIA_ID = "2131392647205883904"
+X_POST_ID = "2131393448515105075"
+
+
+@pytest.fixture
+def x_clip(keep_clips, monkeypatch):
+    import x_extractor
+    from tests.test_x_capture_evidence import extract
+
+    video = extract("video")
+    old_id = x_extractor.tweet_id_from_url(video["url"])
+    video = json.loads(json.dumps(video).replace(old_id, X_POST_ID))
+    post = SimpleNamespace(result=video, photos=extract("photos"))
+    settings = {"keep_media": True, "x_text_capture_enabled": True, "asr_fallback_enabled": False}
+    info = {"title": "Fixture", "duration": 45.625, "extractor": "twitter",
+            "_type": "video", "id": X_MEDIA_ID,
+            "x_text": {"text_completeness": "complete"}}
+    monkeypatch.setattr(server, "_read_settings", lambda: settings)
+    monkeypatch.setattr(x_extractor, "extract_x_thread", lambda *a, **k: post.result)
+    monkeypatch.setattr(server, "_save_x_video_poster", lambda *a: None)
+    monkeypatch.setattr(server, "_fetch_metadata", lambda url, **k: dict(
+        info, display_id=x_extractor.tweet_id_from_url(url), webpage_url=url))
+    post.url, post.info, post.settings = post.result["url"], info, settings
+    return post
+
+
+def x_handoffs(library, url, text_id):
+    match = capture_queue.saved_match(library.root, url)
+    assert match["item_id"] == text_id
+    response, status = media_handoff.resolve_http(library.idx, match["item_id"])
+    assert status == 200
+    return media_handoff.resolve(library.idx, text_id)["data"], response["data"]
+
+
+@pytest.mark.parametrize("detail,enabled", [("full", True), ("light", True), ("full", False)])
+def test_x_video_cli_keeps_only_full_opted_in_media(library, x_clip, capsys, detail, enabled):
+    x_clip.settings["keep_media"] = enabled
+    url = x_clip.url
+    video_id = x_clip.info["id"]
+    assert url.endswith("/" + X_POST_ID) and video_id != X_POST_ID
+    status = cli.main(["capture", url, "--" + detail])
+    reply = json.loads(capsys.readouterr().out)
+    assert status == 0 and reply["ok"], reply
+    text_id = reply["x_text"]["video_id"]
+    assert text_id.startswith("x_") and library.idx.get_yoink(text_id)["source_type"] == "x_thread"
+    row = library.idx.get_yoink(video_id)
+    assert reply["item_id"] == video_id != text_id
+    assert capture_queue.saved_match(library.root, url, video=True)["item_id"] == video_id
+    sidecar = json.loads(Path(row["sidecar_path"]).read_text(encoding="utf-8"))
+    handoff = media_handoff.resolve(library.idx, video_id)["data"]
+    if enabled and detail == "full":
+        assert handoff["state"] == "available"
+        assert Path(handoff["media"]["path"]).read_bytes() == b"media"
+        assert sidecar["media_file"] == "video.mp4"
+    else:
+        assert handoff["state"] == "not_kept"
+        assert "media_file" not in sidecar
+        assert not Path(row["sidecar_path"]).with_name("video.mp4").exists()
+    for linked in x_handoffs(library, url, text_id):
+        assert linked["item_ref"] == "uoink://item/" + text_id
+        assert linked["source_url"] == url
+        assert linked["state"] == handoff["state"]
+        assert linked["media"] == handoff["media"]
+
+
+def extract_x_clip(library, submit, url, mode, origin="chrome-extension://fixture"):
+    status, result = submit(url, long_video_mode=mode, origin=origin)
+    assert status == 200 and result["ok"] and not result.get("queued"), result
+    row = library.idx.get_yoink(X_MEDIA_ID)
+    assert row and row["video_id"] == X_MEDIA_ID
+    side = json.loads(Path(row["sidecar_path"]).read_text(encoding="utf-8"))
+    assert side["long_video_mode"] == mode
+    return row, side
+
+
+@pytest.mark.parametrize("mode", ["full", "lite"])
+@pytest.mark.parametrize("duration,kept", [(600, True), (600.1, False), (None, False)])
+@pytest.mark.parametrize("origin", ["chrome-extension://fixture", "http://127.0.0.1:18121"])
+def test_x_video_extract_duration(library, x_clip, extension_capture, mode, duration, kept, origin):
+    from uoink_core import connected_text
+
+    x_clip.info["duration"] = duration
+    row, side = extract_x_clip(library, extension_capture, x_clip.url, mode, origin)
+    handoff = media_handoff.resolve(library.idx, row["video_id"])["data"]
+    assert side["screenshots"]
+    files = connected_text.media_files(row, (server.DESKTOP_ROOT,))
+    assert any(info["label"] == "Video" for _, _, info in files.values()) is kept
+    assert Path(row["sidecar_path"]).with_name("video.mp4").exists() is kept
+    if kept:
+        assert handoff["state"] == "available" and side["media_file"] == "video.mp4"
+    else:
+        assert handoff["state"] == "not_kept" and "media_file" not in side
+        if duration:
+            assert "10 minutes" in handoff["message"]
+
+
+def test_x_video_chunk_is_never_a_clip(library, x_clip, extension_capture):
+    # Below the duration ceiling so it cannot mask a missing chunk guard.
+    x_clip.info["duration"] = 12
+    row, side = extract_x_clip(library, extension_capture, x_clip.url, "chunked")
+    assert side["long_video_chunks"] and any("--download-sections" in c for c in library.calls)
+    assert "media_file" not in side
+    assert not list(Path(row["sidecar_path"]).parent.glob("video-chunk-*"))
+    assert media_handoff.resolve(library.idx, row["video_id"])["data"]["state"] == "not_kept"
+
+
+@pytest.mark.parametrize("detail", ["full", "light"])
+def test_x_video_absent_never_uses_another_post(library, x_clip, extension_capture, capsys, detail):
+    other, _ = extract_x_clip(library, extension_capture, "https://x.com/example/status/1800000000000000001", "full")
+    assert media_handoff.resolve(library.idx, other["video_id"])["data"]["state"] == "available"
+    x_clip.result = x_clip.photos
+    x_clip.url = x_clip.photos["url"]
+    assert cli.main(["capture", x_clip.url, "--" + detail]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    text_id = reply["video_id"]
+    assert text_id.startswith("x_") and "video" not in reply
+    for data in x_handoffs(library, x_clip.url, text_id):
+        assert data["state"] == "not_kept" and data["media"] is None
+
+
+@pytest.mark.parametrize("change", ["deleted", "wrong_post"])
+def test_x_video_text_lookup_rejects_wrong_or_deleted_clip(library, x_clip, capsys, change):
+    assert cli.main(["capture", x_clip.url, "--full"]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    assert media_handoff.resolve(library.idx, reply["item_id"])["data"]["state"] == "available"
+    if change == "deleted":
+        library.idx.soft_delete_yoink(reply["item_id"])
+    else:
+        path = Path(library.idx.get_yoink(reply["item_id"])["sidecar_path"])
+        side = json.loads(path.read_text(encoding="utf-8"))
+        side["url"] = "https://x.com/example/status/1800000000000000001"
+        path.write_text(json.dumps(side), encoding="utf-8")
+    for data in x_handoffs(library, x_clip.url, reply["x_text"]["video_id"]):
+        assert data["state"] == "not_kept" and data["media"] is None
+
+
+def test_x_video_over_limit_message_from_post(library, x_clip, capsys):
+    x_clip.info["duration"] = 601
+    assert cli.main(["capture", x_clip.url, "--full"]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    for item_id in (reply["x_text"]["video_id"], reply["item_id"]):
+        data = media_handoff.resolve(library.idx, item_id)["data"]
+        assert data["state"] == "not_kept" and "10 minutes" in data["message"]
+
+
+@pytest.mark.parametrize("damage", ["json", "media_path", "media_id"])
+def test_x_video_bad_sibling_leaves_text_available(library, x_clip, capsys, damage):
+    assert cli.main(["capture", x_clip.url, "--full"]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    path = Path(library.idx.get_yoink(reply["item_id"])["sidecar_path"])
+    side = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "media_path":
+        side["media_file"] = "../video.mp4"
+    if damage == "media_id":
+        side["video_id"] = "1999000000000000001"
+    path.write_text("not json" if damage == "json" else json.dumps(side), encoding="utf-8")
+    for data in x_handoffs(library, x_clip.url, reply["x_text"]["video_id"]):
+        assert data["state"] == "not_kept" and data["media"] is None
+    if damage != "media_id":
+        assert media_handoff.resolve_http(library.idx, reply["item_id"])[1] == 500
+
+
+@pytest.mark.parametrize("extractor", ["youtube", None])
+def test_x_video_requires_native_extractor(library, x_clip, extension_capture, extractor):
+    from uoink_core import connected_text
+
+    x_clip.info.update(extractor=extractor, duration=300)
+    row, side = extract_x_clip(library, extension_capture, x_clip.url, "full")
+    assert "media_file" not in side
+    assert not Path(row["sidecar_path"]).with_name("video.mp4").exists()
+    files = connected_text.media_files(row, (server.DESKTOP_ROOT,))
+    assert not any(info["label"] == "Video" for _, _, info in files.values())
+
+
+@pytest.mark.parametrize("seconds,label", [(1, "1 second"), (60, "1 minute"), (90, "90 seconds")])
+def test_x_video_limit_units(library, x_clip, capsys, monkeypatch, seconds, label):
+    monkeypatch.setattr(media_handoff, "X_VIDEO_MAX_SECONDS", seconds, raising=False)
+    x_clip.info["duration"] = 601
+    assert cli.main(["capture", x_clip.url, "--full"]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    for item_id in (reply["item_id"], reply["x_text"]["video_id"]):
+        data = media_handoff.resolve(library.idx, item_id)["data"]
+        assert data["state"] == "not_kept" and f"{label}," in data["message"]
+
+
+def test_x_video_disabled_has_no_limit_message(library, x_clip, capsys):
+    x_clip.settings["keep_media"] = False
+    x_clip.info["duration"] = 601
+    assert cli.main(["capture", x_clip.url, "--full"]) == 0
+    reply = json.loads(capsys.readouterr().out)
+    for item_id in (reply["item_id"], reply["x_text"]["video_id"]):
+        data = media_handoff.resolve(library.idx, item_id)["data"]
+        assert data["state"] == "not_kept" and "message" not in data

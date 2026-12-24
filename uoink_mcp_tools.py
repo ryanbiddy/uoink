@@ -647,6 +647,7 @@ def list_recent_uoinks(args: dict[str, Any]) -> dict[str, Any]:
             "title": r.get("title"),
             "completeness": r["completeness"],
             "missing": r["missing"],
+            **({"caption_coverage": r["caption_coverage"]} if r.get("caption_coverage") else {}),
             "folder": str(Path(sidecar_path).parent) if sidecar_path else None,
             "yoinked_at": r.get("yoinked_at"),
         })
@@ -4442,6 +4443,8 @@ def get_transcript(args: dict[str, Any]) -> dict[str, Any]:
     if record["source"] == "library":
         out["transcribed_by"] = record.get("transcribed_by")
         out["slug"] = record.get("slug")
+        if record.get("caption_coverage"):
+            out["caption_coverage"] = record["caption_coverage"]
     if record.get("held_count"):
         out["held_count"] = record["held_count"]
     if record.get("whisper_model"):
@@ -4916,7 +4919,7 @@ def _save_output(completed_fields=None):
                                enum=["complete", "partial", "empty", "unknown", "none"]),
         "missing": _field("array", "Content missing from this save.", items={"type": "string"}),
         "partial_reason": _field("string", "What was saved and what failed."),
-        "retry_after_seconds": _field("integer", "Seconds remaining in the known YouTube cooldown.", minimum=0),
+        "retry_after_seconds": _field("integer", "Seconds to wait before retrying: the rest of a known YouTube cooldown, otherwise the wait Uoink's own queue would use.", minimum=0),
         "retryable": _field("boolean", "Whether a failed capture can be retried later."),
     }, optional=("partial_reason", "retry_after_seconds", "shelves", "files_not_updated"))
     schema["properties"]["error"]["type"].append("null")
@@ -4938,9 +4941,11 @@ OUTPUT_SCHEMAS = {
     "research_evidence": _output({
         "run_id": _field("string", "Research run identifier."),
         "ready_items": _field("integer", "Run items with current stored transcript cues."),
+        "partial_items": _field("integer", "How many of ready_items are partial: their saved captions reach less than 25% of the video. Their excerpts carry caption_coverage."),
+        "warning": _field("string", "Present when partial_items is not zero: which sources are partial and where their captions stop."),
         "excerpts": _field("array", "Revision-bound, fenced verbatim cue windows and their source metadata.", items={"type": "object"}),
         "hint": _field("string", "Next step for capture progress or a narrower evidence query."),
-    }),
+    }, optional=("partial_items", "warning")),
     "research_publish": _output({
         "report_md_path": _field("string", "Local Markdown report inside the research run."),
         "report_html_path": _field("string", "Local single-file HTML report inside the research run."),
@@ -4961,11 +4966,13 @@ OUTPUT_SCHEMAS = {
         "run_id": _field("string", "Research run identifier."),
         "items": _field("array", "Capture identity, state, saved transcript_source and safe error code.", items={"type": "object"}),
         "counts": _field("object", "Counts for queued, capturing, asr_running, ready, captioned and failed."),
-        "ready_count": _field("integer", "Ready and captioned items with a saved transcript."),
+        "ready_count": _field("integer", "Ready and captioned items with a saved transcript, not counting partial_count."),
+        "partial_count": _field("integer", "Saved items whose captions reach less than 25% of the video; each such item carries caption_coverage."),
+        "warning": _field("string", "Present when partial_count is not zero: which sources are partial and where their captions stop."),
         "asr_minutes_used": _field("number", "Estimated ASR minutes for ready captures with a saved Whisper transcript; not measured runtime."),
         "asr_minutes_left": _field("number", "Uncommitted ASR budget remaining, including reservations still queued."),
         "done": _field("boolean", "True when no captures are queued, capturing or asr_running."),
-    }),
+    }, optional=("partial_count", "warning")),
     "research_start": _output({
         "run_id": _field("string", "Saved research run identifier."),
         "scope": _field("object", "Normalized question, source choices and budgets."),
@@ -5142,6 +5149,7 @@ OUTPUT_SCHEMAS["get_transcript"]["properties"].update({
     "held_count": _field("integer", "Number of saved lines held back by default."),
     "transcribed_by": _field("string", "Library hits only: captions or whisper, how the saved copy was made."),
     "slug": _field("string", "Library hits only: the saved item's slug."),
+    "caption_coverage": _field("object", "Library hits only, when the saved captions stop before 90% of a video ten minutes or longer: state (cut_short or ends_early), reach_seconds, covered_seconds, duration_seconds and a note. The transcript covers only the start; why repeats the note."),
     "whisper_model": _field("string", "Whisper results only: the local model used."),
     "segments": _field("array", "With include_timestamps: cues with start, end (seconds) and text. Included held cues also carry held_line and held_reason.", items={"type": "object"}),
 })

@@ -1146,12 +1146,7 @@ def _default_settings() -> dict:
         # from X's own logged-out endpoints either way (x_fulltext).
         "fxtwitter_enrichment_enabled": False,
         "fxtwitter_thread_lookup": False,
-        # E-1 (Zing enabler): keep the downloaded media file for short-video
-        # captures instead of deleting it after extraction, so a downstream
-        # director tool (Zing) can analyze the actual clip (cuts / captions /
-        # audio). OPT-IN, default OFF -- disk cost is real. Scope is
-        # source_type='short_video' ONLY; long-form captures always delete
-        # their media regardless of this flag.
+        # Opt in to keeping short videos and X videos for Zing.
         "keep_media": False,
         "keep_podcast_audio": True,
         # Dashboard appearance: "system" follows the OS (prefers-color-scheme);
@@ -4101,6 +4096,8 @@ def _caption_track_candidates(metadata: dict, lang: str | None) -> list[dict]:
 
 def _permanent_video_refusal(diagnostic: str) -> str | None:
     """``blocked`` or ``not_found`` when the text says the video will never be served to this caller."""
+    if _youtube_session_limit_message(diagnostic):
+        return None  # YouTube's session block also starts with "Video unavailable".
     lower = diagnostic.lower()
     if any(phrase in lower for phrase in (
             "this video is private", "private video", "members-only", "members only", "confirm your age",
@@ -4118,7 +4115,7 @@ def _permanent_video_refusal(diagnostic: str) -> str | None:
 
 
 def _temporary_refusal_signal(line: str) -> bool:
-    return _bot_check_message(line) or bool(re.search(r"\b429\b", line))
+    return _bot_check_message(line) or _youtube_session_limit_message(line) or bool(re.search(r"\b429\b", line))
 
 
 def _error_lines(text: str) -> list[str]:
@@ -4148,6 +4145,18 @@ def _error_lines_or_text(text: str) -> str:
 
 def _bot_check_message(diagnostic: str) -> bool:
     return bool(re.search(r"\b(?:not a bot|bot check|captcha|confirm you(?: are|'re|’re) (?:a )?human)\b",
+                          diagnostic, re.IGNORECASE))
+
+
+# yt-dlp 2026.10.26 (extractor/youtube/_video.py) reports YouTube's block on
+# this session as "Video unavailable. This content isn't available, try again
+# later" and adds that the session "has been rate-limited by YouTube for up to
+# an hour". It is a rate limit on the network, not a removed video.
+YOUTUBE_SESSION_LIMIT_SEC = 60 * 60
+
+
+def _youtube_session_limit_message(diagnostic: str) -> bool:
+    return bool(re.search(r"content isn(?:'|’)t available, try again later|rate-limited by youtube",
                           diagnostic, re.IGNORECASE))
 
 
@@ -4282,7 +4291,13 @@ def _library_transcript(video_id: str) -> dict | None:
     note = None
     if asr.get("coverage") == "sampled_sections":
         note = "The saved copy covers sampled sections of a long video, not every minute."
+    from library_lookup import caption_coverage_of
+    coverage = caption_coverage_of(sidecar)
+    if coverage:
+        # A short caption track must not read as the whole transcript.
+        note = " ".join(filter(None, [note, coverage["caption_coverage"]["note"]]))
     return {
+        **coverage,
         "video_id": video_id,
         "title": sidecar.get("title") or (row or {}).get("title"),
         "segments": segments,
@@ -5165,19 +5180,27 @@ def _start_backfill_thread() -> None:
             _run_phase2_author_backfill_once()
         except Exception:
             log.exception("phase 2 author backfill crashed")
-        # Promote legacy metric snapshots in bounded ticks. The cursor is
-        # process-local: the only durable writes are yoinks.metadata_json.
-        after_video_id = ""
-        while not _backfill_cancel.is_set():
-            try:
-                result = _run_engagement_backfill_tick(after_video_id)
-            except Exception:
-                log.exception("engagement backfill tick crashed")
-                return
-            if result["complete"]:
-                return
-            after_video_id = result["after_video_id"]
-            if _backfill_cancel.wait(_ENGAGEMENT_BACKFILL_TICK_SEC):
+        # Promote legacy metric snapshots and judge how far older caption saves
+        # reach, one bounded tick of each per wait, so a long engagement scan
+        # can't hold back coverage in short sessions. Cursors are process-local:
+        # the only durable writes are yoinks.metadata_json.
+        scans = {"engagement": [_run_engagement_backfill_tick, ""],
+                 "caption coverage": [_run_caption_coverage_backfill_tick, ""]}
+        while scans and not _backfill_cancel.is_set():
+            for name, scan in list(scans.items()):
+                if _backfill_cancel.is_set():
+                    return
+                try:
+                    result = scan[0](scan[1])
+                except Exception:
+                    log.exception("%s backfill tick crashed", name)
+                    del scans[name]
+                    continue
+                if result["complete"]:
+                    del scans[name]
+                else:
+                    scan[1] = result["after_video_id"]
+            if scans and _backfill_cancel.wait(_ENGAGEMENT_BACKFILL_TICK_SEC):
                 return
 
     threading.Thread(target=_runner, name="index-backfill", daemon=True).start()
@@ -6102,6 +6125,93 @@ _PHASE2_BACKFILL_KEY = "phase2_author_backfill_done"
 
 _ENGAGEMENT_BACKFILL_MAX_BYTES = 32 * 1024 * 1024
 _ENGAGEMENT_BACKFILL_TICK_SEC = 30
+_COVERAGE_BACKFILL_ROWS = 25
+_NO_FACT = object()
+
+
+def _saved_coverage(*, row=None, url=None) -> dict:
+    """{"caption_coverage": ...} when the saved item (or the link's best saved
+    match) has captions that stop early, else {}. Reads the index only."""
+    import library_lookup
+    try:
+        facts = library_lookup.item_completeness(row) if row else library_lookup.link_completeness(url, _get_index)
+    except Exception:  # noqa: BLE001 - a reply is never refused for its note
+        return {}
+    return {"caption_coverage": facts["caption_coverage"]} if facts.get("caption_coverage") else {}
+
+
+def _run_caption_coverage_backfill_tick(after_video_id: str = "") -> dict:
+    """Judge older long saves the index never checked, 25 rows / 32 MB per tick.
+
+    A row saved before caption coverage existed has no caption_coverage key.
+    Each sidecar is read once and the fact stored (null when the captions
+    cover the media or the words aren't captions), so a restart skips it.
+    No file is written and nothing is fetched. A sidecar that can't be read
+    or judged is left unchecked and the scan moves on.
+    """
+    from library_lookup import video_capture_facts
+    idx = _get_index()
+    with idx.read_snapshot() as db:
+        rows = [dict(r) for r in db.execute(
+            "SELECT video_id, sidecar_path, yoinked_at FROM yoinks WHERE deleted_at IS NULL AND video_id > ? "
+            "AND sidecar_path IS NOT NULL AND sidecar_path != '' AND json_valid(metadata_json) "
+            "AND json_type(metadata_json, '$.caption_coverage') IS NULL "
+            "AND CAST(json_extract(metadata_json, '$.duration_seconds') AS REAL) >= ? "
+            "AND coalesce(source_type, 'video') IN ('video', 'short_video', 'episode') "
+            "ORDER BY video_id LIMIT ?",
+            (after_video_id, transcript_review.COVERAGE_MIN_SECONDS, _COVERAGE_BACKFILL_ROWS))]
+    result = {"after_video_id": after_video_id, "scanned": 0, "updated": 0,
+              "bytes_read": 0, "complete": not rows}
+    for row in rows:
+        if _backfill_cancel.is_set():
+            return result
+        fact = _NO_FACT
+        path = Path(row["sidecar_path"])
+        try:
+            size = path.stat().st_size
+            left = _ENGAGEMENT_BACKFILL_MAX_BYTES - result["bytes_read"]
+            if size > left and result["scanned"]:
+                return result  # the next tick starts here with a fresh budget
+            if size <= left and path.is_file():
+                # The budget is spent before any byte is read, so a failure
+                # midway still counts it. Unbuffered reads never ask for more
+                # than was reserved, and a file whose size moved is skipped.
+                result["bytes_read"] += size
+                chunks, got = [], 0
+                with path.open("rb", buffering=0) as stream:
+                    while got < size:
+                        chunk = stream.read(size - got)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        got += len(chunk)
+                    final = os.fstat(stream.fileno()).st_size
+                if got != size or final != size:
+                    if result["scanned"]:
+                        return result  # it changed while read: start here next tick
+                    raise ValueError("sidecar changed size while it was read")
+                sidecar = json.loads(b"".join(chunks))
+                if isinstance(sidecar, dict) and str(sidecar.get("video_id") or row["video_id"]) == row["video_id"]:
+                    fact = video_capture_facts(sidecar).get("caption_coverage")
+        except Exception:  # noqa: BLE001 - one bad sidecar never stops the scan
+            log.warning("caption coverage: could not judge %s", row["video_id"])
+        if fact is not _NO_FACT:
+            with idx.write_transaction() as conn:
+                current = conn.execute(
+                    "SELECT metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL AND sidecar_path IS ? "
+                    "AND yoinked_at IS ? AND json_valid(metadata_json) "
+                    "AND json_type(metadata_json, '$.caption_coverage') IS NULL",
+                    (row["video_id"], row["sidecar_path"], row["yoinked_at"])).fetchone()
+                stored = transcript_review.with_coverage_fact(current[0], fact) if current else None
+                if stored is not None:
+                    # Only the fact is added; the connected library reads it
+                    # out of its signature, so no new connected event follows.
+                    result["updated"] += conn.execute(
+                        "UPDATE yoinks SET metadata_json=? WHERE video_id=? AND deleted_at IS NULL "
+                        "AND metadata_json IS ?", (stored, row["video_id"], current[0])).rowcount
+        result["scanned"] += 1
+        result["after_video_id"] = row["video_id"]
+    return result
 
 
 def _run_engagement_backfill_tick(after_video_id: str = "") -> dict:
@@ -7443,7 +7553,11 @@ def _run_child(executable: str, *args: str, cancel_event: threading.Event | None
                         group["caption_refused"] = True
                     _note_youtube_bot_check()
                 elif endpoints := _youtube_429_endpoints(e):
-                    _get_youtube_pacer().refused("rate_limited", captions="media" not in endpoints)
+                    # An hour-long session block pauses the lane for the pacer's longest wait.
+                    _get_youtube_pacer().refused(
+                        "rate_limited", YOUTUBE_SESSION_LIMIT_SEC if _youtube_session_limit_message(
+                            _error_lines_or_text(_refusal_diagnostic(e))) else None,
+                        captions="media" not in endpoints)
                 raise
     return run()
 
@@ -9340,10 +9454,20 @@ def _video_capture_id(url: str, metadata: dict) -> str:
 
 
 def _video_capture_folder(parent: Path, url: str, metadata: dict) -> Path:
-    """Keep the title readable while reserving space for source identity."""
+    """Keep the title readable while reserving space for source identity.
+
+    A long title shortens so no file of the save passes the Windows path
+    limit: neither the deepest name a capture folder holds nor a name that
+    repeats the folder's own. Room stays free for a "_99" suffix
+    (_create_video_entry_folder). Ordinary paths keep 63 characters.
+    """
+    from uoink_core.storage import CAPTURE_DEEPEST_NAME, CAPTURE_OWN_NAME_EXTRA, WINDOWS_MAX_PATH
     title_slug = slugify(metadata.get("title") or "Untitled") or "video"
     suffix = hashlib.sha256(_video_capture_source(url).encode("utf-8")).hexdigest()[:16]
-    return parent / f"{title_slug[:63]}_{suffix}"
+    free = WINDOWS_MAX_PATH - len(str(parent)) - 2 - len("_99")
+    longest = min(free - CAPTURE_DEEPEST_NAME, (free - len("_99") - CAPTURE_OWN_NAME_EXTRA) // 2)
+    stem = title_slug[:max(0, min(63, longest - len(suffix) - 1))]
+    return parent / (f"{stem}_{suffix}" if stem else suffix)
 
 
 def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
@@ -9895,12 +10019,28 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
     facts = video_capture_facts(sidecar)
     if comments:
         facts["has_supporting_content"] = True
+    # json_patch drops a null member, and null records "checked, covered".
+    coverage = facts.pop("caption_coverage", _NO_FACT)
     with _get_index().write_transaction() as conn:
         # An older row can hold empty or broken JSON; every reader treats that as {}.
-        conn.execute("UPDATE yoinks SET metadata_json=json_patch("
-                     "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
-                     "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
-                     (json.dumps(facts), row["video_id"], str(sidecar_path)))
+        if coverage is _NO_FACT:
+            conn.execute("UPDATE yoinks SET metadata_json=json_patch("
+                         "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
+                         "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
+                         (json.dumps(facts), row["video_id"], str(sidecar_path)))
+        else:
+            # The same patch, on the text without the coverage fact, and the
+            # fact stored again as its last member: the connected signature
+            # reads it out, so a light save again changes nothing peers see.
+            current = conn.execute("SELECT metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL "
+                                   "AND sidecar_path=?", (row["video_id"], str(sidecar_path))).fetchone()
+            if current is not None:
+                text = transcript_review.without_coverage_fact(current[0])
+                patched = conn.execute("SELECT json_patch(CASE WHEN json_valid(?) THEN ? ELSE '{}' END, ?)",
+                                       (text, text, json.dumps(facts))).fetchone()[0]
+                conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=? AND deleted_at IS NULL "
+                             "AND sidecar_path=?", (transcript_review.with_coverage_fact(patched, coverage),
+                                                    row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
     return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
@@ -10186,10 +10326,19 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
     # Short directory and corpus names leave room for atomic-write temp names
     # under Windows MAX_PATH, even in long topics with a long capture slug.
     _raise_if_cancelled(cancel_event)
-    keep_media = (
-        source_type == SOURCE_TYPE_SHORT_VIDEO
+    # TwitterIE can follow a post's external link to another extractor.
+    x_video = (
+        _detect_platform_from_url(url) == PLATFORM_TWITTER
+        and metadata.get("extractor") == "twitter"
+        and not long_video_chunks
+    )
+    keep_requested = (
+        (source_type == SOURCE_TYPE_SHORT_VIDEO or x_video)
         and not transcript_only
         and bool(_read_settings().get("keep_media"))
+    )
+    keep_media = keep_requested and (
+        source_type == SOURCE_TYPE_SHORT_VIDEO or 0 < duration <= media_handoff.X_VIDEO_MAX_SECONDS
     )
     stage_root = None
     if refreshing:
@@ -10732,13 +10881,6 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # behavior. Consumers see `comments_status: "pending"` until the
         # worker either succeeds (`fetched`), finds none (`disabled`), or
         # fails (`unavailable`).
-        #
-        # E-1 (Zing enabler): opt-in keep_media retains the downloaded media
-        # file for SHORT-VIDEO captures only, so a downstream director tool
-        # (Zing) can analyze the actual clip (cuts / captions / audio). Scoped
-        # to short_video because shorts are tens of MB while long-form media
-        # can run to gigabytes. Default OFF: deletion below stays the unchanged
-        # path and the sidecar gains no field.
         try:
             sidecar = {
                 "schema_version": 2,  # bumped: structured screenshots + comments
@@ -10857,6 +10999,8 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             # sidecar stays byte-identical to before.
             if keep_media:
                 sidecar["media_file"] = video_files[0].name
+            elif keep_requested and x_video and duration > media_handoff.X_VIDEO_MAX_SECONDS:
+                sidecar["x_video_limit_seconds"] = media_handoff.X_VIDEO_MAX_SECONDS
             # A5: extraction-time health snapshot, stored on the sidecar.
             sidecar["health"] = compute_health(sidecar)
             # v2.5: stamp the per-file data-shape version. Lets v2.5+ readers tell
@@ -11174,6 +11318,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         except Exception as e:
             log.warning("capture toast failed: %s", e)
 
+    from library_lookup import caption_coverage_of
     return {
         "ok": True,
         "folder": str(output_folder),
@@ -11203,6 +11348,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         "long_video_chunks": long_video_chunks,
         "processed_media_seconds": processed_media_seconds,
         "source_duration_seconds": int(duration),
+        **caption_coverage_of(sidecar),
     }
 
 
@@ -11219,6 +11365,9 @@ def _youtube_429_endpoints(e: BaseException) -> set[str]:
         return set()
     endpoints = set()
     for line in diagnostic.splitlines():
+        if _youtube_session_limit_message(line):
+            endpoints.add("media")
+            continue
         if not re.search(r"\b429\b", line):
             continue
         if re.search(r"\b(?:subtitles?|captions?|timedtext)\b", line, re.IGNORECASE):
@@ -11328,18 +11477,24 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         output = _refusal_diagnostic(e)
         permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
         return {"code": permanent} if permanent else {}
-    facts = {"code": code}
+    # Without a known cooldown, suggest the first wait Uoink's own queue would
+    # use. YouTube's hour on this session outlasts any shorter local cooldown.
+    floor = (YOUTUBE_SESSION_LIMIT_SEC if code == "rate_limited"
+             and _youtube_session_limit_message(_refusal_diagnostic(e)) else 0)
+    facts = {"code": code, "retry_after_seconds": floor or (
+        _BOT_CHECK_BACKOFF_SEC[0] if code == "bot_check" else _RATE_LIMIT_BACKOFF_SEC[0])}
     if _youtube_bot_check_clock is time.monotonic:
         pacer = _get_youtube_pacer()
         until = pacer.status()["until"]
         seconds = max(0, int(until - pacer.clock())) if until else 0
         if seconds:
-            facts["retry_after_seconds"] = seconds
+            facts["retry_after_seconds"] = max(seconds, floor)
         return facts
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
         if _youtube_bot_check_until is not None and _youtube_bot_check_until > now:
-            facts["retry_after_seconds"] = int(min(_youtube_bot_check_until - now, YOUTUBE_BOT_CHECK_COOLDOWN_SEC))
+            facts["retry_after_seconds"] = max(floor, int(min(_youtube_bot_check_until - now,
+                                                               YOUTUBE_BOT_CHECK_COOLDOWN_SEC)))
     return facts
 
 
@@ -11357,6 +11512,9 @@ def _youtube_block_detail(e: BaseException) -> str:
 def _youtube_block_delay(e: BaseException, attempts: int) -> int:
     """Seconds to wait before the next try; never inside the bot-check cooldown."""
     if not _is_youtube_bot_check(e) or _is_youtube_rate_limit(e):
+        if (isinstance(e, subprocess.CalledProcessError)
+                and _youtube_session_limit_message(_refusal_diagnostic(e))):
+            return max(_RATE_LIMIT_BACKOFF_SEC[attempts], YOUTUBE_SESSION_LIMIT_SEC)
         return _RATE_LIMIT_BACKOFF_SEC[attempts]
     left = _youtube_bot_check_status()["seconds_left"]
     return max(_BOT_CHECK_BACKOFF_SEC[attempts], left)
@@ -11465,6 +11623,9 @@ def _plain_error_from_text(text: str) -> str:
         ):
             if any(signal in lower for signal in signals):
                 return message
+    if source == "YouTube" and _youtube_session_limit_message(lower):
+        return ("YouTube paused requests from this network for up to an hour. "
+                "Wait, then retry this one.")
     if ("too many requests" in lower or "http error 429" in lower
             or "rate-limit" in lower or "rate limit" in lower):
         # Terminal contexts store this string, so it can't promise a retry
@@ -20981,7 +21142,9 @@ def _research_library_transcript(video_id: str) -> dict | None:
         source = "captions"
     else:
         source = None
-    return {"transcript_source": source, "duration_seconds": sidecar.get("duration_seconds")}
+    from library_lookup import caption_coverage_of
+    return {"transcript_source": source, "duration_seconds": sidecar.get("duration_seconds"),
+            **caption_coverage_of(sidecar)}
 
 
 def _list_import_ytdlp(url: str, start: int, end: int) -> dict:
@@ -22050,9 +22213,9 @@ def _zing_probe() -> dict:
 _ZING_ERROR_TEXT = {
     "invalid_ref": "Zing did not accept this item.",
     "uoink_unavailable": "Zing could not reach Uoink. Check that Uoink is running, then try again.",
-    "media_unavailable": ("Keep this item's media first. Uoink keeps the video only for short "
-                          "videos, and only when the keep_media setting is on, so turn it on "
-                          "and capture the item again."),
+    "media_unavailable": ("Keep this item's media first. For short videos, turn on keep_media "
+                          "and capture in full mode. This also works for native X videos "
+                          f"up to {media_handoff.x_video_limit_text(media_handoff.X_VIDEO_MAX_SECONDS)} long."),
     "project_exists": "Zing already has a project for this item. Open it from Zing.",
     "failed": "Zing could not start. Try again.",
     "download_failed": "Zing could not download the video. Check your connection and the link, then try again.",
@@ -26145,9 +26308,7 @@ class Handler(BaseHTTPRequestHandler):
             "fxtwitter_thread_lookup",
             "fxtwitter_enrichment_enabled",  # 3.18 FxTwitter for X text (default OFF)
             "keep_podcast_audio",
-            "keep_media",                   # E-1 Zing enabler -- keep
-                                            # short-video media after
-                                            # extraction (default OFF)
+            "keep_media",                   # short videos and X videos (default OFF)
             "relay_enabled",                # Uoink Relay phone inbox
                                             # (default OFF)
         )
@@ -28346,6 +28507,9 @@ class Handler(BaseHTTPRequestHandler):
                 and frame.get("reason") in ("chapter", "replay", "opening")
             ]
         filtered["pins"] = _get_index().get_pins(video_id)
+        # Captions that stop early say so here too, as on every other reader.
+        from library_lookup import caption_coverage_of
+        filtered.update(caption_coverage_of(data))
         raw_transcript = data.get("transcript")
         held = data.get("held_transcript_lines")
         if isinstance(held, list):
@@ -30013,6 +30177,7 @@ class Handler(BaseHTTPRequestHandler):
                         "ok": True, "reused": True, "video_id": video_id, "title": row.get("title"),
                         "video_slug": row.get("slug"),
                         "folder": str(Path(row["corpus_path"]).parent) if row.get("corpus_path") else None,
+                        **_saved_coverage(row=row),
                         **moments.add(idx, video_id, pin)}
                     if prior and prior_mode == long_video_mode and saved.get("pinned_seconds") == pin:
                         _record_single_extract_job(url, started_at, result=saved, long_video_mode=long_video_mode,
@@ -30036,6 +30201,8 @@ class Handler(BaseHTTPRequestHandler):
                 # queued, already queued, or already saving. A pin on a video
                 # that is already saved was answered just above.
                 status, reply = _busy_reply(retry_url, interval, long_video_mode, ownership)
+                if status == 200:
+                    reply.update(_saved_coverage(url=retry_url))
                 if video_id and reply.get("pending_id"):
                     reply.update(moments.add(_get_index(), video_id, pin,
                                              pending_id=reply["pending_id"]))
@@ -30164,6 +30331,8 @@ class Handler(BaseHTTPRequestHandler):
                                 **(options.fields() if options.special else {}),
                                 "pending_id": pending_id,
                                 "retry_after": existing.get("retry_after") or retry_after,
+                                "retry_after_seconds": max(0, math.ceil((datetime.fromisoformat(
+                                    existing.get("retry_after") or retry_after) - datetime.now()).total_seconds())),
                                 "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
                                            else "youtube_bot_check"),
                                 "long_video_mode": (existing.get("long_video_mode")
@@ -30190,6 +30359,7 @@ class Handler(BaseHTTPRequestHandler):
                             "queued": True,
                             "pending_id": pending_id,
                             "retry_after": retry_after,
+                            "retry_after_seconds": first_delay,
                             "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
                                        else "youtube_bot_check"),
                             "long_video_mode": long_video_mode,

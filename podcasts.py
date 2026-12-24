@@ -49,7 +49,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import source_subscriptions
 from moments import citation_link
 from uoink_core.storage import (
-    LibraryPathError, StorageSubtree, atomic_output, checked_path, ensure_parent, open_regular, read_checked_bytes,
+    WINDOWS_MAX_PATH, LibraryPathError, PathTooLongError, StorageSubtree, atomic_output, checked_path,
+    ensure_parent, open_regular, read_checked_bytes,
 )
 
 log = logging.getLogger("uoink.podcasts")
@@ -1360,7 +1361,7 @@ def cache_feed_artwork(data_root: Path, feed: dict, artwork_url: str | None,
     if not link or not title or title.casefold() == "untitled podcast":
         return None
     root = podcast_storage(data_root)
-    folder = Path(root) / _slugify(title, fallback=f"feed-{feed.get('id') or 0}")
+    folder = _show_folder(root, title, f"feed-{feed.get('id') or 0}")
     for suffix in _ARTWORK_TYPES.values():
         cached = checked_path(root, folder / f"artwork{suffix}")
         if cached.is_file():
@@ -1480,11 +1481,112 @@ def _check_corpus_identity(idx, existing: dict | None, row: dict, video_id: str)
             f"corpus id {video_id}: {reason}; refusing to overwrite or link")
 
 
+# A show folder holds the feed's artwork, each episode's recording and
+# transcript ("<episode>--<32 hex>.transcript.json") and each published
+# episode's corpus folder ("<title>-<11 hex>/"). Titles in these names shorten
+# so no file passes the Windows path limit. The episode part shortens first.
+# The show shortens only as far as an 8-character episode part needs, so it
+# depends on the folder depth alone and every episode of a show shares one
+# folder. Ordinary depths keep the full names.
+_SHORTEST_SLUG = 8
+# The transcript, plus room for a temporary copy that repeats its name
+# (".<name>.<8>.tmp"; whisper_runner's own copy is the shorter ".<32 hex>.tmp").
+_TRANSCRIPT_TAIL = len("--") + 32 + len(".transcript.json") + len("..12345678.tmp")
+# A corpus folder holds "<folder name>.md" and ".json", their temporary copies
+# (".<32 hex>.tmp") and, deepest, the media input record (".media-inputs/" +
+# 64 hex + ".json"). Retranscription and caption repair, which write the longer
+# names counted in CAPTURE_DEEPEST_NAME, work only in the Desktop library.
+_CORPUS_DEEPEST_NAME = 83
+
+
+def _corpus_room(title: int) -> int:
+    """Longest path under a show folder for a corpus folder whose title part
+    is ``title`` characters: its sidecar or its deepest file."""
+    folder = title + len("-") + 11
+    return 1 + folder + 1 + max(folder + len(".json"), _CORPUS_DEEPEST_NAME)
+
+
+def _limit_applies() -> bool:
+    """True where a longer path would fail: Windows without long paths for
+    this process. Elsewhere the shortest names are used and the OS decides."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        enabled = ctypes.windll.ntdll.RtlAreLongPathsEnabled
+        enabled.restype = ctypes.c_ubyte
+        return not enabled()
+    except (AttributeError, OSError):
+        return True
+
+
+def _show_folder(root, title, fallback) -> Path:
+    """root/<show>, shortened only when a shortest episode name would not fit."""
+    show = _slugify(title, fallback=fallback)
+    free = WINDOWS_MAX_PATH - len(str(Path(root))) - 1 - max(
+        1 + _SHORTEST_SLUG + _TRANSCRIPT_TAIL, _corpus_room(_SHORTEST_SLUG))
+    if free < min(len(show), _SHORTEST_SLUG) and _limit_applies():
+        raise PathTooLongError(WINDOWS_MAX_PATH - free + min(len(show), _SHORTEST_SLUG))
+    return Path(root) / (show if len(show) <= free else show[:max(free, _SHORTEST_SLUG)].rstrip("-"))
+
+
+def _corpus_slugs(row) -> tuple[str, str]:
+    return (_slugify(row.get("podcast_title") or "Untitled podcast", fallback=f"feed-{row['feed_id']}"),
+            _slugify(row.get("title") or "Untitled episode", fallback=f"ep-{row['id']}"))
+
+
 def episode_corpus_folder(root, row):
+    """root/<show>/<title>-<id>/ for an episode that has no corpus folder yet."""
     _, suffix = _episode_corpus_id(row)
-    show = _slugify(row.get("podcast_title") or "Untitled podcast", fallback=f"feed-{row['feed_id']}")
-    title = _slugify(row.get("title") or "Untitled episode", fallback=f"ep-{row['id']}")
-    return checked_path(root, Path(root) / show / f"{title}-{suffix}")
+    _, title = _corpus_slugs(row)
+    show = _show_folder(root, row.get("podcast_title") or "Untitled podcast", f"feed-{row['feed_id']}")
+    free = WINDOWS_MAX_PATH - len(str(show))
+    while len(title) > _SHORTEST_SLUG and _corpus_room(len(title)) > free:
+        title = title[:-1]
+    return checked_path(root, show / f"{title.rstrip('-')}-{suffix}")
+
+
+def _shortened_from(part: str, full: str) -> bool:
+    return part == full or any(full[:n].rstrip("-") == part for n in range(_SHORTEST_SLUG, len(full)))
+
+
+def _named_for_episode(root, row, corpus_path) -> Path | None:
+    """The corpus folder holding ``corpus_path`` when its name was made for this
+    episode at some library depth (root/<show>/<title>-<id>/<same name>.md,
+    show and title full or shortened from the episode's own), else None."""
+    _, suffix = _episode_corpus_id(row)
+    show, title = _corpus_slugs(row)
+    path = checked_path(root, Path(corpus_path))
+    parts = path.relative_to(Path(root).absolute()).parts
+    if len(parts) != 3 or parts[2] != parts[1] + ".md":
+        return None
+    name, sep, tail = parts[1].rpartition("-")
+    if sep != "-" or tail != suffix or not _shortened_from(parts[0], show) or not _shortened_from(name, title):
+        return None
+    return path.parent
+
+
+def _existing_corpus_folder(root, row, existing) -> Path | None:
+    """This episode's corpus folder if it already exists: the one its index row
+    records, at any library depth, or one with the full name whose sidecar
+    names this episode. A republish keeps its folder; nothing is renamed."""
+    video_id, suffix = _episode_corpus_id(row)
+    try:
+        folder = _named_for_episode(root, row, existing["corpus_path"]) if existing else None
+        if folder is not None and folder.is_dir():
+            return folder
+    except (OSError, ValueError, TypeError):
+        pass
+    show, title = _corpus_slugs(row)
+    try:
+        folder = checked_path(root, Path(root) / show / f"{title}-{suffix}")
+        sidecar = json.loads(read_checked_bytes(root, folder / f"{folder.name}.json", limit=64 * 1024 * 1024))
+        if (sidecar.get("video_id"), sidecar.get("feed_url"), sidecar.get("guid")) == (
+                video_id, *_episode_full_identity(row)[:2]):
+            return folder
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def corpus_storage(idx, item, data_root):
@@ -1500,10 +1602,11 @@ def corpus_storage(idx, item, data_root):
         # Titles may have changed on the feed since this snapshot was published.
         saved = dict(episode, podcast_title=meta.get("podcast_title") or episode["podcast_title"],
                      title=item.get("title") or episode["title"])
-        folder = episode_corpus_folder(root, saved)
-        for field, suffix in (("corpus_path", ".md"), ("sidecar_path", ".json")):
-            if checked_path(root, Path(item[field])) != folder / (folder.name + suffix):
-                raise ValueError
+        # A long title may have been shortened to fit the library's depth
+        # when it was saved, and the library may have moved since.
+        folder = _named_for_episode(root, saved, item["corpus_path"])
+        if folder is None or checked_path(root, Path(item["sidecar_path"])) != folder / (folder.name + ".json"):
+            raise ValueError
         return root
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise LibraryPathError("The saved files do not belong to this podcast episode.") from exc
@@ -1818,15 +1921,14 @@ def episode_to_corpus(idx, episode_id: int, *, data_root: Path, topic_classifier
     video_id, _ = _episode_corpus_id(row)
     podcast_title = row.get("podcast_title") or "Untitled podcast"
     episode_title = row.get("title") or "Untitled episode"
-    folder = episode_corpus_folder(root, row)
-    corpus_path = folder / f"{folder.name}.md"
-    sidecar_path = folder / f"{folder.name}.json"
-
     existing = idx.get_yoink(video_id)
     # AS-06: the shortened corpus id is not the identity. Refuse to write over
     # a row that carries another feed/GUID, and persist the full identity
     # (normalized feed URL, GUID, capture key) with this publication.
     _check_corpus_identity(idx, existing, row, video_id)
+    folder = _existing_corpus_folder(root, row, existing) or episode_corpus_folder(root, row)
+    corpus_path = folder / f"{folder.name}.md"
+    sidecar_path = folder / f"{folder.name}.json"
     # BC-2/BC-3d/BC-3f: mint after consuming the transcript file, carry
     # those exact bytes on the ticket, and recheck them under the fence
     # before building or replacing files and again inside publication.
@@ -2124,17 +2226,31 @@ def reconcile_episode_corpus_links(
 
 def _episode_audio_path(data_root: Path, feed_row: dict,
                          episode_row: dict) -> Path:
-    feed_slug = _slugify(feed_row.get("title") or feed_row.get("feed_url"),
-                          fallback=f"feed-{feed_row.get('id') or 0}")
     ep_slug = _slugify(episode_row.get("title"),
                         fallback=f"ep-{episode_row.get('id') or 0}")
-    folder = checked_path(podcast_storage(data_root), _podcast_root(data_root) / feed_slug)
     audio_format = "mp3"
     if sys.platform == "darwin":
         import _platform
         audio_format = _platform.podcast_audio_format()
     identity = _episode_full_identity({"feed_url": feed_row.get("feed_url"), "guid": episode_row.get("guid")})[2]
-    path = folder / f"{ep_slug}--{identity.removeprefix('podcast:')[:32]}.{audio_format}"
+    tail = f"--{identity.removeprefix('podcast:')[:32]}"
+    # A recording already saved for this episode keeps its name and folder,
+    # wherever the library's depth would put a new one.
+    try:
+        recorded = checked_path(podcast_storage(data_root), Path(episode_row.get("audio_local_path") or ""))
+        if (len(recorded.relative_to(_podcast_root(data_root)).parts) == 2 and recorded.is_file()
+                and recorded.name.endswith(f"{tail}.{audio_format}")):
+            return recorded
+    except (OSError, ValueError):
+        pass
+    folder = checked_path(podcast_storage(data_root), _show_folder(
+        _podcast_root(data_root), feed_row.get("title") or feed_row.get("feed_url"),
+        f"feed-{feed_row.get('id') or 0}"))
+    # The deepest file is folder/<episode>--<32 hex>.transcript.json (with room for a copy).
+    free = WINDOWS_MAX_PATH - len(str(folder)) - 1 - _TRANSCRIPT_TAIL
+    if len(ep_slug) > free:
+        ep_slug = ep_slug[:max(free, _SHORTEST_SLUG)].rstrip("-")
+    path = folder / f"{ep_slug}{tail}.{audio_format}"
     ensure_parent(podcast_storage(data_root), path)
     return path
 
@@ -2244,6 +2360,8 @@ def download_episode_audio(idx, episode_id: int, *,
 
     try:
         out_path = _episode_audio_path(Path(data_root), feed, episode)
+    except PathTooLongError as exc:
+        return {"ok": False, "episode_id": episode_id, "error": str(exc)}
     except OSError:
         return {"ok": False, "episode_id": episode_id, "error": "The podcast download folder is unavailable."}
     lock = source_subscriptions.CaptureLock.acquire(data_root, _audio_lock_key(out_path), timeout=5)
