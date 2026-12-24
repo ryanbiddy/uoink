@@ -30,8 +30,8 @@ ODD = ("CON: \u201cWhy\u201d AI/agents \\ <win> | ok? * \u202eRTL\u202c e\u0301 
 TITLES = ["A" * 300, ODD, "\U0001F600" * 200, "CON", "nul.txt", "...", "Clip"]
 
 
-# Every path the code under test creates, renames to or copies to, while a
-# recording is open. Paths written by the test's own fakes are kept too: they
+# Record writes, including temporary names that disappear before a save ends.
+# Paths written by the test's own fakes are kept too: they
 # stand in for yt-dlp and ffmpeg, which write the same names.
 _RECORDINGS = []
 
@@ -65,6 +65,12 @@ def written():
         yield paths
     finally:
         _RECORDINGS.remove(paths)
+
+
+def record_saved_files(paths, folder):
+    # On POSIX, atomic_output opens and renames relative to a directory fd.
+    # The audit hook sees bare names, so also measure the published files.
+    paths.update(str(p) for p in folder.rglob("*") if p.is_file())
 
 
 def inside(paths, folder):
@@ -109,9 +115,9 @@ DEEPEST_SHELF = "C:\\" + "S" * 135
 
 
 @pytest.mark.parametrize("parent", [
-    r"C:\Users\hello\Desktop\Uoink\Clips",
+    r"C:\Users\dummy\Desktop\Uoink\Clips",
     r"C:\Users\firstname.lastname\Desktop\Uoink\Customer Research 2026",
-    r"C:\Users\hello\Desktop\Uoink" + "\\" + "S" * 64,
+    r"C:\Users\dummy\Desktop\Uoink" + "\\" + "S" * 64,
     ONEDRIVE_SHELF[:-10],
     DEEPEST_SHELF,
 ])
@@ -141,7 +147,7 @@ def test_a_shelf_too_deep_for_any_title_keeps_the_identity_name():
 
 
 def test_short_paths_keep_todays_names():
-    parent = PureWindowsPath(r"C:\Users\hello\Desktop\Uoink\Clips")
+    parent = PureWindowsPath(r"C:\Users\dummy\Desktop\Uoink\Clips")
     folder = server._video_capture_folder(parent, "https://www.youtube.com/watch?v=abcdefghijk", {"title": "A" * 300})
     assert folder.name == "A" * 63 + "_" + folder.name[-16:]
 
@@ -242,6 +248,7 @@ def test_every_name_a_save_writes_fits_the_folder_budget(library, helper, monkey
         _shorter_transcript(monkeypatch)
         result = server.retranscribe_item(video_id, "small")
         assert result["shorter"]
+        record_saved_files(paths, folder)
         backup = json.loads(Path(helper.get_yoink(video_id)["sidecar_path"]).read_bytes())["transcript_backup"]
         assert server.retranscribe_item(video_id, "small", restore=backup)["restored"]
     names = inside(paths, folder)
@@ -277,6 +284,7 @@ def test_caption_repair_backup_fits_the_folder_budget(library, helper, monkeypat
     server._publish_capture_media(helper, folder, side, corpus, side_path)
     with written() as paths:
         assert server.repair_rolling_captions(VID, dry_run=False)["removed_words"] > 0
+        record_saved_files(paths, folder)
     names = inside(paths, folder)
     assert any(n.startswith("captions-before-") for n in names)
     check_budget(names, folder.name)
@@ -432,27 +440,28 @@ def test_long_show_and_episode_titles_fit_at_every_depth(tmp_path_factory, monke
         idx.close()
 
 
-@pytest.mark.parametrize("root", [r"C:\Users\hello\AppData\Local\Uoink",
-                                  r"C:\Users\firstname.lastname\AppData\Local\Uoink"])
+@pytest.mark.parametrize("profile", ["dummy", "firstname.lastname"])
 @pytest.mark.parametrize("show,episode", [
     ("Acquired", "NVIDIA Part II: The Machine Learning Era"),
     ("My First Million", "How to Buy a Boring Local Business With Zero Down"),
     ("Lex Fridman Podcast", "#452 \u2013 Dario Amodei: Anthropic CEO on Claude, AGI & the Future of AI & Humanity"),
 ])
-def test_ordinary_depths_keep_todays_podcast_names(monkeypatch, root, show, episode):
+def test_ordinary_depths_keep_todays_podcast_names(monkeypatch, profile, show, episode):
     monkeypatch.setattr(podcasts, "checked_path", lambda root, path: Path(path))
     monkeypatch.setattr(podcasts, "ensure_parent", lambda *a: None)
-    storage_root = PureWindowsPath(root) / "Podcasts"
+    # Use native paths with the same length as a Windows profile on both hosts.
+    root = Path("C:/" if os.name == "nt" else "/c") / "Users" / profile / "AppData" / "Local" / "Uoink"
+    storage_root = root / "Podcasts"
     feed = {"id": 1, "title": show, "feed_url": "https://show.example/feed.xml"}
     row = {"id": 2, "feed_id": 1, "title": episode, "podcast_title": show, "guid": "g",
            "feed_url": feed["feed_url"]}
     full_show, full_title = podcasts._slugify(show), podcasts._slugify(episode)
     # Today's names already fit here: the sidecar and the media input record.
-    folder_len = len(root) + len(r"\Podcasts") + 1 + len(full_show) + 1 + len(full_title) + 12
+    folder_len = len(str(storage_root)) + 1 + len(full_show) + 1 + len(full_title) + 12
     assert folder_len + 1 + max(len(full_title) + 12 + len(".json"), 83) <= LIMIT
     folder = podcasts.episode_corpus_folder(storage_root, row)
     assert folder.parent == storage_root / full_show and folder.name.startswith(full_title + "-")
-    audio = podcasts._episode_audio_path(PureWindowsPath(root), feed, row)
+    audio = podcasts._episode_audio_path(root, feed, row)
     assert audio.parent == storage_root / full_show and audio.name.startswith(full_title + "--")
 
 
