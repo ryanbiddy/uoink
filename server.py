@@ -4291,7 +4291,13 @@ def _library_transcript(video_id: str) -> dict | None:
     note = None
     if asr.get("coverage") == "sampled_sections":
         note = "The saved copy covers sampled sections of a long video, not every minute."
+    from library_lookup import caption_coverage_of
+    coverage = caption_coverage_of(sidecar)
+    if coverage:
+        # A short caption track must not read as the whole transcript.
+        note = " ".join(filter(None, [note, coverage["caption_coverage"]["note"]]))
     return {
+        **coverage,
         "video_id": video_id,
         "title": sidecar.get("title") or (row or {}).get("title"),
         "segments": segments,
@@ -5174,19 +5180,27 @@ def _start_backfill_thread() -> None:
             _run_phase2_author_backfill_once()
         except Exception:
             log.exception("phase 2 author backfill crashed")
-        # Promote legacy metric snapshots in bounded ticks. The cursor is
-        # process-local: the only durable writes are yoinks.metadata_json.
-        after_video_id = ""
-        while not _backfill_cancel.is_set():
-            try:
-                result = _run_engagement_backfill_tick(after_video_id)
-            except Exception:
-                log.exception("engagement backfill tick crashed")
-                return
-            if result["complete"]:
-                return
-            after_video_id = result["after_video_id"]
-            if _backfill_cancel.wait(_ENGAGEMENT_BACKFILL_TICK_SEC):
+        # Promote legacy metric snapshots and judge how far older caption saves
+        # reach, one bounded tick of each per wait, so a long engagement scan
+        # can't hold back coverage in short sessions. Cursors are process-local:
+        # the only durable writes are yoinks.metadata_json.
+        scans = {"engagement": [_run_engagement_backfill_tick, ""],
+                 "caption coverage": [_run_caption_coverage_backfill_tick, ""]}
+        while scans and not _backfill_cancel.is_set():
+            for name, scan in list(scans.items()):
+                if _backfill_cancel.is_set():
+                    return
+                try:
+                    result = scan[0](scan[1])
+                except Exception:
+                    log.exception("%s backfill tick crashed", name)
+                    del scans[name]
+                    continue
+                if result["complete"]:
+                    del scans[name]
+                else:
+                    scan[1] = result["after_video_id"]
+            if scans and _backfill_cancel.wait(_ENGAGEMENT_BACKFILL_TICK_SEC):
                 return
 
     threading.Thread(target=_runner, name="index-backfill", daemon=True).start()
@@ -6111,6 +6125,93 @@ _PHASE2_BACKFILL_KEY = "phase2_author_backfill_done"
 
 _ENGAGEMENT_BACKFILL_MAX_BYTES = 32 * 1024 * 1024
 _ENGAGEMENT_BACKFILL_TICK_SEC = 30
+_COVERAGE_BACKFILL_ROWS = 25
+_NO_FACT = object()
+
+
+def _saved_coverage(*, row=None, url=None) -> dict:
+    """{"caption_coverage": ...} when the saved item (or the link's best saved
+    match) has captions that stop early, else {}. Reads the index only."""
+    import library_lookup
+    try:
+        facts = library_lookup.item_completeness(row) if row else library_lookup.link_completeness(url, _get_index)
+    except Exception:  # noqa: BLE001 - a reply is never refused for its note
+        return {}
+    return {"caption_coverage": facts["caption_coverage"]} if facts.get("caption_coverage") else {}
+
+
+def _run_caption_coverage_backfill_tick(after_video_id: str = "") -> dict:
+    """Judge older long saves the index never checked, 25 rows / 32 MB per tick.
+
+    A row saved before caption coverage existed has no caption_coverage key.
+    Each sidecar is read once and the fact stored (null when the captions
+    cover the media or the words aren't captions), so a restart skips it.
+    No file is written and nothing is fetched. A sidecar that can't be read
+    or judged is left unchecked and the scan moves on.
+    """
+    from library_lookup import video_capture_facts
+    idx = _get_index()
+    with idx.read_snapshot() as db:
+        rows = [dict(r) for r in db.execute(
+            "SELECT video_id, sidecar_path, yoinked_at FROM yoinks WHERE deleted_at IS NULL AND video_id > ? "
+            "AND sidecar_path IS NOT NULL AND sidecar_path != '' AND json_valid(metadata_json) "
+            "AND json_type(metadata_json, '$.caption_coverage') IS NULL "
+            "AND CAST(json_extract(metadata_json, '$.duration_seconds') AS REAL) >= ? "
+            "AND coalesce(source_type, 'video') IN ('video', 'short_video', 'episode') "
+            "ORDER BY video_id LIMIT ?",
+            (after_video_id, transcript_review.COVERAGE_MIN_SECONDS, _COVERAGE_BACKFILL_ROWS))]
+    result = {"after_video_id": after_video_id, "scanned": 0, "updated": 0,
+              "bytes_read": 0, "complete": not rows}
+    for row in rows:
+        if _backfill_cancel.is_set():
+            return result
+        fact = _NO_FACT
+        path = Path(row["sidecar_path"])
+        try:
+            size = path.stat().st_size
+            left = _ENGAGEMENT_BACKFILL_MAX_BYTES - result["bytes_read"]
+            if size > left and result["scanned"]:
+                return result  # the next tick starts here with a fresh budget
+            if size <= left and path.is_file():
+                # The budget is spent before any byte is read, so a failure
+                # midway still counts it. Unbuffered reads never ask for more
+                # than was reserved, and a file whose size moved is skipped.
+                result["bytes_read"] += size
+                chunks, got = [], 0
+                with path.open("rb", buffering=0) as stream:
+                    while got < size:
+                        chunk = stream.read(size - got)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        got += len(chunk)
+                    final = os.fstat(stream.fileno()).st_size
+                if got != size or final != size:
+                    if result["scanned"]:
+                        return result  # it changed while read: start here next tick
+                    raise ValueError("sidecar changed size while it was read")
+                sidecar = json.loads(b"".join(chunks))
+                if isinstance(sidecar, dict) and str(sidecar.get("video_id") or row["video_id"]) == row["video_id"]:
+                    fact = video_capture_facts(sidecar).get("caption_coverage")
+        except Exception:  # noqa: BLE001 - one bad sidecar never stops the scan
+            log.warning("caption coverage: could not judge %s", row["video_id"])
+        if fact is not _NO_FACT:
+            with idx.write_transaction() as conn:
+                current = conn.execute(
+                    "SELECT metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL AND sidecar_path IS ? "
+                    "AND yoinked_at IS ? AND json_valid(metadata_json) "
+                    "AND json_type(metadata_json, '$.caption_coverage') IS NULL",
+                    (row["video_id"], row["sidecar_path"], row["yoinked_at"])).fetchone()
+                stored = transcript_review.with_coverage_fact(current[0], fact) if current else None
+                if stored is not None:
+                    # Only the fact is added; the connected library reads it
+                    # out of its signature, so no new connected event follows.
+                    result["updated"] += conn.execute(
+                        "UPDATE yoinks SET metadata_json=? WHERE video_id=? AND deleted_at IS NULL "
+                        "AND metadata_json IS ?", (stored, row["video_id"], current[0])).rowcount
+        result["scanned"] += 1
+        result["after_video_id"] = row["video_id"]
+    return result
 
 
 def _run_engagement_backfill_tick(after_video_id: str = "") -> dict:
@@ -9918,12 +10019,28 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
     facts = video_capture_facts(sidecar)
     if comments:
         facts["has_supporting_content"] = True
+    # json_patch drops a null member, and null records "checked, covered".
+    coverage = facts.pop("caption_coverage", _NO_FACT)
     with _get_index().write_transaction() as conn:
         # An older row can hold empty or broken JSON; every reader treats that as {}.
-        conn.execute("UPDATE yoinks SET metadata_json=json_patch("
-                     "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
-                     "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
-                     (json.dumps(facts), row["video_id"], str(sidecar_path)))
+        if coverage is _NO_FACT:
+            conn.execute("UPDATE yoinks SET metadata_json=json_patch("
+                         "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?) "
+                         "WHERE video_id=? AND deleted_at IS NULL AND sidecar_path=?",
+                         (json.dumps(facts), row["video_id"], str(sidecar_path)))
+        else:
+            # The same patch, on the text without the coverage fact, and the
+            # fact stored again as its last member: the connected signature
+            # reads it out, so a light save again changes nothing peers see.
+            current = conn.execute("SELECT metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL "
+                                   "AND sidecar_path=?", (row["video_id"], str(sidecar_path))).fetchone()
+            if current is not None:
+                text = transcript_review.without_coverage_fact(current[0])
+                patched = conn.execute("SELECT json_patch(CASE WHEN json_valid(?) THEN ? ELSE '{}' END, ?)",
+                                       (text, text, json.dumps(facts))).fetchone()[0]
+                conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=? AND deleted_at IS NULL "
+                             "AND sidecar_path=?", (transcript_review.with_coverage_fact(patched, coverage),
+                                                    row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
     return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
@@ -11201,6 +11318,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         except Exception as e:
             log.warning("capture toast failed: %s", e)
 
+    from library_lookup import caption_coverage_of
     return {
         "ok": True,
         "folder": str(output_folder),
@@ -11230,6 +11348,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         "long_video_chunks": long_video_chunks,
         "processed_media_seconds": processed_media_seconds,
         "source_duration_seconds": int(duration),
+        **caption_coverage_of(sidecar),
     }
 
 
@@ -21023,7 +21142,9 @@ def _research_library_transcript(video_id: str) -> dict | None:
         source = "captions"
     else:
         source = None
-    return {"transcript_source": source, "duration_seconds": sidecar.get("duration_seconds")}
+    from library_lookup import caption_coverage_of
+    return {"transcript_source": source, "duration_seconds": sidecar.get("duration_seconds"),
+            **caption_coverage_of(sidecar)}
 
 
 def _list_import_ytdlp(url: str, start: int, end: int) -> dict:
@@ -28386,6 +28507,9 @@ class Handler(BaseHTTPRequestHandler):
                 and frame.get("reason") in ("chapter", "replay", "opening")
             ]
         filtered["pins"] = _get_index().get_pins(video_id)
+        # Captions that stop early say so here too, as on every other reader.
+        from library_lookup import caption_coverage_of
+        filtered.update(caption_coverage_of(data))
         raw_transcript = data.get("transcript")
         held = data.get("held_transcript_lines")
         if isinstance(held, list):
@@ -30053,6 +30177,7 @@ class Handler(BaseHTTPRequestHandler):
                         "ok": True, "reused": True, "video_id": video_id, "title": row.get("title"),
                         "video_slug": row.get("slug"),
                         "folder": str(Path(row["corpus_path"]).parent) if row.get("corpus_path") else None,
+                        **_saved_coverage(row=row),
                         **moments.add(idx, video_id, pin)}
                     if prior and prior_mode == long_video_mode and saved.get("pinned_seconds") == pin:
                         _record_single_extract_job(url, started_at, result=saved, long_video_mode=long_video_mode,
@@ -30076,6 +30201,8 @@ class Handler(BaseHTTPRequestHandler):
                 # queued, already queued, or already saving. A pin on a video
                 # that is already saved was answered just above.
                 status, reply = _busy_reply(retry_url, interval, long_video_mode, ownership)
+                if status == 200:
+                    reply.update(_saved_coverage(url=retry_url))
                 if video_id and reply.get("pending_id"):
                     reply.update(moments.add(_get_index(), video_id, pin,
                                              pending_id=reply["pending_id"]))

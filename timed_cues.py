@@ -286,6 +286,8 @@ def get_item(idx, item_id: str, query: dict | None = None) -> dict:
             sidecar = loaded if isinstance(loaded, dict) else {}
         except (OSError, ValueError, RecursionError):
             sidecar = {}
+    from library_lookup import caption_coverage_of
+    coverage = caption_coverage_of(sidecar)  # before held lines join the transcript below
     held = sidecar.get("held_transcript_lines") or []
     include_held = params.get("include_held", "0").lower()
     if include_held not in ("0", "1", "true", "false"):
@@ -327,6 +329,7 @@ def get_item(idx, item_id: str, query: dict | None = None) -> dict:
             "review_note": (transcript_review.notice(held) if valid_held else
                             "Held lines have incomplete review details and were omitted.")} if held else {}),
         "timing": timing_of(sidecar, row, every),
+        **coverage,
         **stats,
         "range": {"start": start, "end": end},
         "cue_count": len(cues),
@@ -417,6 +420,12 @@ def _envelope_schema(data: dict) -> dict:
                            "data": data, "error": {"type": "object"}}}
 
 
+_COVERAGE_SCHEMA = {"type": "object", "description": (
+    "Present when the saved captions of a video ten minutes or longer stop before 90% of it: state "
+    "(cut_short in the first quarter, which makes the item partial, or ends_early), reach_seconds, "
+    "covered_seconds, duration_seconds and a note. Cues exist only up to reach_seconds.")}
+
+
 def openapi_paths() -> dict:
     """The two GET operations, for the helper's OpenAPI document."""
     errors = {
@@ -436,13 +445,14 @@ def openapi_paths() -> dict:
         "excluded_seconds": {"type": "number", "description": "Seconds omitted with skip_sponsors=1."},
         "held_count": {"type": "integer", "description": "Total held lines in this saved item."},
         "review_note": {"type": "string", "description": "Why transcript lines were held back."},
+        "caption_coverage": _COVERAGE_SCHEMA,
         "page": {"type": "object", "description": "limit, offset, total cues in the window, next_offset."},
         "cues": {"type": "array", "items": _CUE_SCHEMA},
     }}
     ref = {k: v for k, v in _ITEM_SCHEMA["properties"].items() if k != "description"}
     ref.update(cues_url={"type": "string"},
                completeness={"type": "string", "enum": ["complete", "partial", "empty", "unknown"]},
-               missing={"type": "array", "items": {"type": "string"}})
+               missing={"type": "array", "items": {"type": "string"}}, caption_coverage=_COVERAGE_SCHEMA)
     list_data = {"type": "object", "properties": {
         "filters": {"type": "object"}, "page": {"type": "object"},
         "items": {"type": "array", "items": {"type": "object", "properties": ref}}}}

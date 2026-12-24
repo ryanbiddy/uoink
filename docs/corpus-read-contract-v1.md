@@ -51,6 +51,12 @@ lists nothing missing. `unknown` with an empty list means the index can't
 judge an older save. MCP and CLI searches report the same pair on every hit
 without this parameter.
 
+An item whose saved captions stop before 90% of a video ten minutes or longer
+also carries `caption_coverage`: `state` (`cut_short` under 25%, `ends_early`
+from 25%), `reach_seconds`, `covered_seconds`, `duration_seconds` and a
+one-sentence `note`. It is a warning only and leaves `completeness` and
+`missing` unchanged. The key appears only with `search_details=true`.
+
 `search_details=false` or an omitted parameter returns the original v1 shape,
 the exact keys Writer validates. The default validator rejects all of these
 extra fields. An opted-in consumer must validate with `search_details=True`.

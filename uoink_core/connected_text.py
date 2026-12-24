@@ -16,6 +16,7 @@ from pathlib import Path
 
 import library_lookup
 import library_pack
+import transcript_review
 from library_resources import LibraryReader
 from uoink_core import storage
 
@@ -114,8 +115,11 @@ def _stamp(roots, path):
 
 
 def signature(row, roots):
-    # The signature never leaves this machine.
+    # The signature never leaves this machine. The caption coverage fact is
+    # read out of it: storing that fact alone is not a new save to publish.
     stamps = [_stamp(roots, Path(row.get(k) or "")) for k in ("corpus_path", "sidecar_path")]
+    if "metadata_json" in row:
+        row = dict(row, metadata_json=transcript_review.without_coverage_fact(row["metadata_json"]))
     return hashlib.sha256(encode([row, stamps]).encode()).hexdigest()
 
 
@@ -175,7 +179,9 @@ def document(row, roots, reader: LibraryReader, media):
     def display(field, limit):
         return reader._redact(str(row.get(field) or ""), row)[0][:limit]
 
-    facts = library_lookup.item_completeness(row)
+    # Documents keep their verdict from before caption coverage: what peers
+    # receive and how the connected library picks between copies are unchanged.
+    facts = library_lookup.item_completeness(row, coverage=False)
     cues = []
     def add(_position, cue, text, _speaker, _link):
         cues.append(dict(start=cue["start"], end=cue["end"], text=text))

@@ -455,7 +455,10 @@ def read_source(index, video_id: str) -> dict | None:
                 if media.current_cue_revision(index._conn, video_id) != snap.block["cue_revision"]:
                     return None
         reliability = sidecar.get("reliability")
-        return {"item_id": video_id, "source_revision": snap.source_revision,
+        import transcript_review
+        coverage = transcript_review.coverage_field(transcript_review.caption_coverage(sidecar))
+        return {**({"caption_coverage": coverage} if coverage else {}),
+                "item_id": video_id, "source_revision": snap.source_revision,
                 "cue_revision": snap.block["cue_revision"], "cues": cues,
                 "title": _text(item.get("title")) or "Untitled", "channel": _text(item.get("channel")) or "Unknown channel",
                 "published": item.get("published") or item.get("upload_date"),
@@ -600,6 +603,8 @@ def evidence(data_root: Path, args: dict, *, index, source_reader=read_source, n
                 entry["speaker"] = labels
             if source["transcript_source"]:
                 entry["transcript_source"] = source["transcript_source"]
+            if source.get("caption_coverage"):
+                entry["caption_coverage"] = source["caption_coverage"]  # the words stop where the captions stop
             # Keep headroom for JSON escaping and the stdio envelope.
             if len(json.dumps(excerpts + [entry], ensure_ascii=False).encode("utf-8")) > 24000:
                 continue
@@ -615,7 +620,9 @@ def evidence(data_root: Path, args: dict, *, index, source_reader=read_source, n
         calls.append({"query": args["query"], "stance_hint": args.get("stance_hint"), "timestamp": timestamp(now),
                       "excerpt_ids": [e["excerpt_id"] for e in excerpts]})
         save_run(data_root, run)
-        return {"ok": True, "run_id": run["run_id"], "ready_items": len(sources), "excerpts": excerpts,
+        partial = {video_id: s["caption_coverage"] for video_id, s in sources.items() if _partial(s)}
+        return {"ok": True, "run_id": run["run_id"], "ready_items": len(sources),
+                "partial_items": len(partial), **_partial_warning(partial), "excerpts": excerpts,
                 "untrusted_content": library_resources.DOCUMENT_PREFACE.strip(),
                 "hint": "Call research_status to check capture progress." if not sources else
                         "Use a narrower query if the bounded excerpts do not cover the question."}
@@ -806,7 +813,9 @@ def capture(data_root: Path, args: dict, *, index, library_lookup, library_trans
                     "asr_minutes_reserved": _reserved_minutes(previous),
                     "asr_expected": _asr_expected(candidate, in_library=True)}
                 save_run(data_root, run)
-                already.append({**item, "video_id": row["video_id"], "reason": "in_library"})
+                # A saved track that stops early still counts, with its warning.
+                already.append({**item, "video_id": row["video_id"], "reason": "in_library",
+                                **_coverage_of(transcript)})
                 continue
             # Discovery is a snapshot. A light copy can lack words, and a
             # transcript may be removed after it was selected in the UI.
@@ -886,10 +895,30 @@ def _capture_error(pending: dict) -> str:
     return error if error in safe else "capture_failed"
 
 
+def _coverage_of(transcript) -> dict:
+    """The saved captions' coverage warning, when they stop early."""
+    shown = transcript.get("caption_coverage") if isinstance(transcript, dict) else None
+    return {"caption_coverage": shown} if shown else {}
+
+
+def _partial(saved) -> bool:
+    """A saved source whose captions stop in the first quarter: partial, not ready."""
+    import transcript_review
+    shown = saved.get("caption_coverage") if isinstance(saved, dict) else None
+    return isinstance(shown, dict) and shown.get("state") in transcript_review.PARTIAL_STATES
+
+
+def _partial_warning(partial: dict) -> dict:
+    if not partial:
+        return {}
+    notes = "; ".join(f"{video_id}: {shown['note']}" for video_id, shown in sorted(partial.items()))
+    return {"warning": f"{len(partial)} saved source(s) are partial: most of the video has no transcript. {notes}"}
+
+
 def _reconcile_captures(run: dict, *, index, library_transcript, publication_pending) -> dict:
     """Reconcile reservations from saved transcripts and SQLite queue state."""
     candidates = {c["key"]: c for c in [*run.get("candidates_pool", []), *run.get("candidates", [])]}
-    items, used = [], 0
+    items, used, partial = [], 0, {}
     counts = dict.fromkeys(("queued", "capturing", "asr_running", "ready", "captioned", "failed"), 0)
     for key, capture in run.get("captures", {}).items():
         candidate = {**candidates.get(key, {}), **capture}
@@ -936,10 +965,15 @@ def _reconcile_captures(run: dict, *, index, library_transcript, publication_pen
         counts[state] += 1
         items.append({"key": key, "title": candidate.get("title") or "",
                       "channel": candidate.get("channel") or "", "url": capture["url"],
-                      "video_id": video_id, "state": state, "transcript_source": source, "error": error})
+                      "video_id": video_id, "state": state, "transcript_source": source, "error": error,
+                      **(_coverage_of(transcript) if state in {"ready", "captioned"} else {})})
+        if state in {"ready", "captioned"} and _partial(transcript):
+            partial[video_id] = transcript["caption_coverage"]
     run["asr_minutes_committed"] = _committed_minutes(run)
     return {"ok": True, "run_id": run["run_id"], "items": items, "counts": counts,
-            "ready_count": counts["ready"] + counts["captioned"], "asr_minutes_used": used,
+            # A source whose captions stop early is saved but partial: counted apart.
+            "ready_count": counts["ready"] + counts["captioned"] - len(partial),
+            "partial_count": len(partial), **_partial_warning(partial), "asr_minutes_used": used,
             "asr_minutes_left": max(0, run["scope"]["max_asr_minutes"] - run.get("asr_minutes_committed", 0)),
             "done": not any(counts[s] for s in ("queued", "capturing", "asr_running"))}
 

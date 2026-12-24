@@ -475,3 +475,205 @@ def tidy(server, *, apply=False, restore=None):
             unlink_regular(server.DATA_ROOT, checkpoint)
         return {"ok": not errors, "held_count": total, "changed": changed,
                 "review_summary": summary, "errors": errors, **({"error": summary} if errors else {})}
+
+
+# ---------------------------------------------------------------------------
+# Caption coverage: how far a saved caption track reaches into its media.
+# ---------------------------------------------------------------------------
+# A caption download can stop early and still parse (a cut file, or a track
+# the platform is still writing). A truncated download loses the end of the
+# track, never its middle, so the rule looks at how far the track reaches.
+# Non-speech labels the review held back ([Music], ♪ ♪) are part of the track
+# and count. A cue with no end reaches its start. Covered seconds (merged cue
+# time) are reported but never decide: sparse speech is real in concerts,
+# demos and lectures. Local speech recognition hears the whole file, so only
+# caption tracks are judged.
+COVERAGE_MIN_SECONDS = 600     # shorter media: an early end is too often real
+# Reach under 25% of the media: cut_short (partial). From 25% to under 90%:
+# ends_early (complete, with a note). 90% or more: no note.
+LIMITED_STATES = ("cut_short", "ends_early")  # reported with a note
+PARTIAL_STATES = ("cut_short",)  # the save reads partial, missing its transcript
+
+
+def _seconds(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def caption_spans(entries):
+    """(start, end) of every cue with text, from dict rows or (start, end, text)."""
+    spans = []
+    for entry in entries if isinstance(entries, (list, tuple)) else ():
+        if isinstance(entry, dict):
+            start, end, text = entry.get("start"), entry.get("end"), entry.get("text")
+        elif isinstance(entry, (list, tuple)) and len(entry) >= 3:
+            start, end, text = entry[0], entry[1], entry[2]
+        else:
+            continue
+        if not str(text or "").strip():
+            continue
+        start, end = _seconds(start), _seconds(end)
+        start = end if start is None else start
+        if start is not None:
+            spans.append((start, end if end is not None and end >= start else start))
+    return spans
+
+
+def caption_extent(entries):
+    """(reach, covered) seconds of a track, or None without a timed cue."""
+    spans = sorted(caption_spans(entries))
+    if not spans:
+        return None
+    covered, (low, high) = 0.0, spans[0]
+    for start, end in spans[1:]:
+        if start > high:
+            covered += high - low
+            low, high = start, end
+        else:
+            high = max(high, end)
+    return max(end for _, end in spans), covered + high - low
+
+
+def track_rows(sidecar):
+    """Spoken rows and held non-speech labels; malformed values read as none."""
+    rows = sidecar.get("transcript")
+    held = sidecar.get("held_transcript_lines")
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    held = [h.get("segment") for h in held if isinstance(h, dict) and h.get("reason") == "non_speech"
+            and isinstance(h.get("segment"), dict)] if isinstance(held, list) else []
+    return rows, held
+
+
+def caption_coverage(sidecar):
+    """How far a saved caption track reaches, or None when it covers its media
+    or is not a caption track of media ten minutes or longer."""
+    if not isinstance(sidecar, dict) or sidecar.get("transcript_source") != "captions":
+        return None
+    duration = _seconds(sidecar.get("duration_seconds"))
+    if not duration or duration < COVERAGE_MIN_SECONDS:
+        return None
+    rows, held = track_rows(sidecar)
+    if not caption_spans(rows):
+        return None  # no spoken words: the transcript is missing, not short
+    reach, covered = caption_extent([*rows, *held])
+    # Whole quarters and tenths, so an exact boundary never lands on the wrong
+    # side by a rounding error: 90% or more has no note, 25% or more ends early.
+    if reach * 10 >= duration * 9:
+        return None
+    state = "ends_early" if reach * 4 >= duration else "cut_short"
+    return {"state": state, "reach_seconds": round(reach, 1),
+            "covered_seconds": round(min(covered, reach), 1), "duration_seconds": duration}
+
+
+def _clock(seconds):
+    hours, rest = divmod(int(seconds), 3600)
+    return f"{hours}:{rest // 60:02}:{rest % 60:02}" if hours else f"{rest // 60}:{rest % 60:02}"
+
+
+def coverage_field(fact):
+    """The public form of a coverage fact, with one plain sentence for people
+    and agents, or None when there is nothing to report."""
+    if not isinstance(fact, dict) or fact.get("state") not in LIMITED_STATES:
+        return None
+    values = [_seconds(fact.get(key)) for key in ("reach_seconds", "covered_seconds", "duration_seconds")]
+    if None in values:
+        return None
+    reach, covered, duration = values
+    shown = {"state": fact["state"], "reach_seconds": reach, "covered_seconds": covered,
+             "duration_seconds": duration}
+    at = f"{_clock(reach)} of {_clock(duration)}"
+    if fact["state"] == "cut_short":
+        note = f"The captions stop at {at}, so most of the video has no transcript. The download may have stopped early."
+    else:
+        note = f"The captions end at {at}."
+    return dict(shown, note=note)
+
+
+# The index keeps the fact in metadata_json. Storing or changing it alone must
+# not look like a new save to the connected library, which signs the whole
+# row: a republished source with unchanged words can win a tie against a
+# longer copy on another computer. So the signature reads the text with that
+# one member cut out, wherever a writer left it (a save puts it among the
+# other facts, the index adds shelf names after it, SQLite's JSON functions
+# pack the text), and every other byte stays as it is: exactly what the same
+# writer stores when there is no fact. The scan and a light save again add it
+# as the last member.
+_FACT_KEY = "caption_coverage"
+_FACT_TAIL = re.compile(r"\s*\}\s*\Z")
+_JSON_SPACE = re.compile(r"[ \t\n\r]*").match
+_JSON_VALUE = json.JSONDecoder().raw_decode
+
+
+def _fact_member(fact):
+    return '"caption_coverage": ' + json.dumps(fact, sort_keys=True)
+
+
+def _fact_span(text):
+    """(start of the key, end of the value) of the top-level caption_coverage
+    member of JSON object text, or None."""
+    at = _JSON_SPACE(text, 0).end()
+    if text[at:at + 1] != "{":
+        return None
+    at = _JSON_SPACE(text, at + 1).end()
+    while text[at:at + 1] == '"':
+        start = at
+        key, at = json.decoder.scanstring(text, at + 1)
+        at = _JSON_SPACE(text, at).end()
+        if text[at:at + 1] != ":":
+            return None
+        at = _JSON_VALUE(text, _JSON_SPACE(text, at + 1).end())[1]
+        if key == _FACT_KEY:
+            return start, at
+        at = _JSON_SPACE(text, at).end()
+        if text[at:at + 1] != ",":
+            return None
+        at = _JSON_SPACE(text, at + 1).end()
+    return None
+
+
+def without_coverage_fact(text):
+    """metadata_json text as it was before the coverage fact was stored."""
+    if not isinstance(text, str) or '"' + _FACT_KEY + '"' not in text:
+        return text
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(data, dict) or _FACT_KEY not in data:
+        return text
+    rest = {k: v for k, v in data.items() if k != _FACT_KEY}
+    try:
+        start, end = _fact_span(text)
+        after = _JSON_SPACE(text, end).end()
+        if text[after:after + 1] == ",":  # members follow: its separator goes with it
+            original = text[:start] + text[_JSON_SPACE(text, after + 1).end():]
+        else:  # the last member: the separator before it goes with it
+            head = text[:start].rstrip(" \t\n\r")
+            original = head[:-1 if head.endswith(",") else None] + text[end:]
+        if json.loads(original) == rest:
+            return original
+    except (TypeError, ValueError):
+        pass
+    # Text that can't be cut cleanly (the key written twice): one stable form.
+    return json.dumps(rest, ensure_ascii=False, separators=(",", ":"))
+
+
+def with_coverage_fact(text, fact):
+    """metadata_json text with the fact stored as its last member and every
+    other byte left as without_coverage_fact reads it, or None for text that
+    is not a JSON object."""
+    base = without_coverage_fact(text if isinstance(text, str) and text.strip() else "{}")
+    try:
+        if not isinstance(json.loads(base), dict):
+            return None
+    except ValueError:
+        return None
+    tail = _FACT_TAIL.search(base)
+    head = base[:tail.start()]
+    sep = "" if head.rstrip().endswith("{") else ", "
+    return head + sep + _fact_member(fact) + base[tail.start():]

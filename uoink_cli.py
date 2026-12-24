@@ -596,6 +596,8 @@ def cues_text(payload):
             lines.append(f"{date} | {terminal_label(item.get('title') or '')} | "
                          f"{terminal_label(item.get('channel') or 'source unknown')} "
                          f"[{terminal_label(item.get('id') or '')}]")
+            if coverage_note(item):
+                lines.append("  Note: " + coverage_note(item))
         if data["page"].get("next_offset") is not None:
             lines.append(f"More items: add --offset {data['page']['next_offset']}.")
         return "\n".join(lines)
@@ -607,6 +609,8 @@ def cues_text(payload):
             f"Timing: {source} | {len(cues)} cues"]
     if data.get("review_note"):
         head.append(data["review_note"] + " Use --include-held to see them.")
+    if coverage_note(data):
+        head.append("Note: " + coverage_note(data))
     rows = [(f"[held line {c['held_line']}] " if "held_line" in c else "")
             + f"{text_timestamp(c['start'])}–{text_timestamp(c['end'])}  {text_excerpt(c['text'])}"
             for c in cues[:40]]
@@ -1769,8 +1773,10 @@ def research_candidate_text(rank, candidate, *, explain=False):
 
 def research_progress(status):
     counts = status.get("counts", {})
+    partial = status.get("partial_count") or 0
     return (f"{status.get('ready_count', 0)} ready; "
-            f"{counts.get('queued', 0)} queued; "
+            + (f"{partial} partial (captions stop early); " if partial else "")
+            + f"{counts.get('queued', 0)} queued; "
             f"{counts.get('capturing', 0) + counts.get('asr_running', 0)} capturing; "
             f"{counts.get('failed', 0)} failed. "
             f"ASR budget left: {status.get('asr_minutes_left', 0)} min.")
@@ -1960,10 +1966,18 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
         sleep(min(10, remaining))
 
 
+def coverage_note(value):
+    """The caption coverage note of a reply or row, for text output, or ''."""
+    shown = value.get("caption_coverage") if isinstance(value, dict) else None
+    return terminal_label(shown.get("note") or "") if isinstance(shown, dict) else ""
+
+
 def text_item(payload, index):
     card = payload["card"]
     identity = payload["item_id"]
     lines = [terminal_label(card.get("title") or identity), "ID: " + terminal_label(identity)]
+    if coverage_note(payload):
+        lines.append("Note: " + coverage_note(payload))
     for name, value in (("Source", card.get("channel")), ("URL", card.get("url")),
                         ("Saved", card.get("yoinked_at")), ("Topic", card.get("topic"))):
         if value:
@@ -2093,7 +2107,9 @@ def human(payload, *, index=None):
             if result["saved"]:
                 item = result["items"][0]
                 lines.append("saved | {} | {} [{}]".format(*(terminal_label(item[k] or "") for k in
-                                                             ("shelf", "title", "item_id"))))
+                                                             ("shelf", "title", "item_id")))
+                             + (" | " + terminal_label(item["caption_coverage"]["note"])
+                                if item.get("caption_coverage") else ""))
             else:
                 lines.append("not saved | " + terminal_label(result["url"]))
         return "\n".join(lines)
@@ -2205,6 +2221,8 @@ def human(payload, *, index=None):
                 date = label(str(row.get("yoinked_at") or "")[:10]) or "date unknown"
                 line = f"{date} | {kind} | {title} | {source}"
             lines.append(line + (f" [{terminal_label(identity)}]" if identity else ""))
+            if coverage_note(row):
+                lines.append("  Note: " + coverage_note(row))
             if "hits" in payload:
                 quote = text_quote(row)
                 if quote:
@@ -2219,7 +2237,8 @@ def human(payload, *, index=None):
     if isinstance(payload.get("card"), dict) and payload.get("item_id"):
         return text_item(payload, index) + capture_limits(payload["card"])
     if "corpus_md" in payload:
-        return "\n".join(terminal_label(line) for line in payload["corpus_md"].splitlines())
+        return "\n".join([*(["Note: " + coverage_note(payload), ""] if coverage_note(payload) else []),
+                          *(terminal_label(line) for line in payload["corpus_md"].splitlines())])
     def capture_video(value):
         # An X post saved from a link: its text is saved; this is its video.
         if not isinstance(value, dict):
@@ -2236,6 +2255,7 @@ def human(payload, *, index=None):
                 f"\nPost text: saved [{label(text.get('video_id') or '')}]")
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
+                + ("\nNote: " + coverage_note(payload) if coverage_note(payload) else "")
                 + capture_video(payload.get("video"))
                 + capture_limits(payload.get("metadata") or payload))
     if "path" in payload:
