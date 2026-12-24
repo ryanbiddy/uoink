@@ -2,6 +2,8 @@
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [CI workflow](.github/workflows/ci.yml).
 Work in your assigned checkout. Keep private data, machine paths and credentials out of commits.
+Follow [verify.md](verify.md) before calling a change done.
+Use [REVIEW.md](REVIEW.md) to decide whether it can merge.
 
 ## Protect the library
 
