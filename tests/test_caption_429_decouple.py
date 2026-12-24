@@ -895,7 +895,7 @@ def test_media_429_still_enqueues_capture(
     assert result == {
         "ok": True, "queued": True, "pending_id": 42,
         "retry_after": result["retry_after"], "reason": "youtube_rate_limit",
-        "long_video_mode": mode,
+        "retry_after_seconds": server._RATE_LIMIT_INITIAL_BACKOFF_SEC, "long_video_mode": mode,
     }
     retry_after = datetime.fromisoformat(result["retry_after"])
     assert earliest_retry.replace(microsecond=0) <= retry_after <= latest_retry

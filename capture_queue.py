@@ -468,6 +468,8 @@ def settle(server, idx, row):
     if video_pending or result.get("partial"):
         code = video.get("code") or video.get("reason") or ("busy" if video_pending else code)
     code = {"youtube_bot_check": "bot_check", "capture_busy": "busy", "youtube_rate_limit": "rate_limited"}.get(code, code)
+    if isinstance(result.get("retry_after_seconds"), int):
+        receipt["retry_after_seconds"] = result["retry_after_seconds"]
     message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
     with idx.write_transaction() as db:
         stored = db.execute("SELECT result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
@@ -479,7 +481,13 @@ def _record_failure(db, pending_id, prior_attempts, receipt, code, message, prev
     attempts = prior_attempts + 1
     delay = RETRIES.get(code)
     retry = delay and attempts < 5
-    when = datetime.now() + timedelta(seconds=delay[attempts - 1] if retry else 0)
+    wait = delay[attempts - 1] if retry else 0
+    if retry and code in ("bot_check", "rate_limited"):
+        # Wait out the refusal's own hint (a known cooldown or YouTube's hour
+        # on this session) so the next try does not spend an attempt early.
+        hint = receipt.get("retry_after_seconds")
+        wait = max(wait, min(hint, delay[-1]) if type(hint) is int and hint > 0 else 0)
+    when = datetime.now() + timedelta(seconds=wait)
     pending_result = json.loads(previous or "{}")
     for key in ("require_transcript", "text_item_id", "remaining_video_url"):
         if pending_result.get(key):

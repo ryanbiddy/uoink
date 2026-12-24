@@ -4101,6 +4101,8 @@ def _caption_track_candidates(metadata: dict, lang: str | None) -> list[dict]:
 
 def _permanent_video_refusal(diagnostic: str) -> str | None:
     """``blocked`` or ``not_found`` when the text says the video will never be served to this caller."""
+    if _youtube_session_limit_message(diagnostic):
+        return None  # YouTube's session block also starts with "Video unavailable".
     lower = diagnostic.lower()
     if any(phrase in lower for phrase in (
             "this video is private", "private video", "members-only", "members only", "confirm your age",
@@ -4118,7 +4120,7 @@ def _permanent_video_refusal(diagnostic: str) -> str | None:
 
 
 def _temporary_refusal_signal(line: str) -> bool:
-    return _bot_check_message(line) or bool(re.search(r"\b429\b", line))
+    return _bot_check_message(line) or _youtube_session_limit_message(line) or bool(re.search(r"\b429\b", line))
 
 
 def _error_lines(text: str) -> list[str]:
@@ -4148,6 +4150,18 @@ def _error_lines_or_text(text: str) -> str:
 
 def _bot_check_message(diagnostic: str) -> bool:
     return bool(re.search(r"\b(?:not a bot|bot check|captcha|confirm you(?: are|'re|’re) (?:a )?human)\b",
+                          diagnostic, re.IGNORECASE))
+
+
+# yt-dlp 2026.10.26 (extractor/youtube/_video.py) reports YouTube's block on
+# this session as "Video unavailable. This content isn't available, try again
+# later" and adds that the session "has been rate-limited by YouTube for up to
+# an hour". It is a rate limit on the network, not a removed video.
+YOUTUBE_SESSION_LIMIT_SEC = 60 * 60
+
+
+def _youtube_session_limit_message(diagnostic: str) -> bool:
+    return bool(re.search(r"content isn(?:'|’)t available, try again later|rate-limited by youtube",
                           diagnostic, re.IGNORECASE))
 
 
@@ -7443,7 +7457,11 @@ def _run_child(executable: str, *args: str, cancel_event: threading.Event | None
                         group["caption_refused"] = True
                     _note_youtube_bot_check()
                 elif endpoints := _youtube_429_endpoints(e):
-                    _get_youtube_pacer().refused("rate_limited", captions="media" not in endpoints)
+                    # An hour-long session block pauses the lane for the pacer's longest wait.
+                    _get_youtube_pacer().refused(
+                        "rate_limited", YOUTUBE_SESSION_LIMIT_SEC if _youtube_session_limit_message(
+                            _error_lines_or_text(_refusal_diagnostic(e))) else None,
+                        captions="media" not in endpoints)
                 raise
     return run()
 
@@ -11219,6 +11237,9 @@ def _youtube_429_endpoints(e: BaseException) -> set[str]:
         return set()
     endpoints = set()
     for line in diagnostic.splitlines():
+        if _youtube_session_limit_message(line):
+            endpoints.add("media")
+            continue
         if not re.search(r"\b429\b", line):
             continue
         if re.search(r"\b(?:subtitles?|captions?|timedtext)\b", line, re.IGNORECASE):
@@ -11328,18 +11349,24 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
         output = _refusal_diagnostic(e)
         permanent = _permanent_video_refusal("\n".join(_error_lines(output)) or output)
         return {"code": permanent} if permanent else {}
-    facts = {"code": code}
+    # Without a known cooldown, suggest the first wait Uoink's own queue would
+    # use. YouTube's hour on this session outlasts any shorter local cooldown.
+    floor = (YOUTUBE_SESSION_LIMIT_SEC if code == "rate_limited"
+             and _youtube_session_limit_message(_refusal_diagnostic(e)) else 0)
+    facts = {"code": code, "retry_after_seconds": floor or (
+        _BOT_CHECK_BACKOFF_SEC[0] if code == "bot_check" else _RATE_LIMIT_BACKOFF_SEC[0])}
     if _youtube_bot_check_clock is time.monotonic:
         pacer = _get_youtube_pacer()
         until = pacer.status()["until"]
         seconds = max(0, int(until - pacer.clock())) if until else 0
         if seconds:
-            facts["retry_after_seconds"] = seconds
+            facts["retry_after_seconds"] = max(seconds, floor)
         return facts
     with _youtube_bot_check_lock:
         now = _youtube_bot_check_clock()
         if _youtube_bot_check_until is not None and _youtube_bot_check_until > now:
-            facts["retry_after_seconds"] = int(min(_youtube_bot_check_until - now, YOUTUBE_BOT_CHECK_COOLDOWN_SEC))
+            facts["retry_after_seconds"] = max(floor, int(min(_youtube_bot_check_until - now,
+                                                               YOUTUBE_BOT_CHECK_COOLDOWN_SEC)))
     return facts
 
 
@@ -11357,6 +11384,9 @@ def _youtube_block_detail(e: BaseException) -> str:
 def _youtube_block_delay(e: BaseException, attempts: int) -> int:
     """Seconds to wait before the next try; never inside the bot-check cooldown."""
     if not _is_youtube_bot_check(e) or _is_youtube_rate_limit(e):
+        if (isinstance(e, subprocess.CalledProcessError)
+                and _youtube_session_limit_message(_refusal_diagnostic(e))):
+            return max(_RATE_LIMIT_BACKOFF_SEC[attempts], YOUTUBE_SESSION_LIMIT_SEC)
         return _RATE_LIMIT_BACKOFF_SEC[attempts]
     left = _youtube_bot_check_status()["seconds_left"]
     return max(_BOT_CHECK_BACKOFF_SEC[attempts], left)
@@ -11465,6 +11495,9 @@ def _plain_error_from_text(text: str) -> str:
         ):
             if any(signal in lower for signal in signals):
                 return message
+    if source == "YouTube" and _youtube_session_limit_message(lower):
+        return ("YouTube paused requests from this network for up to an hour. "
+                "Wait, then retry this one.")
     if ("too many requests" in lower or "http error 429" in lower
             or "rate-limit" in lower or "rate limit" in lower):
         # Terminal contexts store this string, so it can't promise a retry
@@ -30164,6 +30197,8 @@ class Handler(BaseHTTPRequestHandler):
                                 **(options.fields() if options.special else {}),
                                 "pending_id": pending_id,
                                 "retry_after": existing.get("retry_after") or retry_after,
+                                "retry_after_seconds": max(0, math.ceil((datetime.fromisoformat(
+                                    existing.get("retry_after") or retry_after) - datetime.now()).total_seconds())),
                                 "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
                                            else "youtube_bot_check"),
                                 "long_video_mode": (existing.get("long_video_mode")
@@ -30190,6 +30225,7 @@ class Handler(BaseHTTPRequestHandler):
                             "queued": True,
                             "pending_id": pending_id,
                             "retry_after": retry_after,
+                            "retry_after_seconds": first_delay,
                             "reason": ("youtube_rate_limit" if _is_youtube_rate_limit(e)
                                        else "youtube_bot_check"),
                             "long_video_mode": long_video_mode,

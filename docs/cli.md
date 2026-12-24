@@ -650,9 +650,9 @@ Use `uoink shelves move` to put an item on just one capture shelf. Undo restores
 
 `missing` can include `transcript` for a video or podcast with zero spoken words, `thread` for a cut-off X post or incomplete chain, `video` for a post whose video failed, and `body` for a page or thread with no text. A light video save with its transcript can be complete without screenshots or comments.
 
-On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals include `retry_after_seconds` when the shared YouTube pacer has an active cooldown for this profile. On partial saves the wait appears in both the top-level and video results.
+On a partial save, `ok` stays true and `item_id` identifies the text. Read `partial_reason` for the outcome and `video.error` for the cause. `uoink_url` and `capture` use the single-video codes for `video.code`, including `bot_check` and `rate_limited`. Those refusals always include `retry_after_seconds`: the rest of the shared YouTube pacer's cooldown when one is active for this profile, otherwise the wait Uoink's own queue would use (1800 after a bot check, 300 after a 429, 3600 when YouTube says this session is rate-limited for up to an hour). On partial saves the wait appears in both the top-level and video results.
 
-When YouTube asks for a bot check on a video, Uoink can queue the link (`ok: true`, `queued: true`, `reason: youtube_bot_check`) or refuse the save (`code: bot_check`). Both exit 4. Wait, then run the save again, or let Uoink retry a queued link. To see when the running helper's pause ends, use `uoink status`.
+When YouTube asks for a bot check on a video, Uoink can queue the link (`ok: true`, `queued: true`, `reason: youtube_bot_check`, with `retry_after` and `retry_after_seconds` for the queued try) or refuse the save (`code: bot_check`, `retry_after_seconds`). Both exit 4. A private, removed, age-restricted or region-blocked video is never a bot check: it fails with `blocked` or `not_found` and exits 1. Wait, then run the save again, or let Uoink retry a queued link. To see when the running helper's pause ends, use `uoink status`.
 
 A post with saved text and a queued video has a top-level item ID, exit 0 and `video.queued` set to true. Earlier tool-specific fields such as `video_id`, `slug`, `metadata` and `pending_id` remain available.
 
@@ -753,7 +753,7 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `article_body_not_found` | No readable article body was found. Check the page and try the extension. |
 | `bad_url` | The extractor expected a different link format. Use the post, thread or item URL. |
 | `blocked` | The source requires access it did not grant. Check the page in your own browser. |
-| `bot_check` | YouTube asked for a bot check. Retry after the reported cooldown, or back off if no wait is known. |
+| `bot_check` | YouTube asked for a bot check. Wait `retry_after_seconds`, then retry. |
 | `busy` | Another capture or a storage lock prevented this save, or agents already have 4 page saves running. Try again later. |
 | `capture_policy_conflict` | The same video is already waiting with other captions-only, original-language or highlights options. Let it finish or cancel it, then save again. |
 | `disabled` | The owner switched off this capture type. Check the capture setting. |

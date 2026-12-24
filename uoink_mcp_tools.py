@@ -4916,7 +4916,7 @@ def _save_output(completed_fields=None):
                                enum=["complete", "partial", "empty", "unknown", "none"]),
         "missing": _field("array", "Content missing from this save.", items={"type": "string"}),
         "partial_reason": _field("string", "What was saved and what failed."),
-        "retry_after_seconds": _field("integer", "Seconds remaining in the known YouTube cooldown.", minimum=0),
+        "retry_after_seconds": _field("integer", "Seconds to wait before retrying: the rest of a known YouTube cooldown, otherwise the wait Uoink's own queue would use.", minimum=0),
         "retryable": _field("boolean", "Whether a failed capture can be retried later."),
     }, optional=("partial_reason", "retry_after_seconds", "shelves", "files_not_updated"))
     schema["properties"]["error"]["type"].append("null")

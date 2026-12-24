@@ -83,6 +83,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "_sidecar_update_lock", "PlaylistJobCancelled",
         "_caption_failure_reason", "_is_youtube_bot_check", "_video_refusal_facts",
         "_error_lines_or_text", "_refusal_diagnostic", "_error_lines", "_permanent_video_refusal", "_temporary_refusal_signal", "_bot_check_message", "YOUTUBE_BOT_CHECK_COOLDOWN_SEC",
+        "_youtube_session_limit_message", "YOUTUBE_SESSION_LIMIT_SEC", "_BOT_CHECK_BACKOFF_SEC", "_RATE_LIMIT_BACKOFF_SEC",
         "_is_youtube_captions_refusal", "_youtube_429_endpoints",
         "_youtube_bot_check_status", "_youtube_bot_check_cooldown_active", "_get_youtube_pacer",
         "_youtube_bot_check_lock", "_youtube_bot_check_hits",
@@ -200,7 +201,7 @@ def export_file(path):
 
 def test_video_refusal_without_a_resident_process(helper):
     exc = subprocess.CalledProcessError(1, ["yt-dlp"], stderr="ERROR: [youtube] not a bot")
-    assert helper["_video_refusal_facts"](exc) == {"code": "bot_check"}
+    assert helper["_video_refusal_facts"](exc) == {"code": "bot_check", "retry_after_seconds": 1800}
 
 
 def assert_private_removed(detail):
