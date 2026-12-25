@@ -765,6 +765,7 @@ def _request_stream():
     reads the same pipe. Loading numpy does that, so with the input thread
     already reading, the model never loaded. Read a private copy of the pipe
     and leave NUL as standard input for libraries and child processes.
+    Call this before anything reads sys.stdin: bytes it buffered stay behind.
     """
     if os.name != "nt":
         return sys.stdin.buffer

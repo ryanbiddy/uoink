@@ -873,7 +873,7 @@ w._child_main([])
 @pytest.mark.parametrize("windowless", [False, True])
 def test_a_model_library_can_inspect_stdin_while_the_worker_listens(monkeypatch, tmp_path, windowless):
     """numpy makes this call as it loads. It waited forever on the request pipe."""
-    script = """import ctypes, subprocess, sys
+    script = """import ctypes, os, subprocess, sys
 import asr_worker as w
 def run(op, *args):
     k = ctypes.WinDLL('kernel32')
@@ -883,7 +883,7 @@ def run(op, *args):
     # A tool the model starts, such as ffmpeg, must not read the requests.
     kid = subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.buffer.read()))'],
                          stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
-    return [kind, kid.stdout.decode().strip()]
+    return [kind, kid.stdout.decode().strip(), os.getpid()]
 w._run_op = run
 w._child_main([])
 """
@@ -896,8 +896,10 @@ w._child_main([])
     monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda *_: 15)
     asr_worker.enable_offload(log_dir=tmp_path)
     try:
-        for _ in range(2):  # the pipe still carries a second job
-            assert asr_worker.call("inspect", {}) == [2, "0"]  # FILE_TYPE_CHAR: NUL
+        first = asr_worker.call("inspect", {})
+        assert first[:2] == [2, "0"]  # FILE_TYPE_CHAR: NUL
+        # The same worker takes a second job from the pipe.
+        assert asr_worker.call("inspect", {}) == first
     finally:
         asr_worker.disable_offload()
 
