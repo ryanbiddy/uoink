@@ -85,7 +85,7 @@
     for (let at = node.closest?.(REDDIT_POST); at; at = at.parentElement?.closest(REDDIT_POST)) post = at;
     // A post on someone's profile has a /user/ permalink, so read only the id.
     const link = post && (post.getAttribute("permalink") || post.getAttribute("data-permalink"));
-    return link && link.match(/\/comments\/([A-Za-z0-9]+)/)?.[1].toLowerCase();
+    return link && link.match(/(?:\/(?:r|user|u)\/[^/]+)?\/comments\/([A-Za-z0-9]+)/)?.[1].toLowerCase();
   }
   const MAX_ITEMS = 5000;
   const COLLECT_MS = 500;

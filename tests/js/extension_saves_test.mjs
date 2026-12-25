@@ -245,12 +245,13 @@ async function collectors() {
       link("/r/other/comments/yyy/in_text/", { inText: true }),
       link("/r/other/comments/xxx/in_comment/", { inPost: null, inText: true }),
       link("/r/other/comments/vvv/from_profile/", { inPost: profilePost }), profilePost,
-      crosspost, preview, link("/r/other/comments/ooo/original/", { inPost: preview }),
+      container("/r/comments/comments/sss/a_subreddit_named_comments/"), crosspost, preview, link("/r/other/comments/ooo/original/", { inPost: preview }),
       link("/r/test/comments/www/saved_comment/def/", { inPost: null })];
     reddit.load("content-saves.js");
     reddit.control("send").userClick();
     await settle();
-    assert.deepEqual(reddit.sent[0].items, [post, post + "def/", "/r/test/comments/ccc/crosspost/",
+    assert.deepEqual(reddit.sent[0].items, [post, post + "def/",
+      "/r/comments/comments/sss/a_subreddit_named_comments/", "/r/test/comments/ccc/crosspost/",
       "/r/test/comments/www/saved_comment/def/"].map((path) => "https://www.reddit.com" + path));
   }
 
