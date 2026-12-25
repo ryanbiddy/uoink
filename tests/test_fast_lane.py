@@ -35,6 +35,8 @@ def test_every_listed_test_exists():
         assert found, "pytest collected nothing"
         known = set(found) | {line.split("[")[0] for line in found}
         assert not set(entries) - known, f"{name} lists tests that do not exist"
+    # The fast lane makes one pass, so it has to leave these out.
+    assert set(_entries("alone_tests.txt")) <= set(_entries("slow_tests.txt"))
 
 
 def test_a_slow_test_is_marked_and_others_are_not(request):

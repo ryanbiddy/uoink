@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     environment.pop("PYTHONDONTWRITEBYTECODE", None)
     environment["PYTHONPYCACHEPREFIX"] = str(run / "c")
 
-    command = [str(python), "-m", "pytest", f"--basetemp={run / 't'}", "-o", "testpaths=tests"]
+    command = [str(python), "-m", "pytest", "-o", "testpaths=tests"]
     # tests/conftest.py decides what a fast run leaves out, once pytest knows what was asked for.
     environment.update(UOINK_FAST_LANE="0" if options.full else "1",
                        UOINK_TEST_COPY_INDEX="0" if options.full else "1")
@@ -152,14 +152,16 @@ def main(argv: list[str] | None = None) -> int:
     # last, and those hold the slowest ones, so one worker ends far behind.
     parallel = ["-n", str(options.workers), "--dist", "loadfile", "--no-loadscope-reorder"]
     if options.full and options.workers:
-        codes = [subprocess.run(command + (parallel if part == "together" else []) + extra, cwd=ROOT,
+        # pytest empties its folder first, so one folder each keeps the first pass's failures.
+        codes = [subprocess.run(command + [f"--basetemp={run / part[0]}"]
+                                + (parallel if part == "together" else []) + extra, cwd=ROOT,
                                 env=dict(environment, UOINK_TEST_PASS=part)).returncode
                  for part in ("together", "alone")]
         # 5 means that pass had no tests, which only matters when both had none.
         code = next((c for c in codes if c not in (0, 5)), min(codes))
     else:
-        code = subprocess.run(command + (parallel if options.workers else []) + extra,
-                              cwd=ROOT, env=environment).returncode
+        code = subprocess.run(command + [f"--basetemp={run / 't'}"] + (parallel if options.workers else [])
+                              + extra, cwd=ROOT, env=environment).returncode
     if code:
         print(f"Test files kept in {run}", flush=True)
     else:
