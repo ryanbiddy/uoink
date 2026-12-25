@@ -50,7 +50,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
-- On Windows, no other program can listen on the helper's port while Uoink is running.
+- On Windows, no other program can listen on the helper's address and port while Uoink
+  is running. Startup also tells another app on that port apart from a second Uoink.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a

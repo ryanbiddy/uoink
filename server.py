@@ -30813,16 +30813,14 @@ def _maybe_post_migration_toast() -> bool:
 
 
 def _existing_server_responds() -> bool:
-    """Probe /health on the loopback port. True if another Yoink is already
+    """Probe /health on the loopback port. True if another Uoink is already
     running here -- used to short-circuit a duplicate launch from the
-    Start Menu / autostart key without writing a stale PID file."""
-    try:
-        with urllib.request.urlopen(
-            f"http://{HOST}:{PORT}/health", timeout=0.5
-        ) as r:
-            return r.status == 200
-    except Exception:
-        return False
+    Start Menu / autostart key without writing a stale PID file. The answer
+    must look like Uoink's (as in uoink_supervisor.ready): another app that
+    answers 200 is a port conflict."""
+    health = _helper_health_status(timeout=0.5)
+    payload = health.get("payload") or {}
+    return bool(health["ok"] and type(payload.get("pid")) is int and "transcription_worker" in payload)
 
 
 def _bundled_interpreter(*, gui: bool) -> Path | None:
@@ -31752,16 +31750,16 @@ def _resident_youtube_pause() -> dict:
             **({"hits": pause["hits"]} if "hits" in pause else {})}
 
 
-def _helper_health_status() -> dict:
+def _helper_health_status(*, timeout: float = 1.0) -> dict:
     """Probe the resident helper instead of assuming this CLI is the helper."""
     url = f"http://{HOST}:{PORT}/health"
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + timeout
     result = {"ok": False, "url": url}
 
     def probe():
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RelayNoRedirect)
-            with opener.open(url, timeout=1.0) as response:
+            with opener.open(url, timeout=timeout) as response:
                 result["status"] = response.status
                 # bounded_http_chunks reads one extra byte to detect overflow.
                 data = b"".join(source_subscriptions.bounded_http_chunks(

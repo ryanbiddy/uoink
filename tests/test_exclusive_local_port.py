@@ -1,8 +1,9 @@
 """On Windows nothing else may listen on the helper's port while it runs."""
-import http.client
+import http.server
 import socket
 import sys
 import threading
+import urllib.request
 
 import pytest
 
@@ -23,7 +24,8 @@ def _second_listener(port):
         other.bind(("127.0.0.1", port))
         other.listen(1)
         return True
-    except OSError:
+    except OSError as error:
+        assert error.winerror in (10013, 10048)
         return False
     finally:
         other.close()
@@ -39,15 +41,18 @@ def test_helper_restarts_while_a_browser_keeps_its_connection(normal_install):
     port = first.server_port
     worker = threading.Thread(target=first.serve_forever, args=(0.05,), daemon=True)
     worker.start()
-    held = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    try:
-        held.request("GET", "/brand/fonts/none")
-        assert held.getresponse().read()
+    # An accepted connection whose request never finishes stays open.
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as held:
+        held.sendall(b"GET /health HTTP/1.1\r\n")
+        # The next answer proves the listener already accepted the one before it.
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=10) as reply:
+            assert reply.status == 200
         first.shutdown()
         first.server_close()
+        held.settimeout(0.2)
+        with pytest.raises(TimeoutError):  # still connected, not reset
+            held.recv(1)
         server._YoinkHTTPServer(("127.0.0.1", port), server.Handler).server_close()
-    finally:
-        held.close()
 
 
 def test_startup_waits_for_a_closing_helper(normal_install, monkeypatch):
@@ -78,3 +83,23 @@ def test_another_app_on_the_port_is_still_reported(normal_install, monkeypatch):
         monkeypatch.setattr(server, "PORT", app.getsockname()[1])
         with pytest.raises(OSError):
             server._bind_helper(False)
+
+
+@pytest.mark.parametrize("body, uoink", [
+    (b"hello", False), (b'{"ok": true}', False), (b"[]", False),
+    (b'{"ok": true, "pid": 7, "transcription_worker": {}}', True)])
+def test_only_a_uoink_answer_counts_as_already_running(monkeypatch, body, uoink):
+    class App(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), App) as app:
+        threading.Thread(target=app.serve_forever, args=(0.05,), daemon=True).start()
+        monkeypatch.setattr(server, "PORT", app.server_port)
+        assert server._existing_server_responds() is uoink
+        app.shutdown()
