@@ -579,7 +579,7 @@ def bounded_job_status(args, payload, *, backend=None):
         return payload
     result = job.get("result")
     if isinstance(result, dict) and result.get("combined_md_text") and not args.get("full"):
-        size = _json_len(payload)
+        size = _json_len(_label_untrusted("get_job_status", payload))
         if size > _WHOLE_READ_LIMIT:
             summary = {"corpus_refusal": _full_required(size)}
             if isinstance(result.get("per_video"), list):
@@ -7588,13 +7588,37 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "get_citation_map",
     "list_recent_uoinks",
     "uoink_has",
-    # Feed and episode titles, claims, and source text packed for a draft.
+    # Feed, episode, playlist and video titles.
+    "add_podcast_feed",
+    "poll_podcast_feed",
     "list_podcast_feeds",
     "list_podcast_episodes",
+    "register_source",
     "list_sources",
     "source_status",
+    "poll_monitored_playlist",
+    "list_monitored_playlists",
+    "list_monitored_playlist_events",
+    "check_live_status",
+    "import_list",
+    "discover_candidates",
+    "get_job_status",
     "query_by_facets",
+    # Claims, comments and evidence, alone or packed for a draft.
     "list_claims",
+    "get_claim",
+    "get_transcript_reliability",
+    "get_taxonomy",
+    "analyze_comments",
+    "analyze_self_channel",
+    "list_style_anchors",
+    "assemble_workspace",
+    "get_workspace",
+    "list_workspaces",
+    "critique_against_corpus",
+    "generate_script",
+    "revise_script",
+    "get_script",
     "write_tweet",
     "write_blog",
     # Stdio also fences these. Over HTTP the notice is the only mark.

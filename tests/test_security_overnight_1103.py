@@ -59,27 +59,41 @@ def test_listed_tools_lead_with_the_untrusted_notice(monkeypatch, helper):
         assert json.loads(json.dumps(result)) == result
 
 
-def test_tools_that_return_feed_text_claims_or_source_text_are_labelled():
-    assert {"list_podcast_feeds", "list_podcast_episodes", "list_sources", "source_status", "query_by_facets",
-            "list_claims", "write_tweet", "write_blog", "search_library", "get_library_item",
-            "read_library_resource"} <= uoink_mcp_tools.UNTRUSTED_CONTENT_TOOL_NAMES
+# These return receipts, settings or the user's own words. The reply contracts of
+# the evidence tools on the last line are frozen, so a new field needs a new version.
+NOT_LABELLED = set("""
+add_allowed_site add_monitored_playlist add_style_anchor apply_reshelving cancel_job classify_facets classify_hook
+download_podcast_episode episode_to_corpus extract_claims get_engagement_signal
+get_facet_taxonomy get_schema_version get_shot_list get_uoink_health get_user_memory get_user_role get_user_taste
+get_whisperx_status get_writing_piece list_allowed_sites list_scripts list_writing_pieces pin_shelf
+publish_library_brief queue_discovered remove_allowed_site remove_monitored_playlist remove_podcast_feed
+remove_style_anchor set_source_consent set_user_role submit_library_result transcribe_podcast_episode
+undo_library_apply uoink_image uoink_note uoink_playlist update_user_taste verify_claim
+claim_library_work export_cited_range get_library_activity get_library_brief_input get_playbook_input list_library_work
+""".split())
+
+
+def test_every_tool_is_labelled_or_known_not_to_need_it():
+    """A new tool that returns a title, comment or transcript belongs in UNTRUSTED_CONTENT_TOOL_NAMES."""
+    labelled = uoink_mcp_tools.UNTRUSTED_CONTENT_TOOL_NAMES
+    assert labelled | NOT_LABELLED == set(uoink_mcp_tools.TOOL_REGISTRY) and not labelled & NOT_LABELLED
 
 
 @pytest.mark.parametrize("error", ["{0}", {"code": "network", "message": "{0}", "details": {"reason": "{0}"}}])
 @pytest.mark.parametrize("flags", [[], ["--text"]])
 def test_error_text_from_a_site_cannot_control_the_terminal(helper, monkeypatch, capsys, error, flags):
     import uoink_cli
-    sent = "HTTP Error 404: gone\x1b]52;c;Y2FsYw==\x07\x1b[2J\x9b2J\u202e"
+    sent = "HTTP Error 404:\ngone\x1b]52;c;Y2FsYw==\x07\x1b[2J\x9b2J\u202e"
     fill = lambda value: {k: fill(v) for k, v in value.items()} if isinstance(value, dict) else value.format(sent)
     _stub(monkeypatch, "check_live_status", {"ok": False, "error": fill(error)})
     assert uoink_cli.main(["call", "check_live_status", "url=https://site.example/", *flags]) != 0
     shown = capsys.readouterr()
-    assert "gone" in shown.err + shown.out
+    assert "HTTP Error 404:\ngone" in shown.err + shown.out  # line breaks stay readable
     assert all(char.isprintable() or char == "\n" for char in shown.err)
     if flags:
         assert all(char.isprintable() or char == "\n" for char in shown.out)
     else:
-        assert not set(shown.out) & {"\x1b", "\x07", "\x9b"}
+        assert not set(shown.out) & {"\x1b", "\x07", "\x9b", "\u202e"}
         assert json.loads(shown.out)["error"] == fill(error)  # the caller still gets the exact text
 
 
