@@ -14,10 +14,18 @@ number generator, so a seed names one order of events. After every step it
 checks the two rules:
 
 1. Access. No library data is written to a connection after the pairing file
-   shows that its key was withdrawn or sharing paused, or after its reader's
-   close() returned.
+   shows that its key was withdrawn or sharing paused, or after its reader
+   closed (the step in which close() stopped its requests).
 2. One reader. Readers of one profile never take turns: once a second reader
-   has done anything, the first does nothing more.
+   has done anything (a read of the index included), the first does nothing
+   more, and no thread that the first one started is still alive.
+
+It also checks that nothing gets stuck: every close() returns within a fixed
+number of its own steps, no thread waits for ever, no thread of the reader
+ends with an error, the dashboard is never given an answer it should not get,
+and at the end, whatever was made to fail on the way (a thread that would not
+start, a start that was interrupted, a busy port, a full disk, a listener that
+would not close), a new reader can open the profile.
 
 Run more with UOINK_INTERLEAVINGS=<count> and start elsewhere with
 UOINK_INTERLEAVING_SEED=<number>. A failure prints the seed and its steps.
@@ -39,7 +47,7 @@ from types import SimpleNamespace
 import pytest
 
 from uoink_core import connected, workbench
-from uoink_core.connected import Service
+from uoink_core.connected import LinkError, Service
 
 ADDRESS = "https://one.private.ts.net:8443"
 PEER = "https://two.private.ts.net:8443"
@@ -47,6 +55,13 @@ PORT = 5386
 MARK = b"lighthouse"
 MAIN = object()  # The test's own thread, which sets a world up before anything runs.
 READER_THREADS = ("Private library", "Private reader", "Library sync")
+# Only the main thread is ever interrupted, and it starts these two.
+INTERRUPTED_STARTS = ("Private library", "Library sync")
+CLOSE_BUDGET = 400  # More of its own steps than any close() can need. See World._closing.
+SLOW = 0.02  # How likely a slow thread is to be chosen, next to an ordinary one.
+# What the dashboard may be told when a request is refused. Anything else is a fault.
+REFUSALS = {"unavailable", "disabled", "already_configured", "disconnect_pending", "stale_copies"}
+REFUSALS_WHEN_MADE_TO_FAIL = REFUSALS | {"operation_failed", "pairing_unreadable"}
 
 
 def _digest(token):
@@ -57,25 +72,30 @@ class Broken(AssertionError):
     pass
 
 
+class Interrupted(KeyboardInterrupt):
+    """Made up by the harness: a thread was started, and its starter was interrupted before it knew."""
+
+
 class Sched:
     """Lets one controlled thread run at a time and chooses the next by seed."""
 
     def __init__(self, seed):
         self.rng, self.seed = random.Random(seed), seed
         self.cv = threading.Condition()
-        self.tasks, self.active, self.step, self.trace = [], None, 0, []
+        self.tasks, self.every, self.active, self.step, self.trace = [], [], None, 0, []
         self.local = threading.local()
 
     def me(self):
         return getattr(self.local, "task", None)
 
-    def point(self, label, lock=None):
-        """Stop here until chosen. `lock` is what this thread needs free to go on."""
+    def point(self, label, lock=None, idle=False):
+        """Stop here until chosen. `lock` is what this thread needs free to go on.
+        `idle` says it is only waiting for something another thread will do."""
         task = self.me()
         if task is None:
             return
         with self.cv:
-            task.at, task.needs, self.active = label, lock, None
+            task.at, task.needs, task.idle, self.active = label, lock, idle, None
             self.cv.notify_all()
             while self.active is not task:
                 self.cv.wait()
@@ -83,8 +103,15 @@ class Sched:
 
     def thread(self, run, name):
         task = Task(self, run, name)
-        task.reader = getattr(self.world, "spawning", None)  # Whose thread this is, if a reader is starting it.
+        # Whose thread this is: the reader that is starting it, or the reader
+        # that the thread making it belongs to.
+        task.reader = getattr(self.world, "spawning", None) or getattr(self.me(), "reader", None)
+        # Now and then a thread is slow: it moves only when little else can.
+        # Everything else then happens around it, which is how work that a
+        # closing reader forgot about ends up beside the next reader.
+        task.weight = SLOW if self.rng.random() < 0.2 else 1.0
         self.tasks.append(task)
+        self.every.append(task)
         return task
 
     def go(self, check, limit=40000):
@@ -101,11 +128,16 @@ class Sched:
                 if not ready:
                     raise Broken("every thread is waiting for a lock: " + ", ".join(
                         "%s needs %s" % (t.name, t.needs.name) for t in waiting))
-                task = self.rng.choice(ready)
+                # A slow thread is held back while others have work to do. When
+                # the rest are only waiting, it moves like any other, so a
+                # wait for it ends.
+                working = any(t.weight == 1.0 and not t.idle for t in ready)
+                task = self.rng.choices(ready, [t.weight if working else 1.0 for t in ready])[0]
                 self.step += 1
                 if self.step > limit:
                     raise Broken("no end after %d steps" % limit)
                 self.trace.append("%d %s: %s" % (self.step, task.name, task.at))
+                task.moves += 1
                 self.active = task
                 self.cv.notify_all()
 
@@ -116,14 +148,18 @@ class Task:
     def __init__(self, sched, run, name):
         self.sched, self.run, self.name = sched, run, name
         self.at, self.needs, self.started, self.done, self.error = "start", None, False, False, None
+        self.reader, self.moves, self.weight, self.idle = None, 0, 1.0, False
 
     def start(self):
-        if self.name in READER_THREADS and self.sched.world.fails("thread " + self.name):
+        world = self.sched.world
+        if self.name in READER_THREADS and world.fails("thread " + self.name):
             self.sched.tasks.remove(self)
             raise RuntimeError("can't start new thread")
         self.started = True
         with self.sched.cv:
             threading.Thread(target=self._body, name=self.name, daemon=True).start()
+        if self.name in INTERRUPTED_STARTS and world.fails("interrupted start of " + self.name):
+            raise Interrupted()
 
     def _body(self):
         self.sched.local.task = self
@@ -145,15 +181,15 @@ class Task:
     def join(self, timeout=None):
         steps = 0
         while not self.done and (timeout is None or steps < timeout * 10):
-            self.sched.point("join " + self.name)
+            self.sched.point("join " + self.name, idle=True)
             steps += 1
 
 
 class Lock:
-    """A lock whose waiting is visible to the scheduler. Works as Lock and RLock."""
+    """A lock whose waiting is visible to the scheduler. An RLock unless `again` is False."""
 
-    def __init__(self, sched, name):
-        self.sched, self.name, self.owner, self.depth = sched, name, None, 0
+    def __init__(self, sched, name, again=True):
+        self.sched, self.name, self.again, self.owner, self.depth = sched, name, again, None, 0
 
     def held_by_other(self, task):
         return self.owner is not None and self.owner is not task
@@ -162,6 +198,10 @@ class Lock:
         me = self.sched.me() or MAIN
         if self.held_by_other(me) and not blocking:
             return False
+        if self.owner is me and not self.again:
+            problem = "one thread took the %s twice, which would wait for ever" % self.name
+            self.sched.world.errors.append(("lock", problem))
+            raise Broken(problem)
         if self.owner is not me:
             self.sched.point("take " + self.name, self)
         self.owner, self.depth = me, self.depth + 1
@@ -198,9 +238,26 @@ class Event:
     def wait(self, timeout=None):
         steps = 0
         while not self.flag and (timeout is None or steps < min(timeout, 3) * 10):
-            self.sched.point("wait")
+            self.sched.point("wait", idle=True)
             steps += 1
         return self.flag
+
+
+class Threads:
+    """The threading module as the reader's module sees it. A thread it starts
+    by any route is one the scheduler runs, and is known by who started it."""
+
+    def __init__(self, sched):
+        self.sched = sched
+
+    def __getattr__(self, name):
+        return getattr(threading, name)
+
+    def Thread(self, target=None, name=None, daemon=None):
+        return self.sched.thread(target, name)
+
+    def current_thread(self):
+        return self.sched.me() or threading.current_thread()
 
 
 class Conn:
@@ -248,17 +305,19 @@ class Listener(connected._Listener):
     def __init__(self, service, port):
         world = service.world
         world.sched.point("bind")
-        if port in world.bound:
+        if port in world.bound or world.fails("bind"):
             raise OSError("The port is busy.")
         world.did(service, "bind")
         world.bound[port] = self
         socketserver.BaseServer.__init__(self, ("127.0.0.1", port), connected._Reader)
         self.service, self.world, self.server_port = service, world, port
         self.slots, self.inbox, self.stop, self.finished = threading.BoundedSemaphore(8), [], False, False
+        self.served = False
 
     def serve_forever(self, poll_interval=0.5):
+        self.served = True
         while not self.stop:
-            self.world.sched.point("serve")
+            self.world.sched.point("serve", idle=not self.inbox)
             if self.inbox:
                 request = self.inbox.pop(0)
                 try:
@@ -270,13 +329,18 @@ class Listener(connected._Listener):
     def shutdown(self):
         self.stop = True
         while not self.finished:
-            self.world.sched.point("wait for the serve loop")
+            self.world.sched.point("wait for the serve loop", idle=True)
 
     def server_close(self):
         if self.world.bound.get(self.server_port) is self:
             del self.world.bound[self.server_port]
         for request in self.inbox:
             request.close()
+        if not self.served:
+            self.world.counts["a listener was bound too late to be used"] += 1
+        # More often for a listener that never served: its starter has nobody else to tell.
+        if self.world.fails("listener close", 1 if self.served else 10):
+            raise OSError("The listener could not be closed.")
 
     def fileno(self):
         return 3
@@ -298,16 +362,27 @@ class Catalog:
         self.world.sched.point("index: " + label)
         self.world.did(self.reader, "index")
 
-    def search(self, *args, **kwargs):
+    def _reads_index(self):
         self.world.sched.point("index: read")
+        self.world.did(self.reader, "index read")
+
+    def search(self, *args, **kwargs):
+        self._reads_index()
         return {"items": [{"title": MARK.decode()}], "total": 1, "offset": 0, "has_more": False}
 
     def read(self, key):
-        self.world.sched.point("index: read")
-        return {"title": MARK.decode(), "media": [], "notes": []}
+        self._reads_index()
+        if key == "missing":
+            # Whether an item exists is library data too.
+            raise LinkError(MARK.decode() + " is not in this library.", "item_missing")
+        return {"title": MARK.decode(), "media": [{"device": "b" * 32, "key": "k"}], "notes": []}
+
+    def media(self, key, name, offset):
+        self._reads_index()
+        return {"data": MARK.decode(), "size": 1}
 
     def changes(self, cursor, limit=64):
-        self.world.sched.point("index: read")
+        self._reads_index()
         return [{"seq": 1, "observed": 0, "item_id": "a", "field": "source", "value": MARK.decode()}] if not cursor else []
 
     def cursor(self, actor):
@@ -322,7 +397,10 @@ class Catalog:
         return {"item_id": key, "updated": True}
 
     def forget(self):
+        if self.world.fails("index clear"):
+            raise OSError("The index is busy.")
         self._changes_index("forget")
+        self.world.leftovers = False
 
     def resend(self):
         self._changes_index("resend")
@@ -338,11 +416,16 @@ class Catalogs:
         self.world = world
 
     def __call__(self, idx, root, roots, device):
-        return Catalog(self.world, self.world.starting, device)
+        return Catalog(self.world, self.world.doing("starting"), device)
 
-    @staticmethod
-    def leftovers(idx):
-        return False
+    def leftovers(self, idx):
+        return self.world.leftovers
+
+    def clear_leftovers(self, idx, root):
+        world = self.world
+        world.sched.point("index: clear old copies")
+        world.did(world.doing("managing"), "index")
+        world.leftovers = False
 
 
 class Storage:
@@ -359,7 +442,7 @@ class Storage:
         world.sched.point("write the pairing file")
         if world.fails("pairing file write"):
             raise OSError("The disk is full.")
-        world.did(world.writer, "file")
+        world.did(world.doing("writer"), "file")
         world.file_step = world.sched.step
         return self.real.atomic_output(path, **options)
 
@@ -373,20 +456,28 @@ class World:
         self.root, self.monkeypatch = root, monkeypatch
         self.bound, self.conns, self.done, self.errors, self.readers = {}, [], [], [], []
         self.withdrawn, self.closed, self.counts = [], {}, collections.Counter()
-        self.writer, self.file_step, self.fail_rate, self.checked, self.spawning = None, 0, 0.0, 0, None
+        self.file_step, self.fail_rate, self.checked, self.spawning = 0, 0.0, 0, None
+        self.local = threading.local()  # Which reader each thread is working for, in its own words.
         self.phones, self.computer = ["P" * 43], "C" * 43
+        # Sometimes the other computer has not used its key yet, so its first
+        # request makes a handler thread write the pairing file. Sometimes
+        # copies from an earlier pairing are still in the index.
+        self.pending, self.leftovers = self.sched.rng.random() < 0.3, self.sched.rng.random() < 0.3
+        self.longest_close = 0
         statefile = root / "connected" / "device.json"
         statefile.parent.mkdir(parents=True, exist_ok=True)
         self.statefile = statefile
         statefile.write_text(json.dumps({
             "device": "a" * 32, "address": ADDRESS, "phone": _digest(self.phones[0]),
-            "peer": {"address": PEER, "id": "b" * 32, "send": "S" * 43, "receive": _digest(self.computer)}}),
+            "peer": dict({"address": PEER, "id": "b" * 32, "send": "S" * 43, "receive": _digest(self.computer)},
+                         **({"pending": True} if self.pending else {}))}),
             encoding="utf-8")
         self.shown = self._file()
         patch = monkeypatch.setattr
         patch(connected, "_thread", self.sched.thread)
+        patch(connected, "threading", Threads(self.sched))  # Any other thread the reader's module starts.
         patch(connected, "_event", lambda: Event(self.sched))
-        patch(connected, "_nap", lambda: self.sched.point("give a closing reader time"))
+        patch(connected, "_nap", lambda: self.sched.point("give a closing reader time", idle=True))
         patch(connected, "_clock", lambda: self.sched.step * 0.01)
         # How long a close or a claim waits for old threads. With none at all,
         # only the lease stands between an old reader's leftovers and the next reader.
@@ -398,12 +489,14 @@ class World:
         patch(connected, "_PROFILES", {})
         patch(Service, "_save", self._watched(Service._save, "writer"))
         patch(Service, "_start", self._watched(Service._start, "starting"))
+        patch(Service, "manage", self._watched(Service.manage, "managing"))
+        patch(Service, "_cut", self._stopping(Service._cut))
+        patch(Service, "close", self._closing(Service.close))
         patch(workbench, "_lock", Lock(self.sched, "workbench"))
         patch(workbench, "_reader", None)
         patch(workbench, "_pairing_was_missing", False)
         patch(workbench, "_new_reader", lambda backend: self.reader())
         self.backend = SimpleNamespace(DATA_ROOT=root, log=logging.getLogger("test"))
-        self.starting = None
 
     def _spawning(self, spawn):
         def spawning(lease, target, *args, name):
@@ -415,10 +508,49 @@ class World:
         return spawning
 
     def _watched(self, method, attribute):
+        """Note, for the calling thread only, which reader it is in `method` for."""
         def watched(service, *args):
-            setattr(self, attribute, service)
-            return method(service, *args)
+            before = getattr(self.local, attribute, None)
+            setattr(self.local, attribute, service)
+            try:
+                return method(service, *args)
+            finally:
+                setattr(self.local, attribute, before)
         return watched
+
+    def doing(self, attribute):
+        return getattr(self.local, attribute, None)
+
+    def _stopping(self, cut):
+        """The step in which a closing reader stops its requests. It holds the gate."""
+        def stopping(service):
+            cut(service)
+            if service._closed:
+                self.closed.setdefault(service, self.sched.step)
+        return stopping
+
+    def _closing(self, close):
+        """close() has to return, and soon. It may have to wait for the serving
+        loop to notice (one step of that thread), for the sync worker (20 of
+        its own steps), and for old threads (40 steps by the clock). Counted in
+        the closing thread's own steps, so a thread that is seldom chosen is
+        not blamed for it. A close that never returned would also run into the
+        limit on steps in Sched.go, or be seen there waiting for a lock."""
+        def closing(service):
+            task = self.sched.me()
+            began = task.moves if task else 0
+            self.counts["close began"] += 1
+            try:
+                drained = close(service)
+            finally:
+                self.counts["close ended"] += 1
+                took = (task.moves if task else 0) - began
+                self.longest_close = max(self.longest_close, took)
+                if took > CLOSE_BUDGET:
+                    self.errors.append(("close", "close() took %d of its own steps" % took))
+            self.counts["closed clean" if drained else "closed with work still running"] += 1
+            return drained
+        return closing
 
     def _file(self):
         try:
@@ -426,8 +558,8 @@ class World:
         except (OSError, ValueError):
             return {}
 
-    def fails(self, what):
-        if self.sched.rng.random() < self.fail_rate:
+    def fails(self, what, times=1):
+        if self.sched.rng.random() < self.fail_rate * times:
             self.counts["made to fail: " + what.split()[0]] += 1
             return True
         return False
@@ -435,13 +567,13 @@ class World:
     def reader(self):
         service = Service(None, self.root, (), port=PORT, send=self.peer)
         service.world, service.number = self, len(self.readers) + 1
-        service._lock, service._gate = Lock(self.sched, "lock"), Lock(self.sched, "gate")
+        service._lock, service._gate = Lock(self.sched, "lock"), Lock(self.sched, "gate", again=False)
         self.readers.append(service)
         return service
 
     def peer(self, address, action, body, token):
         self.sched.point("ask the other computer")
-        return {"device": "b" * 32, "changes": [], "ok": True}
+        return {"device": "b" * 32, "changes": [], "data": MARK.decode(), "ok": True}
 
     def did(self, reader, kind):
         self.done.append((self.sched.step, reader, kind))
@@ -464,15 +596,21 @@ class World:
 
     def ask(self, action, **params):
         status, reply = workbench.dispatch(self.backend, {"group": "connected", "action": action, "params": params})
-        self.counts["%s -> %s" % (action, reply.get("code") or status)] += 1
+        code = reply.get("code")
+        self.counts["%s -> %s" % (action, code or status)] += 1
+        allowed = REFUSALS_WHEN_MADE_TO_FAIL if self.fail_rate else REFUSALS
+        # An invitation asked for just as sharing pauses is refused like a key that no longer stands.
+        if status != 200 and code not in allowed and (action, code) != ("invite", "not_paired"):
+            self.errors.append(("dashboard", "%s was answered %s: %s" % (action, code, reply.get("error"))))
         return status, reply
 
     def close(self):
-        reader = workbench._reader
-        workbench.close()
-        if reader is not None:
-            self.closed[reader] = self.sched.step
-            self.counts["closed with work still running" if not reader._lease.drained() else "closed clean"] += 1
+        try:
+            workbench.close()
+        except OSError:
+            if not self.fail_rate:
+                raise
+            self.counts["close raised, made to fail"] += 1
 
     def check(self):
         """The two rules, after every step."""
@@ -480,6 +618,8 @@ class World:
         if now != self.shown:
             before, self.shown = self.shown, now
             keys = lambda cfg: {cfg.get("phone"), (cfg.get("peer") or {}).get("receive")} - {None}
+            if (before.get("peer") or {}).get("pending") and now.get("peer") and not now["peer"].get("pending"):
+                self.counts["the other computer's key confirmed"] += 1
             everyone = bool(now.get("paused") and not before.get("paused")) or bool(before and not now)
             self.withdrawn.append((self.file_step, keys(before) - keys(now), everyone))
         for conn in self.conns:
@@ -519,6 +659,12 @@ def _operations(world, rng):
     def computer():
         return world.connect(world.computer, "changes", {"cursor": 0})
 
+    def phone_reads(item="a"):
+        return world.connect(world.phones[-1], "read", {"item_id": item})
+
+    def media(token, device):
+        return world.connect(token, "media", {"item_id": "a", "key": "k", "device": device})
+
     def new_phone():
         status, reply = world.ask("invite", kind="phone")
         if status == 200:
@@ -526,19 +672,36 @@ def _operations(world, rng):
             for _ in range(200):
                 if conn is None or conn.closed:
                     break
-                world.sched.point("wait for the new key")
+                world.sched.point("wait for the new key", idle=True)
             status, body = conn.answer() if conn is not None else (None, b"")
             if status == 200 and body.endswith(b"}"):
                 world.phones.append(json.loads(body)["token"])
                 world.counts["phone replaced"] += 1
 
-    menu = [(phone, 8), (computer, 3), (new_phone, 1),
-            (lambda: world.ask("revoke_phone"), 2), (lambda: world.ask("pause"), 2), (lambda: world.ask("resume"), 2),
-            (lambda: world.ask("status"), 2), (lambda: world.ask("sync"), 1),
-            (lambda: world.ask("disable", confirm=True), 1), (lambda: world.ask("enable", address=ADDRESS, confirm=True), 1),
-            (lambda: world.ask("edit", item_id="a", operation="note", value="n"), 1), (world.close, 2)]
-    chosen = rng.choices([op for op, _ in menu], [weight for _, weight in menu], k=rng.randint(4, 9))
-    return chosen
+    owner = [(lambda: world.ask("revoke_phone"), 2), (lambda: world.ask("pause"), 2), (lambda: world.ask("resume"), 2),
+             (lambda: world.ask("status"), 2), (lambda: world.ask("sync"), 1),
+             (lambda: world.ask("disable", confirm=True), 1), (lambda: world.ask("enable", address=ADDRESS, confirm=True), 1),
+             (lambda: world.ask("enable", address=ADDRESS, confirm=True, clear=True), 1),
+             (lambda: world.ask("edit", item_id="a", operation="note", value="n"), 1)]
+    devices = [(phone, 6), (computer, 3), (new_phone, 1), (phone_reads, 2), (lambda: phone_reads("missing"), 1),
+               (lambda: media(world.phones[-1], "b" * 32), 1), (lambda: media(world.computer, "a" * 32), 1)]
+
+    def some(menu, low, high):
+        return rng.choices([op for op, _ in menu], [weight for _, weight in menu], k=rng.randint(low, high))
+
+    def dashboard():
+        """A dashboard open on the page: one request after another, whatever the answers."""
+        for action in some(owner, 2, 4):
+            action()
+
+    if rng.random() < 0.4:
+        # A handover. The reader closes with work under way, and dashboards
+        # keep asking, so the next reader is opened while the old one may still
+        # have threads, has to wait for them, and is then asked to act by more
+        # than one caller.
+        world.counts["handover worlds"] += 1
+        return some(owner, 1, 3) + some(devices, 1, 3) + [world.close] * rng.randint(1, 2) + [dashboard] * rng.randint(2, 3)
+    return some(owner + devices + [(world.close, 2), (dashboard, 1)], 4, 9)
 
 
 CURRENT = [None]  # The world of the run in progress, for anything that needs to find it.
@@ -554,14 +717,14 @@ def _run(seed, root, monkeypatch, fail_rate=0.0):
     def finish():
         # After everything else: the helper exits. Then the profile has to be free again.
         while any(not task.done for task in ops):
-            sched.point("wait for the others")
+            sched.point("wait for the others", idle=True)
         world.fail_rate = 0.0
         world.close()
         for _ in range(4000):
             if all(reader._lease.sealed and reader._lease.drained() or not reader._lease.count
                    for reader in world.readers):
                 break
-            sched.point("wait for old readers")
+            sched.point("wait for old readers", idle=True)
         last = world.reader()
         last.boot()
         if last._passive:
@@ -574,20 +737,24 @@ def _run(seed, root, monkeypatch, fail_rate=0.0):
     try:
         sched.go(world.check)
         world.check()
-        for task in tasks:
-            if task.error is not None:
+        for task in sched.every:  # The reader's own threads too, not only the operations.
+            if task.error is not None and not isinstance(task.error, Interrupted):
                 raise Broken("%s raised %r" % (task.name, task.error))
         if world.errors:
-            raise Broken("a thread of the reader raised: %r" % (world.errors[:3],))
+            raise Broken("something went wrong on the way: %r" % (world.errors[:3],))
+        if world.counts["close began"] != world.counts["close ended"]:
+            raise Broken("a close() never returned")
     except Broken as problem:
         raise AssertionError("seed %d: %s\nlast steps:\n%s" % (seed, problem, "\n".join(sched.trace[-60:]))) from None
     finally:
         workbench._reader = None
     for conn in world.conns:
         status, body = conn.answer()
-        world.counts["answer: %s" % ("library data" if MARK in body else status)] += 1
+        world.counts["answer: %s" % ("library data" if MARK in body and status == 200 else status)] += 1
         if conn.shut is not None and conn.sent and MARK not in body and status == 200:
             world.counts["answer cut part way"] += 1
+    world.counts["longest close"] = world.longest_close
+    world.counts["steps"] = sched.step
     return world.counts
 
 
@@ -595,15 +762,23 @@ def _run(seed, root, monkeypatch, fail_rate=0.0):
 def test_seeded_interleavings_keep_both_rules(tmp_path, fail_rate):
     count = int(os.environ.get("UOINK_INTERLEAVINGS", "300"))
     first = int(os.environ.get("UOINK_INTERLEAVING_SEED", "1"))
-    seen = collections.Counter()
+    seen, longest = collections.Counter(), 0
     for seed in range(first, first + count):
         with pytest.MonkeyPatch.context() as monkeypatch:
-            seen.update(_run(seed, tmp_path, monkeypatch, fail_rate))
+            counts = _run(seed, tmp_path, monkeypatch, fail_rate)
+        longest = max(longest, counts.pop("longest close"))
+        seen.update(counts)
     print("\n%d interleavings from seed %d, failures made up at rate %s" % (count, first, fail_rate))
+    print("  every close() returned: %d of %d, the longest in %d of its own steps (limit %d)"
+          % (seen["close ended"], seen["close began"], longest, CLOSE_BUDGET))
     for what, times in sorted(seen.items()):
         print("  %-44s %d" % (what, times))
     # The runs have to have reached the cases that matter, or passing means nothing.
-    for needed in ("answer: library data", "answer: 403", "answer: 503", "answer cut part way",
-                   "connection shut by the reader", "closed with work still running", "revoke_phone -> unavailable"):
+    needed = ["answer: library data", "answer: 403", "answer: 404", "answer: 503", "answer cut part way",
+              "connection shut by the reader", "closed with work still running", "closed clean",
+              "revoke_phone -> unavailable", "the other computer's key confirmed", "close ended"]
+    if fail_rate:
+        needed += ["made to fail: " + what for what in ("thread", "interrupted", "bind", "pairing", "listener", "index")]
+    for what in needed:
         if count >= 300:
-            assert seen[needed], "no run reached: " + needed
+            assert seen[what], "no run reached: " + what
