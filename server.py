@@ -19245,6 +19245,24 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
             int(pending_id), LONG_VIDEO_MODE_FULL)
 
 
+def _queue_row_outcome(idx, pending_id: int) -> dict | None:
+    """One queue row for the caller that queued it: where it stands, why it
+    failed, and the library item it became."""
+    import capture_queue
+    row = idx.get_pending(pending_id)
+    if row is None:
+        return None
+    outcome = {"pending_id": pending_id, "status": row["status"], "error": None, "item": None}
+    if row["status"] == "failed":
+        outcome["error"] = row.get("last_error")
+    elif row["status"] == "succeeded":
+        match = capture_queue.saved_match(DATA_ROOT, row["url"], video=True)
+        saved = idx.get_yoink(match["item_id"]) if match else None
+        if saved and not saved.get("deleted_at"):
+            outcome["item"] = {"id": saved["video_id"], "title": saved.get("title")}
+    return outcome
+
+
 def _pending_with_long_video_mode(row: dict) -> dict:
     import capture_queue
     shaped = dict(row)
@@ -23215,7 +23233,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._handle_reliability_get(m.group(1))
         if bare == "/queue/status":
-            return self._handle_queue_status()
+            return self._handle_queue_status(parse_qs(urlparse(self.path).query).get("pending_id"))
         if bare == "/taste/anchors":
             return self._handle_taste_anchors_get()
         if bare == "/resurface/today":
@@ -29603,13 +29621,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "restored_at": _now_iso()})
 
     # ---- /queue/status ----
-    def _handle_queue_status(self):
+    def _handle_queue_status(self, wanted=None):
         """Snapshot of the rate-limit retry queue (Sprint 19 / C4):
         per-status counts, the earliest retry_after, and the live
-        (non-terminal) rows for a status banner. Token-gated, 60/min."""
+        (non-terminal) rows for a status banner. Token-gated, 60/min.
+
+        ``?pending_id=N`` answers for that one row instead, however it ended.
+        The lists above are bounded and leave out some failed rows, so a row
+        missing from them says nothing about its save."""
         if not _check_queue_status_rate_limit():
             return self._send_json(429, {"ok": False, "error": "too many requests"})
         idx = _get_index()
+        if wanted:
+            pending_id, err = self._validate_pending_id({"pending_id": wanted[0]})
+            if err:
+                return self._send_json(400, {"ok": False, "error": err})
+            return self._send_json(200, {"ok": True, "row": _queue_row_outcome(idx, pending_id)})
         try:
             overview = idx.pending_counts()
             failed = idx.recent_failed_captures() if overview["counts"].get("failed") else []

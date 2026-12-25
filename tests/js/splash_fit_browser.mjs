@@ -81,7 +81,21 @@ try {
     await fits('The saved result');
     await page.close();
   }
-  console.log('4 splash layout cases passed');
+  // Real elements against the shipped selectors: text keeps its menu, controls do not.
+  for (const file of ['splash','dashboard']) {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL(`../../assets/${file}/index.html`, import.meta.url), 'utf8');
+    const field = /const TEXT_FIELD = [\s\S]*?;\n/.exec(source.replace(/\r\n/g,'\n'))[0];
+    const menu = await page.evaluate(field=>{
+      document.body.innerHTML = '<input><input type=url><input type=search><textarea></textarea><div contenteditable><b></b></div>' +
+        '<input type=checkbox><input type=radio><button></button><p></p>';
+      const selector = new Function(field + 'return TEXT_FIELD')();
+      return [...document.querySelectorAll('input,textarea,b,button,p')].map(el=>Boolean(el.closest(selector)));
+    }, field);
+    assert.deepEqual(menu, [true,true,true,true,true,false,false,false,false], file);
+    await page.close();
+  }
+  console.log('4 splash layout cases and 2 right-click cases passed');
 } finally {
   await browser.close();
 }

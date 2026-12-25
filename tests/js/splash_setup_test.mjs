@@ -43,6 +43,8 @@ test('skip is temporary and never earns a check or a completion receipt', async(
 });
 const VIDEO={ok:true,source:'youtube_video',endpoint:'/extract',payload_key:'url',canonical:'https://www.youtube.com/watch?v=jNQXAC9IVRw'};
 const gate=()=>{let open;const wait=new Promise(resolve=>{open=resolve;});return {wait,open};};
+const settled=async()=>{for(let i=0;i<8;i++) await new Promise(resolve=>setImmediate(resolve));};
+const BLANK={extension:{seen:false},saves:{count:0,latest:null},ai:{seen:[],detected:{agents:[]}}};
 
 test('a pasted link saves without the browser button and opens the saved video', async()=>{
   const hold=gate(), opened=[]; let ref='', phase='downloading video', s;
@@ -73,6 +75,7 @@ test('links that cannot be a first save say what to do and keep what was typed',
     ['https://www.youtube.com/@channel',{ok:false,note:"That's a YouTube page, not a video."},"That's a YouTube page, not a video."],
     ['https://www.youtube.com/playlist?list=PL1',{ok:true,source:'youtube_playlist',endpoint:'/playlists',payload_key:'url'},/more than one item/],
     ['https://example.com/feed.xml',{ok:true,source:'podcast_feed',endpoint:'/podcasts/feeds',payload_key:'feed_url'},/more than one item/],
+    ['https://x.com/a/status/1',{ok:true,source:'x_video',endpoint:'/extract/x',payload_key:'url'},/X posts in the dashboard/],
     ['https://example.com/a',{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url',needs_allow:true},/needs your OK/]];
   for (const [link,answer,message] of cases) {
     const s=await setup({routes:{'/detect':answer||{ok:false}}});
@@ -127,27 +130,97 @@ test('Open it opens the save it names, whatever lands afterwards', async()=>{
   assert.equal(s.el('saveForm').hidden,false,'an emptied library goes back to the box');
 });
 
-test('a queued save reports its own failure, cancellation and success', async()=>{
-  const run=async(queue,details={ok:false,error:'uoink not found'})=>{
-    let reply={ok:true,pending:[{pending_id:23,status:'pending'}],recent_failed:[]};
-    const s=await setup({routes:{'/detect':VIDEO,'/queue/status':()=>reply,['/yoinks/'+ZOO.id+'/details']:details,
-      '/extract':{ok:true,queued:true,reason:'live_stream',message:'This stream is still live.',pending_id:23}}});
+// Reply shapes below are the helper's own; tests/test_first_capture.py checks them there.
+const row=(status,more={})=>({ok:true,row:{pending_id:23,status,error:null,item:null,...more}});
+const LIVE={ok:true,queued:true,pending_id:23,retry_after:'2026-12-25T10:00:00',reason:'live_stream',
+  live_state:'is_live',behavior:'wait_for_end',title:'Launch day, live'};
+
+test('a queued save follows its own row to how it ended', async()=>{
+  const run=async(...ends)=>{
+    let reply=row('pending'); const opened=[], asked=[];
+    const s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,'/extract':LIVE,
+      '/queue/status':(_,path)=>{asked.push(path);return reply;}}});
     await s.act('example'); await s.poll();
-    assert.equal(s.el('savePhase').textContent,'This stream is still live.');
-    reply.pending[0].status='running'; await s.poll(); assert.equal(s.el('savePhase').textContent,'Saving it now');
-    reply={ok:true,pending:[],recent_failed:[],...queue}; await s.poll();
-    return s;
+    assert.equal(s.el('savePhase').textContent,'Waiting for the live stream to end');
+    for (reply of ends) await s.poll();
+    assert.ok(asked.every(path=>path==='/queue/status?pending_id=23'),'asks about its own row only');
+    await s.act('open-saved');
+    return {s,opened};
   };
-  let s=await run({recent_failed:[{pending_id:9,last_error:'Someone else.'},{pending_id:23,last_error:'code\nYouTube kept refusing this one.'}]});
+  let {s}=await run(row('running')); assert.equal(s.el('savePhase').textContent,'Saving it now');
+  ({s}=await run(row('running'),row('pending'))); assert.equal(s.el('savePhase').textContent,'Waiting for the live stream to end');
+  ({s}=await run(row('failed',{error:'code\nYouTube kept refusing this one.'})));
   assert.equal(s.el('saveError').textContent,'YouTube kept refusing this one.'); assert.equal(s.el('saveForm').hidden,false);
-  s=await run({}); assert.match(s.el('saveError').textContent,/stopped before it finished/);
-  s=await run({},{ok:true,title:ZOO.title}); assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  for (const gone of [row('cancelled'),{ok:true,row:null}]) {
+    ({s}=await run(gone)); assert.match(s.el('saveError').textContent,/stopped before it finished/);
+  }
+  // A helper that is busy or restarting is not an answer.
+  ({s}=await run({ok:false,error:'too many requests'})); assert.equal(s.el('saveError').hidden,true);
+  assert.equal(s.el('saving').hidden,false);
+  const won=await run(row('publishing'),row('succeeded',{item:{id:ZOO.id,title:ZOO.title}}));
+  assert.equal(won.s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”'); assert.deepEqual(won.opened,[ZOO.id]);
+});
+
+test('a slow older status answer cannot replace the save on screen', async()=>{
+  const hold=gate(), opened=[]; let s, slow=false;
+  s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,
+    '/setup/status':async()=>{const now=structuredClone({...s?.data||BLANK});if(slow){slow=false;await hold.wait;}return now;},
+    '/extract':()=>{s.data.saves={count:2,latest:ZOO};return {ok:true,video_id:ZOO.id,title:ZOO.title};}}});
+  s.data.saves={count:1,latest:OTHER};
+  s.el('firstLink').value=VIDEO.canonical; slow=true; const polling=s.poll();
+  await s.act('save-link'); await settled();
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  hold.open(); await polling; await settled();
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  assert.match(s.el('firstReceipt').textContent,/2 saves/,'the count did not go back');
+  await s.act('open-saved'); assert.deepEqual(opened,[ZOO.id]);
+});
+
+test('a save finishing elsewhere leaves a link being typed alone', async()=>{
+  const s=await setup({routes:{'/detect':VIDEO,'/extract':LIVE,'/queue/status':row('pending'),
+    '/jobs':{ok:true,live_captures:[{capture_ref:null,phase:'download'}]}}});
+  await s.act('example'); await s.act('another');
+  s.el('firstLink').value='https://youtu.be/dQw4'; s.el('firstLink').listeners.get('input')();
+  await s.poll(); assert.equal(s.el('saveForm').hidden,false,'not swapped for a progress view');
+  s.data.saves={count:1,latest:OTHER};
+  for (let i=0;i<2;i++) { await s.poll(); assert.equal(s.page(),'save'); assert.equal(s.el('saveForm').hidden,false); }
+  assert.equal(s.el('firstLink').value,'https://youtu.be/dQw4');
+});
+
+test('a failed save keeps its reason while another save runs', async()=>{
+  let live=[];
+  const s=await setup({routes:{'/detect':VIDEO,'/extract':{ok:false,error:'This video is private.'},'/jobs':()=>({ok:true,live_captures:live})}});
+  await s.act('example'); live=[{capture_ref:null,phase:'download'}];
+  s.el('firstLink').value=''; await s.poll();
+  assert.equal(s.el('saveForm').hidden,false); assert.equal(s.el('saveError').textContent,'This video is private.');
+});
+
+test('a helper that goes away mid-save is named, and the save still shows if it landed', async()=>{
+  const s=await setup({routes:{'/detect':VIDEO,'/extract':()=>{throw new TypeError('Failed to fetch');}}});
+  await s.act('example');
+  assert.match(s.el('saveError').textContent,/^Uoink stopped answering for a moment\./);
+  s.data.saves={count:1,latest:OTHER}; await s.poll(); assert.equal(s.el('saveForm').hidden,false,'not ours');
+  s.data.saves={count:2,latest:ZOO}; await s.poll();
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”'); assert.equal(s.el('saveError').hidden,true);
+});
+
+test('a save with no video id opens the item it names, or the dashboard', async()=>{
+  for (const [latest,id] of [[{id:'web_1',title:'An article'},'web_1'],[OTHER,'']]) {
+    const opened=[]; let s;
+    s=await setup({api:{open_item:x=>opened.push(x||'')},routes:{
+      '/detect':{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url',canonical:'https://example.com/a'},
+      '/extract/page':()=>{s.data.saves={count:1,latest};return {ok:true,title:'An article'};}}});
+    s.el('firstLink').value='https://example.com/a'; await s.act('save-link'); await s.act('open-saved');
+    assert.deepEqual(opened,[id]);
+  }
 });
 
 test('the link keeps its Shorts format and start time', async()=>{
   for (const [link,source,url] of [
     ['https://www.youtube.com/shorts/jNQXAC9IVRw','short_video','https://www.youtube.com/shorts/jNQXAC9IVRw'],
     ['https://youtu.be/jNQXAC9IVRw?si=x&t=13','youtube_video',VIDEO.canonical+'&t=13'],
+    ['youtu.be/jNQXAC9IVRw?t=13','youtube_video',VIDEO.canonical+'&t=13'],
+    ['www.youtube.com/watch?v=jNQXAC9IVRw&t=1m3s','youtube_video',VIDEO.canonical+'&t=1m3s'],
     [VIDEO.canonical+'&t=<b>','youtube_video',VIDEO.canonical]]) {
     const s=await setup({routes:{'/detect':{...VIDEO,source},'/extract':{ok:true}}});
     s.el('firstLink').value=link; await s.act('save-link');
@@ -157,7 +230,7 @@ test('the link keeps its Shorts format and start time', async()=>{
 
 test('a queued first save says what it waits for, offers another link and still shows the result', async()=>{
   const s=await setup({routes:{'/detect':VIDEO,'/jobs':{ok:true,live_captures:[{capture_ref:null,phase:'download'}]},
-    '/queue/status':{ok:true,pending:[{pending_id:4,status:'pending',reason:'capture_busy'}],recent_failed:[]},
+    '/queue/status':{ok:true,row:{pending_id:4,status:'pending',error:null,item:null}},
     '/extract':{ok:true,queued:true,reason:'capture_busy',message:'unused',pending_id:4}}});
   await s.act('example');
   assert.equal(s.el('savePhase').textContent,'Waiting for another save to finish');

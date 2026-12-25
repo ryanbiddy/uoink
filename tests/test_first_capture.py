@@ -7,6 +7,7 @@ import re
 import socket
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ import server  # noqa: E402
 import uoink_browser  # noqa: E402
 import uoink_splash  # noqa: E402
 from tests.mcp_wire import StdioClient, isolated_env, initialize_request, rpc  # noqa: E402
+from tests.test_rate_limit_backoff import URL as QUEUED_URL, retry_queue  # noqa: E402, F401
 
 ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD = (ROOT / "assets" / "dashboard" / "index.html").read_text(encoding="utf-8")
@@ -104,6 +106,66 @@ def test_a_waiting_save_explains_itself_and_keeps_its_code(reason):
     assert wait.reason == reason
     assert reason not in str(wait).split() and "_" not in str(wait)
     assert str(wait).endswith(".") and "wait" in str(wait).lower()
+
+
+def _queue_row(pending_id):
+    replies = []
+    handler = object.__new__(server.Handler)
+    handler.path, handler.command = f"/queue/status?pending_id={pending_id}", "GET"
+    handler._reject_bad_host = lambda: False
+    handler._check_token = lambda: True
+    handler._send_json = lambda status, body: replies.append((status, body))
+    handler.do_GET()
+    return replies[-1]
+
+
+@pytest.fixture
+def queued_live(retry_queue, monkeypatch):  # noqa: F811
+    """A live stream saved from setup: queued, and due by the next pass."""
+    monkeypatch.setattr(server, "DATA_ROOT", retry_queue.index._path.parent)
+    live = {"id": "abcdef12345", "title": "Launch day, live", "duration": 60, "live_status": "is_live"}
+    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **k: live)
+    type(retry_queue.handler)._handle_live_extract_dispatch = server.Handler._handle_live_extract_dispatch
+    retry_queue.handler._handle_extract({"url": QUEUED_URL, "interval": 30})
+    status, reply = retry_queue.handler.response
+    # Setup's own tests use this shape: a reason and a title, no message.
+    assert status == 200 and reply["queued"] and reply["reason"] == "live_stream"
+    assert reply["title"] == live["title"] and "message" not in reply
+    live["live_status"] = "was_live"
+    retry_queue.now += timedelta(days=1)
+    return SimpleNamespace(state=retry_queue, idx=retry_queue.index, id=reply["pending_id"])
+
+
+def test_a_queued_save_answers_for_its_own_failure(queued_live, monkeypatch):
+    assert _queue_row(queued_live.id) == (200, {"ok": True, "row": {
+        "pending_id": queued_live.id, "status": "pending", "error": None, "item": None}})
+    queued_live.state.extract.side_effect = subprocess.CalledProcessError(1, ["yt-dlp"], stderr=OFFLINE[0].encode())
+    assert server._retry_pending_one() is True
+    status, body = _queue_row(queued_live.id)
+    assert status == 200 and body["row"]["status"] == "failed" and body["row"]["item"] is None
+    assert body["row"]["error"] == "Uoink couldn't reach YouTube. Check your internet connection, then try again."
+    # The list for the dashboard leaves this row out, so it cannot be the answer.
+    assert queued_live.idx.recent_failed_captures() == []
+
+
+def test_a_queued_save_names_the_item_it_became(queued_live, monkeypatch):
+    def publish(*_args, **_kwargs):
+        queued_live.idx.upsert_yoink({"video_id": "abcdef12345", "slug": "launch-day", "url": QUEUED_URL, "corpus_path": "launch-day",
+                                      "sidecar_path": "launch-day/item.json",
+                                      "title": "Launch day", "yoinked_at": "2026-12-25T10:00:00"})
+        return {"video_id": "abcdef12345", "title": "Launch day"}
+    queued_live.state.extract.side_effect = publish
+    assert server._retry_pending_one() is True
+    assert _queue_row(queued_live.id)[1]["row"] == {
+        "pending_id": queued_live.id, "status": "succeeded", "error": None,
+        "item": {"id": "abcdef12345", "title": "Launch day"}}
+
+
+def test_a_stopped_or_unknown_queued_save_is_not_a_failure(queued_live):
+    assert queued_live.idx.cancel_pending(queued_live.id)
+    assert _queue_row(queued_live.id)[1]["row"]["status"] == "cancelled"
+    assert _queue_row(9999) == (200, {"ok": True, "row": None})
+    assert _queue_row("x")[0] == 400
 
 
 @pytest.mark.parametrize(("screen", "corner"), [((2560, 1440), (960, 475)), ((1280, 720), (320, 115)), ((600, 400), (0, 0))])

@@ -279,12 +279,23 @@
     // ---- the first save ----
     const EXAMPLE_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
     // One item at a time here. Playlists and feeds have their own choices in the dashboard.
-    const SINGLE_SOURCES = ["youtube_video", "short_video", "x_video", "x_article", "reddit_thread", "hn_thread", "web_page"];
-    // saving is this window's own save; savedItem is what it (or the first save
-    // from elsewhere) put in the library. The two are never mixed: another
-    // save finishing says nothing about this one.
-    let saving = null, savedItem = null, justSaved = false, stayOnSave = false;
+    const SINGLE_SOURCES = ["youtube_video", "short_video", "x_article", "reddit_thread", "hn_thread", "web_page"];
+    const WAITING = {
+      capture_busy:"Waiting for another save to finish", live_stream:"Waiting for the live stream to end",
+      youtube_rate_limit:"YouTube asked Uoink to slow down. It tries again by itself.",
+      youtube_bot_check:"YouTube asked for a bot check. It tries again by itself."
+    };
+    // Who owns the save step:
+    //   saving      this window's own save. Only its own reply, or its own queue
+    //               row, can finish or fail it.
+    //   savedItem   the result on screen. It stays until the person moves on.
+    //   stayOnSave  the box is in use (a failed save to read, a link being
+    //               typed), so saves made elsewhere leave it alone.
+    //   lostId      our save when the helper went away mid-reply. Seeing that
+    //               item in the library is its answer.
+    let saving = null, savedItem = null, justSaved = false, stayOnSave = false, lostId = "";
     let liveCapture = null, hideLive = false, saveView = "";
+    let statusAsked = 0, statusShown = 0;
 
     function savePhase(phase) {
       const value = String(phase || "").toLowerCase();
@@ -337,7 +348,10 @@
       }
     }
 
-    const isSaving = () => Boolean(saving || (liveCapture && !hideLive));
+    const linkTyped = () => Boolean($("firstLink").value.trim());
+    // A save made elsewhere is worth showing only while the box is untouched.
+    const watchLive = () => !status?.saves.count && !hideLive && !stayOnSave && !linkTyped();
+    const isSaving = () => Boolean(saving || (liveCapture && watchLive()));
 
     // Same rule as the dashboard: the checked video ID, its format and a requested start time.
     function captureRequestUrl(route, link) {
@@ -346,7 +360,7 @@
       if (!id) return canonical;
       const target = new URL(route.source === "short_video" ? "https://www.youtube.com/shorts/" + id : canonical);
       try {
-        const query = new URL(link).searchParams;
+        const query = new URL(link, "https://www.youtube.com").searchParams;
         for (const key of ["t", "start"]) {
           const pin = query.get(key);
           if (pin && /^[0-9hms]{1,16}$/.test(pin)) target.searchParams.set(key, pin);
@@ -356,54 +370,65 @@
     }
     const videoId = url => /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{6,})$/.exec(url || "")?.[1] || "";
 
+    // Answers can overtake each other. An older one never replaces a newer one.
+    async function loadStatus() {
+      const asked = ++statusAsked;
+      const data = await authFetch("/setup/status");
+      if (asked < statusShown) return status;
+      statusShown = asked;
+      return data;
+    }
+
+    function showSaved(item) {
+      savedItem = item;
+      justSaved = true;
+      stayOnSave = false;
+      lostId = "";
+      saveError("");
+    }
+
     async function finishSave(run, item) {
       try {
-        const data = await authFetch("/setup/status");
+        const data = await loadStatus();
         if (saving === run) status = data;
       } catch (_) { /* The save itself answered. The next poll brings the count. */ }
       if (saving !== run || stopped) return;
+      const latest = status.saves.latest;
+      if (!item.id && item.title && latest?.title === item.title) item.id = latest.id;
       saving = liveCapture = null;
-      savedItem = item;
-      justSaved = true;
+      showSaved(item);
       draw();
     }
 
-    function failSave(run, message) {
+    function failSave(run, error) {
       if (saving !== run) return;
       saving = liveCapture = null;
       // A capture that ran and failed keeps its reason up. A link that was
       // turned away started nothing, so a first save from elsewhere may show.
       stayOnSave = run.sent || status.saves.count > 0;
       draw();
+      // The helper answers with Error. Anything else is the connection to it.
+      const lost = typeof error !== "string" && error?.name !== "Error";
+      lostId = lost && run.sent ? run.id : "";
       // The machine details live in the dashboard's Activity tab, not here.
-      const words = String(message || "").trim().split("\n").pop().replace(/\s*Details are tucked below\.?/i, "");
+      const text = lost ? "Uoink stopped answering for a moment. If the video doesn't show up here soon, save it again."
+        : String(error?.message || error || "");
+      const words = text.trim().split("\n").pop().replace(/\s*Details are tucked below\.?/i, "");
       saveError(/\s/.test(words) ? words : "Uoink couldn't save that video. Try another one.");
       $("firstLink").focus();
     }
 
-    // A queued save answers through the retry queue, by its own row.
+    // A queued save is followed by its own row, through to how it ended.
     async function checkQueued(run) {
-      let queue;
-      try { queue = await authFetch("/queue/status"); }
+      let row;
+      try { ({row} = await authFetch("/queue/status?pending_id=" + encodeURIComponent(run.pendingId))); }
       catch (_) { return; /* The next poll asks again. */ }
       if (saving !== run) return;
-      const mine = row => row.pending_id === run.pendingId;
-      const row = (queue.pending || []).find(mine);
-      if (row) {
-        run.running = row.status !== "pending";
-        run.queued = run.running ? "Saving it now" : run.waiting;
-        return;
-      }
-      const failed = (queue.recent_failed || []).find(mine);
-      if (failed) return failSave(run, failed.last_error);
-      let item = null;
-      if (run.id) {
-        try { item = await authFetch("/yoinks/" + encodeURIComponent(run.id) + "/details"); }
-        catch (_) { /* Not in the library: it was cancelled. */ }
-      }
-      if (item) await finishSave(run, {id:run.id, title:item.title});
-      else failSave(run, run.id ? "That save was stopped before it finished. Try it again."
-        : "That save isn't waiting any more. Skip ahead to the dashboard to see if it's there.");
+      if (row?.status === "succeeded") return finishSave(run, row.item || {id:run.id, title:run.title});
+      if (row?.status === "failed") return failSave(run, row.error || "");
+      if (!row || row.status === "cancelled") return failSave(run, "That save was stopped before it finished. Try it again.");
+      run.running = row.status !== "pending";
+      run.queued = run.running ? "Saving it now" : run.waiting;
     }
 
     async function saveLink(raw) {
@@ -417,11 +442,13 @@
       }
       const run = saving = {ref:"setup-" + Math.random().toString(36).slice(2, 12), queued:"", id:"", sent:false};
       stayOnSave = false;
+      lostId = "";
       liveCapture = null;
       draw();
       try {
         const route = await authFetch("/detect?url=" + encodeURIComponent(link), undefined, true);
         if (!route.ok) throw Error(/^\S+\.\S+$/.test(link) ? route.note : "That doesn't look like a link. In YouTube, copy the address of the video's page and paste it here.");
+        if (route.source === "x_video") throw Error("Start with a YouTube video here. You can save X posts in the dashboard.");
         if (!SINGLE_SOURCES.includes(route.source)) throw Error("That link holds more than one item. Start with one video here. You can add playlists and podcasts in the dashboard.");
         if (route.needs_allow) throw Error("Uoink needs your OK to read that site. Paste the link in the dashboard to allow it, or start with a YouTube video here.");
         run.id = videoId(route.canonical);
@@ -432,36 +459,39 @@
         if (saving !== run) return;
         if (result.queued) {
           run.pendingId = result.pending_id;
-          run.waiting = run.queued = result.reason === "capture_busy" ? "Waiting for another save to finish"
-            : result.message || "Waiting to try again";
+          run.title = result.title;
+          run.waiting = run.queued = WAITING[result.reason] || result.message || "Waiting to try again";
           draw();
           return;
         }
         await finishSave(run, {id:result.video_id || run.id, title:result.title});
       } catch (error) {
-        failSave(run, error.message);
+        failSave(run, error);
       }
     }
 
     // With no save of its own going, the first save that lands while this step
     // is up gets shown, whether the browser button or the dashboard made it.
     function noteSave(before, after) {
+      if (page !== "save") return;
       if (!after.saves.count) {
         // The only save was removed again: back to the box.
         if (before?.saves.count) { justSaved = false; savedItem = null; }
         return;
       }
-      if (saving || justSaved || stayOnSave || !before || before.saves.count || page !== "save") return;
-      savedItem = after.saves.latest;
-      justSaved = true;
+      if (lostId && after.saves.latest?.id === lostId) return showSaved(after.saves.latest);
+      if (saving || justSaved || !before || before.saves.count) return;
+      // Someone is reading an error of ours or typing a link. Leave them to it.
+      if (stayOnSave || (linkTyped() && $("saveError").hidden)) { stayOnSave = true; return; }
+      showSaved(after.saves.latest);
     }
 
     async function refreshCapture() {
       if (saving?.pendingId) await checkQueued(saving);
-      if (!saving && (status?.saves.count || hideLive)) { liveCapture = null; return; }
+      if (!saving && !watchLive()) { liveCapture = null; return; }
       try {
         const live = (await authFetch("/jobs")).live_captures || [];
-        liveCapture = (saving ? live.find(item => item.capture_ref === saving.ref) : live[0]) || null;
+        liveCapture = (saving ? live.find(item => item.capture_ref === saving.ref) : watchLive() && live[0]) || null;
       } catch (_) { /* Progress words only. The save itself reports its own failure. */ }
     }
 
@@ -587,7 +617,7 @@
     async function poll() {
       try {
         if (!options) options = await authFetch("/setup/options");
-        const data = await authFetch("/setup/status");
+        const data = await loadStatus();
         if (stopped) return;
         const focus = wasWaiting && page === "button" && data.extension.seen;
         wasWaiting = !data.extension.seen;
@@ -817,6 +847,7 @@
       event.preventDefault();
       runAction("save-link").catch(error => saveError(error.message));
     });
+    $("firstLink").addEventListener("input", () => saveError(""));
     $("dismiss").addEventListener("click", dismiss);
     document.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
     window.addEventListener("pagehide", () => { stopped = true; window.clearTimeout(pollTimer); });
