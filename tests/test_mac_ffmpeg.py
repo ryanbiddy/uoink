@@ -406,9 +406,12 @@ def test_podcast_download_uses_bundled_tools_and_wav(darwin_bundle, monkeypatch,
     monkeypatch.setattr(podcasts, "get_feed", lambda *args: feed)
     monkeypatch.setattr(podcasts, "_record_audio_result", lambda *args, **kwargs: None)
     expected = podcasts._episode_audio_path(tmp_path, feed, episode)
+    (darwin_bundle / "Helpers/ffprobe").touch()
 
     def run(command, **kwargs):
-        assert command[command.index("--audio-format") + 1] == "wav"
+        if command[0] == str(darwin_bundle / "Helpers/ffprobe"):
+            return SimpleNamespace(returncode=0, stderr="", stdout='{"streams": [{"codec_name": "pcm_s16le"}], "format": {"format_name": "wav"}}')
+        assert "--extract-audio" not in command
         assert command[command.index("--ffmpeg-location") + 1] == str(darwin_bundle / "Helpers")
         assert command.count("--ignore-config") == 1
         assert command.count("--ffmpeg-location") == 1
