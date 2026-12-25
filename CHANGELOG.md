@@ -48,8 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   data, even if sharing is back on by then, and an answer being sent is cut off. Both used
   to finish.
 - A private reader that could not start, or is still closing, no longer leaves work running
-  beside the next one. Until its last request has ended, the dashboard says the connected
-  library is restarting and to try again.
+  beside the next one. Until its last request has ended, the dashboard says the library is
+  still open or restarting, and to try again.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Coverage counts videos whose IDs start with `sk-`.
 - Highlights saves skip a frame that times out instead of failing.

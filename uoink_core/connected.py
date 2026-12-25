@@ -90,6 +90,9 @@ def _resolve(host, port):
             worker.start()
         else:
             worker = lease.spawn(lookup, name="Library DNS")
+    except RuntimeError:
+        free()  # No thread for it. The caller is told like any other lookup that could not be made.
+        raise LinkError("Name lookup is busy. Try again.", "peer_offline") from None
     except BaseException:
         free()
         raise
@@ -523,43 +526,53 @@ class Service:
             with self._lock:
                 if self._lease.sealed or self.catalog is not None:
                     return  # This reader has closed, or has started since. It stays as it is.
-                # Another reader has this profile.
-                self._passive = True
-                try:
-                    self._cfg = self._configuration()
-                except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                    self._cfg = {}
-                self._error = "This library is still open elsewhere in Uoink. Try again shortly."
-                self._code = "unavailable"
-            return
+                # Asked again under the lock, where a waiting reader is
+                # started. The answer cannot change before the lines below.
+                if not self._lease.enter(0):
+                    # Another reader has this profile.
+                    self._passive = True
+                    try:
+                        self._cfg = self._configuration()
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                        self._cfg = {}
+                    self._error = "This library is still open elsewhere in Uoink. Try again shortly."
+                    self._code = "unavailable"
+                    return
         try:
-            self._boot()
+            with self._lock:
+                if self.catalog is None and not self._listener:  # Not started already.
+                    self._boot()
         finally:
             self._lease.leave()
 
     def _boot(self):
         """Read the pairing file and start. Call from a thread that has entered."""
         with self._lock:
-            if self._passive:
-                self._passive, self._cfg, self._error, self._code = False, {}, None, None
             try:
-                cfg = self._configuration()
-            except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                self._error = ("Could not read the private pairing settings in connected/device.json. "
-                               "Restore that file from a backup, then choose Resume sharing.")
-                self._code = "pairing_unreadable"
-                return
-            if cfg:
-                # Seeing a restored identity while the helper is running is
-                # not permission to start a listener or modify the backup.
-                self._start(dict(cfg, paused=True) if self._restored else cfg)
-                if cfg.get("disconnecting"):
-                    self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
-                    self._code = "disconnect_pending"
-            elif self._code == "pairing_unreadable":
-                # An absent or cleared file returns to setup. Enabling still
-                # requires explicit approval to archive any leftover edits.
-                self._error = self._code = None
+                if self._passive:
+                    self._cfg, self._error, self._code = {}, None, None
+                try:
+                    cfg = self._configuration()
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    self._error = ("Could not read the private pairing settings in connected/device.json. "
+                                   "Restore that file from a backup, then choose Resume sharing.")
+                    self._code = "pairing_unreadable"
+                    return
+                if cfg:
+                    # Seeing a restored identity while the helper is running is
+                    # not permission to start a listener or modify the backup.
+                    self._start(dict(cfg, paused=True) if self._restored else cfg)
+                    if cfg.get("disconnecting"):
+                        self._error = "Disconnecting was interrupted. Choose Disconnect again to finish."
+                        self._code = "disconnect_pending"
+                elif self._code == "pairing_unreadable":
+                    # An absent or cleared file returns to setup. Enabling still
+                    # requires explicit approval to archive any leftover edits.
+                    self._error = self._code = None
+            finally:
+                # Last. A call that arrives while this one is starting the
+                # reader still finds it waiting, and waits for the lock.
+                self._passive = False
 
     def _listen(self):
         try:

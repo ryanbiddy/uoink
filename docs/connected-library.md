@@ -151,9 +151,9 @@ be in use for a short while, and a change you had already asked for, such as a
 note, may still finish. A request that was running gets time to end. That is
 usually at once. A wait on a device that has stopped responding ends after 12
 seconds. Until the last one has ended, Uoink doesn't open another reader for
-that library, and the
-dashboard shows "The connected library is restarting. Try again." Nothing is
-lost. Try again after a moment.
+that library. The dashboard says the library is still open elsewhere in Uoink,
+or that it is restarting, and to try again. Nothing is lost. Try again after a
+moment.
 
 Disconnect doesn't reach the other devices. The other computer keeps its copies
 until you disconnect there too. Before it can pair with a different computer,

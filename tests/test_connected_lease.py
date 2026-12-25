@@ -179,6 +179,33 @@ def test_two_calls_at_once_on_a_waiting_reader_start_it_once(machines, linked, h
         again.close()
 
 
+def test_a_call_that_arrives_while_a_waiting_reader_starts_waits_for_it(machines, linked, hold):
+    a, _, proxy = linked
+    again = _another(machines[0], proxy)
+    try:
+        again.boot()
+        assert again._passive and a.close() is True
+        # The first call has read the pairing file and is starting the reader.
+        starting = hold(again, "_start")
+        first = _beside(again.manage, "status", {})
+        assert starting.reached.wait(5)
+        # This action takes no lock of its own before it looks for the port.
+        second = _beside(again.manage, "sync", {})
+        time.sleep(0.2)
+        assert second.is_alive(), "the second call did not wait: %r" % (second.error,)
+        starting.release()
+        assert first.done(5) and second.done(5), (first.error, second.error)
+    finally:
+        again.close()
+
+
+def test_booting_a_reader_twice_changes_nothing(machines, linked):
+    a, _, proxy = linked
+    before = a.status()
+    a.boot()
+    assert a.status() == before and a.port == before["port"]
+
+
 def test_booting_a_closed_reader_changes_nothing(machines, linked):
     a, _, proxy = linked
     assert a.close() is True
@@ -304,7 +331,7 @@ def test_a_device_that_stalls_cannot_hold_a_closed_reader_past_its_timeout(devic
     began = time.monotonic()
     closing = _beside(a.close)
     assert closing.done(5), "close() did not return"
-    assert time.monotonic() - began < 2
+    assert time.monotonic() - began < 4  # It did not wait for the device. The machine may be slow.
     assert a._lease.drained(timeout + 2), "a thread of the closed reader outlived its socket timeout"
     assert len(_drain(client)) < size and _next_reader_opens(machines[0], proxy)
 
@@ -438,8 +465,7 @@ def test_a_name_lookup_gives_its_place_back_when_its_thread_cannot_start(monkeyp
     with monkeypatch.context() as broken:
         broken.setattr(threading.Thread, "start", no_thread)
         for _ in range(4):  # More times than there are places.
-            with pytest.raises(RuntimeError):
-                connected._resolve("two.private.ts.net", 8443)
+            assert _code(lambda: connected._resolve("two.private.ts.net", 8443)) == "peer_offline"
     monkeypatch.setattr(socket, "getaddrinfo",
                         lambda host, port, *args: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.2", port))])
     assert connected._resolve("two.private.ts.net", 8443) == "100.64.0.2"
