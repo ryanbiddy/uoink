@@ -29,11 +29,14 @@ def _run_from(folder, body, **env):
 def test_ytdlp_ignores_a_module_in_the_current_folder(tmp_path):
     folder = tmp_path / "project"
     folder.mkdir()
-    marker = tmp_path / "ran.txt"
-    (folder / "yt_dlp.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
-    _run_from(folder, "server._run_subprocess([*server.YTDLP_CMD, '--version'], timeout=60,"
-                      " stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n")
-    assert not marker.exists()
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    (installed / "yt_dlp.py").write_text("print('installed')\n", encoding="utf-8")
+    (folder / "yt_dlp.py").write_text("print('current folder')\n", encoding="utf-8")
+    out = _run_from(folder, "print(server._run_subprocess([*server.YTDLP_CMD, '--version'], timeout=60,"
+                            " text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout)\n",
+                    PYTHONPATH=str(installed))
+    assert out.strip() == "installed"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Only Windows looks in the current folder before PATH")

@@ -7545,7 +7545,7 @@ def _run_child(executable: str, *args: str, cancel_event: threading.Event | None
             )
         return cp
 
-    if "yt_dlp" in cmd[1:4] and _is_youtube_ytdlp_call(cmd):
+    if _is_youtube_ytdlp_call(cmd):
         with _youtube_network_slot(cancel_event):
             try:
                 return run()
