@@ -77,8 +77,11 @@ def fixture_server(directory):
 
 
 @contextmanager
-def allow_fixture_origin(guards, origin):
-    """The only test seam: admit this exact loopback origin in this process."""
+def allow_fixture_origin(guards, origin, site_policy=None):
+    """The only test seam: admit this exact loopback origin in this process.
+
+    site_policy is page_extractor.PageSitePolicy: a site list cannot name an
+    address or a port, so the fixture is granted there too."""
     originals = {name: getattr(guards, name) for name in (
         "public_http_open", "resolve_public_http_url", "check_public_http_url",
         "_parse_http_url") if hasattr(guards, name)}
@@ -100,13 +103,13 @@ def allow_fixture_origin(guards, origin):
     # test-only urllib opener carry the allowance to another destination.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects())
 
-    def public_http_open(url, *, headers=None, timeout=30, method="GET", follow_redirects=True):
+    def public_http_open(url, *, headers=None, timeout=30, method="GET", follow_redirects=True, **rules):
         if is_fixture(url):
             return opener.open(urllib.request.Request(
                 url, headers=headers or {}, method=method), timeout=timeout)
         return originals["public_http_open"](
             url, headers=headers, timeout=timeout, method=method,
-            follow_redirects=follow_redirects)
+            follow_redirects=follow_redirects, **rules)
 
     def resolve_public_http_url(url, **kwargs):
         if is_fixture(url):
@@ -130,9 +133,14 @@ def allow_fixture_origin(guards, origin):
     guards.check_public_http_url = check_public_http_url
     if "_parse_http_url" in originals:
         guards._parse_http_url = parse_http_url
+    if site_policy:
+        granted = site_policy.granted
+        site_policy.granted = lambda self, url: is_fixture(url) or granted(self, url)
     try:
         yield
     finally:
+        if site_policy:
+            site_policy.granted = granted
         for name, original in originals.items():
             setattr(guards, name, original)
 
@@ -254,7 +262,8 @@ class Smoke:
                 encoding="utf-8").splitlines() if line.strip()]
             assert words, "expected.txt must contain at least one search word"
 
-        with fixture_server(directory) as origin, allow_fixture_origin(server.source_subscriptions, origin):
+        with fixture_server(directory) as origin, allow_fixture_origin(
+                server.source_subscriptions, origin, server.page_extractor.PageSitePolicy):
             with self.step("add_podcast_feed"):
                 added = self.call(server, "add_podcast_feed", {"feed_url": origin + "/feed.xml"})
                 feed_id = added["feed"]["id"]
