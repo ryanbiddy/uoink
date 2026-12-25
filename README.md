@@ -51,7 +51,7 @@ Installed from the Mac DMG? In the Uoink menu bar, choose **Install the uoink co
 
 ## Try it on a video you know
 
-1. **Save the link.** Click Uoink under the video, press `Alt+U` or paste the link into Library. Uoink saves captions when available. For a full capture, you can turn on local transcription for videos without captions.
+1. **Save the link.** Click Uoink under the video, press `Alt+U` or paste the link into Library. Uoink saves captions when available. If a video has none, a full save transcribes the audio on your computer, as long as YouTube lets it download. You can turn that off in Settings.
 2. **Find a few words.** Try a phrase someone said. Click the time to read the surrounding lines. Click the time in the transcript to play the original.
 3. **Use the source.** Save the quote as a note, open **Write from this** to draft a post or ask a connected AI to compare two talks and link to the moments where they disagree.
 
@@ -109,7 +109,7 @@ You can also import YouTube Watch Later and Reddit saves, and [share links from 
 | **Claude Desktop** | Click **Connect** in setup, or run `uoink connect claude-desktop --write`. The [Claude bundle](docs/mcpb-bundle.md) is available under **More options**. |
 | **ChatGPT desktop and Codex** | Click **Connect** in setup, or run `uoink connect codex --write`. Restart the app to load your local library tools. |
 | **Claude Code** | `uoink connect claude-code --write`, or the plugin: `claude plugin marketplace add ryanbiddy/uoink-agent-kit` |
-| **Cursor** | `uoink connect cursor --write` uses the 42-tool core set. |
+| **Cursor** | `uoink connect cursor --write` uses the core set: 36 tools in 3.21.0, 42 on `main`. |
 | **VS Code and more** | `uoink connect --list` lists 48 clients and integrations. Use `uoink connect <client>` to preview a recipe. |
 | **Any agent with a shell** | The `uoink` command: `uoink search "working memory" --limit 5` |
 | **Web chats and phones** | Use **Copy for Claude** or **Copy for ChatGPT** on a save, then paste into your chat. |
@@ -118,7 +118,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## For agents and developers
 
-- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 42 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
+- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 42 tools (36 in 3.21.0) or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
 - **One launch line for any MCP client:** `"command": "uoink", "args": ["mcp"]`. [Setup by client](docs/connect-your-agent.md#one-launch-command-for-any-mcp-client)
 - **HTTP and OpenAPI:** the same tools at `http://127.0.0.1:5179/mcp/v1` (send the `X-Uoink-Token` header) and an OpenAPI 3.1 surface. Local OpenAPI-capable agents and scripts can drive the same tools through `/openapi/v1/spec.json` and `POST /tools/<name>`.
 - **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running. [CLI commands and exit codes](docs/cli.md).
@@ -183,8 +183,8 @@ sent history. UOINK_USAGE_SHARING=0 forces it off.
 See the [usage payload and counting design](docs/usage-sharing.md).
 
 Capture fetches the source you ask for. Podcast watches poll feeds you enable;
-Auto-ingest can also download new episodes. Long X posts and Articles that X
-cuts short use FxTwitter only if you turn that switch on (off by default).
+Auto-ingest can also download new episodes. Filling in cut-off X posts through
+FxTwitter is off by default, and it fails in 3.21.0 because Uoink asks X first.
 Transcription can download models with
 your consent, and **Check now** (or the daily update check, off by default) contacts GitHub
 for release information.
