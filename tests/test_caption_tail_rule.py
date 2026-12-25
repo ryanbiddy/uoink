@@ -178,6 +178,27 @@ def test_a_full_save_again_never_loses_words(lab, monkeypatch):
         assert sidecar(lab)["transcript"] == kept and completeness(lab) == "complete"
 
 
+OUTRO = "\n9\n00:29:40,000 --> 00:29:50,000\nThanks for watching\n"
+
+
+@pytest.mark.parametrize("worse", [track(4) + OUTRO, track(175)], ids=["hole-in-the-middle", "last-minute-gone"])
+def test_a_full_save_again_keeps_words_the_new_track_lost(lab, monkeypatch, worse):
+    """The new track passes the tail check, yet it holds less than the saved one."""
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    answers(lab, monkeypatch, worse)
+    full(lab)
+    assert len(sidecar(lab)["transcript"]) == 179 and completeness(lab) == "complete"
+
+
+def test_an_edited_track_of_the_same_length_still_replaces_the_old_one(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    answers(lab, monkeypatch, track(179).replace("evidence", "proof"))
+    full(lab)
+    assert "proof" in sidecar(lab)["transcript"][0]["text"]
+
+
 def test_a_full_save_again_takes_a_longer_track(lab, monkeypatch):
     answers(lab, monkeypatch, track(4))
     full(lab)
@@ -217,6 +238,67 @@ def test_light_to_full_asks_again_when_the_words_fall_short(lab, monkeypatch, fr
     assert completeness(lab) == ("complete" if end == 1789 else "unknown")
 
 
+def test_light_to_full_asks_again_when_the_video_has_another_length(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    lab.save_video("agent_light")
+    asked = answers(lab, monkeypatch, track(89), info={"duration": 900})
+    full(lab)
+    assert asked and reach(lab) == 889 and completeness(lab) == "complete"
+
+
+@pytest.mark.parametrize("fresh, end, shown", [(track(179), 1789, "complete"), ("none", 39, "unknown")])
+def test_light_to_full_asks_again_after_a_live_stream(lab, monkeypatch, fresh, end, shown):
+    answers(lab, monkeypatch, track(4), info={"live_status": "post_live"})
+    lab.save_video("agent_light")
+    assert completeness(lab) == "unknown"
+    answers(lab, monkeypatch, fresh, info={"live_status": "was_live"})
+    full(lab)
+    assert reach(lab) == end and completeness(lab) == shown
+
+
+def test_words_kept_from_a_live_save_still_say_so(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179), info={"live_status": "is_live"})
+    full(lab)
+    answers(lab, monkeypatch, "none", info={"live_status": "was_live"})
+    full(lab)
+    assert reach(lab) == 1789 and completeness(lab) == "unknown"
+
+
+def test_a_refusal_after_a_new_length_keeps_the_saved_words(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    lab.save_video("agent_light")
+    answers(lab, monkeypatch, "429", info={"duration": 900})
+    full(lab)
+    assert reach(lab) > 889 and completeness(lab) == "unknown"
+
+
+def test_local_transcription_still_replaces_short_words_when_captions_are_gone(lab, monkeypatch):
+    answers(lab, monkeypatch, track(4))
+    full(lab)
+    answers(lab, monkeypatch, "none")
+    heard = [(0.0, 900.0, "the whole talk"), (900.0, 1790.0, "to the end")]
+    monkeypatch.setattr(server, "_resolve_video_transcript",
+                        lambda entries, *a, **k: (entries or heard, "asr", {"status": "ok", "model": "base"}))
+    full(lab)
+    assert sidecar(lab)["transcript_source"] == "asr" and completeness(lab) == "complete"
+
+
+def test_no_request_follows_a_rate_limit_warning_on_a_converted_file(tmp_path):
+    asked = []
+
+    def fetch(track, prefix, text_only):
+        asked.append(prefix)
+        if not text_only:
+            (tmp_path / f"{prefix}.en.ttml").write_text("<tt/>", encoding="utf-8")
+            return None
+        (tmp_path / f"{prefix}.en.srt").write_text(cues, encoding="utf-8")
+        yt_extract.caption_rate_warning("HTTP Error 429: Too Many Requests", tmp_path, prefix, track, text_only)
+    cues = track(4)
+    entries, _kind, _reason = yt_extract.capture_captions(
+        tmp_path, {"subtitles": {"en": [{"ext": "ttml"}]}}, True, LONG, fetch)
+    assert entries[-1][1] == 39 and asked == ["video.manual", "video.manual"]
+
+
 def test_a_live_stream_reads_unknown_until_it_is_saved_again(lab, monkeypatch):
     answers(lab, monkeypatch, track(179), info={"live_status": "post_live"})
     full(lab)
@@ -237,12 +319,13 @@ def forget(env, fact="absent"):
 
 
 @pytest.mark.parametrize("fact", ["absent", "null"])
-@pytest.mark.parametrize("cues, expected", [(4, "unknown"), (179, "complete")])
+@pytest.mark.parametrize("cues, expected", [(track(4), "unknown"), (track(179), "complete"),
+                                            (track(4) + OUTRO, "unknown")], ids=["cut", "whole", "hole"])
 def test_an_older_row_is_judged_at_once_and_then_scanned(lab, monkeypatch, fact, cues, expected):
-    answers(lab, monkeypatch, track(cues))
+    answers(lab, monkeypatch, cues)
     full(lab)
     forget(lab, fact)
-    assert completeness(lab) == expected  # from the last indexed cue, before any scan
+    assert completeness(lab) == expected  # from the indexed cues, before any scan
     page = [{"video_id": ID}]
     library_lookup.add_search_completeness(lab.idx, page)
     assert page[0]["completeness"] == expected

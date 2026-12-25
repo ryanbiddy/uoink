@@ -763,7 +763,7 @@ def test_no_speech_is_saved_honestly_and_not_counted_again(lib):
 def test_youtube_save_gets_captions_before_any_asr(lib):
     url = "https://www.youtube.com/watch?v=CcDdEeFfGg2"
     folder = lib.add_video("yt-refused", url=url, video_id="CcDdEeFfGg2", title="Captions now",
-                           duration=500, saved_at="2026-07-01T00:00:00", media=True)
+                           duration=3, saved_at="2026-07-01T00:00:00", media=True)
     lib.caption_urls.add(url)
     job = lib.backfill()
     job.start()

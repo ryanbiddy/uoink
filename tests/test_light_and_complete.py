@@ -21,14 +21,15 @@ from tests.test_transcript_only_capture import URL, _metadata, env as video_env
 def video_fixture(video_env, monkeypatch):
     env = video_env
     fake_media = server._run_subprocess
-    metadata = _metadata(subtitles={"en": [{"ext": "vtt"}]})
+    # The fixture's captions end at 0:06. A test that needs a longer video asks for one.
+    metadata = _metadata(subtitles={"en": [{"ext": "vtt"}]}, duration=8)
     comments = [{"id": str(n), "text": f"Comment {n}", "like_count": n,
                  "private_fixture_field": "discard this field"} for n in range(27)]
 
     def subprocess_fixture(cmd, **kwargs):
         if "--dump-single-json" in cmd:
             env.calls.append(cmd)
-            info = dict(metadata)
+            info = dict(metadata, duration=env.behaviour.get("duration", metadata["duration"]))
             if env.behaviour.get("total_comments"):
                 info["comment_count"] = env.behaviour["total_comments"]
             if "--write-comments" in cmd:
@@ -147,7 +148,8 @@ def test_comment_refusal_preserves_light_transcript(video_fixture):
 
 
 def test_full_fixture_bytes(video_fixture):
-    _, folder, save = video_fixture
+    env, folder, save = video_fixture
+    env.behaviour["duration"] = 1800  # the length the pinned bytes were made with
     save("full")
     files = _files(folder)
     # Hash the original fixture artifacts as a single length-delimited stream.
@@ -347,7 +349,7 @@ def test_generic_light_reads_caption_text_and_full_keeps_it(helper, monkeypatch)
 
 def test_generic_light_preserves_stored_words_when_captions_disappear(helper, monkeypatch):
     url = "https://video.example.test/retired-track"
-    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: {"title": "Fixture"})
+    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: {"title": "Fixture", "duration": 1})
     monkeypatch.setattr(server, "_extract_generic_transcript",
                         lambda meta: [{"start": 0, "end": 1, "text": "Archived words."}])
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
@@ -368,7 +370,7 @@ REAL_GENERIC_TRANSCRIPT = server._extract_generic_transcript
 @pytest.fixture
 def generic(helper, monkeypatch):
     """The /extract/any generic path with recorded caption requests."""
-    state = {"meta": {"title": "Fixture talk", "description": "A talk."}, "captions": [], "cues": [],
+    state = {"meta": {"title": "Fixture talk", "description": "A talk.", "duration": 4}, "captions": [], "cues": [],
              "caption_calls": 0}
     monkeypatch.setattr(server, "_fetch_metadata", lambda url, **kw: dict(state["meta"]))
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
@@ -547,7 +549,8 @@ def test_queued_answer_reports_the_saved_row_or_none(media, helper):
     saved = tools.call_tool("uoink_video", {"url": YT})
     with helper.write_transaction() as conn:  # the fixture's save has words
         conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
-                     (json.dumps({"url": YT, "has_transcript_words": True}), saved["item_id"]))
+                     (json.dumps({"url": YT, "has_transcript_words": True, "caption_coverage": {"state": "whole"}}),
+                      saved["item_id"]))
     media.busy = "A fixture save holds the slot."
     again = tools.call_tool("uoink_video", {"url": YT, "detail": "light"})
     assert again["queued"] and (again["completeness"], again["missing"]) == ("complete", [])
@@ -615,7 +618,7 @@ def test_has_complete_leaves_an_unjudged_old_video_alone(library, capsys):
 def test_has_summary_adds_up(library, capsys):
     import index
     with index.Index.open(library) as db, db.write_transaction() as conn:
-        for vid, meta in [("abcdefghijk", {"has_transcript_words": True}),
+        for vid, meta in [("abcdefghijk", {"has_transcript_words": True, "caption_coverage": {"state": "whole"}}),
                           ("web_id", {"url": WEB_HAS, "has_body": False})]:
             conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (json.dumps(meta), vid))
     links = [YT, WEB_HAS, RD_HAS, "https://example.test/never-saved"]
@@ -751,7 +754,7 @@ def test_failed_video_stays_partial_on_lookup(media, tmp_path, monkeypatch):
     ([{"text": "Spoken text.", "start": 0}], "", "complete", []),
 ])
 def test_generic_video_transcript_facts(helper, tmp_path, monkeypatch, segments, description, status, missing):
-    monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Clip", "description": description})
+    monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Clip", "description": description, "duration": 3})
     monkeypatch.setattr(server, "_extract_generic_transcript", lambda meta: segments)
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})
     result = tools.call_tool("uoink_url", {"url": PAGE, "detail": "full"})
@@ -817,9 +820,10 @@ def test_legacy_transcript_citations_answer_both_readers(helper, tmp_path, monke
     item = "abcdefghijk"
     helper.upsert_yoink({"video_id": item, "slug": item, "source_type": "video",
                          "yoinked_at": "2026-01-01", "title": "Indexed cues",
-                         "metadata_json": json.dumps({"url": YT}),
+                         "metadata_json": json.dumps({"url": YT, "duration_seconds": 6}),
                          "corpus_path": "old.md", "sidecar_path": "old.json"})
-    helper.insert_citations(item, [{"kind": "transcript_chunk", "seq": 0, "text": "Already indexed."}])
+    helper.insert_citations(item, [{"kind": "transcript_chunk", "seq": 0, "text": "Already indexed.",
+                                    "timestamp_start": 0, "timestamp_end": 6}])
     result = tools._single_save_result("uoink_video", {"url": YT}, {"ok": True, "video_id": item})
     assert_saved_facts(result, YT, "complete", [], tmp_path, monkeypatch)
 
@@ -841,7 +845,7 @@ def test_tidy_and_restore_update_transcript_facts(tmp_path, monkeypatch):
     lib = Library(tmp_path, monkeypatch)
     try:
         vid = "abcdefghijk"
-        lib.add_video(vid, url=YT, video_id=vid, title="Music", duration=10,
+        lib.add_video(vid, url=YT, video_id=vid, title="Music", duration=3,
                       saved_at="2026-01-01", words=[(0, 2, "[Music]")])
         for options, expected in [({"apply": True}, "partial"), ({"restore": (vid, 1)}, "complete")]:
             assert transcript_review.tidy(server, **options)["ok"]
@@ -863,7 +867,7 @@ def test_repaired_x_video_marker_updates_completeness(helper, tmp_path, monkeypa
     url = json.loads(row["metadata_json"])["url"]
     with helper.write_transaction() as db:
         db.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?", (json.dumps({
-            "url": url, "has_transcript_words": True,
+            "url": url, "has_transcript_words": True, "caption_coverage": {"state": "whole"},
             "x_text": {"long_post": True, "text_completeness": "truncated", "quote_complete": True}}), vid))
     row = helper.get_yoink(vid)
     assert library_lookup.item_completeness(row)["missing"] == ["thread"]

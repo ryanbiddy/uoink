@@ -116,7 +116,9 @@ def test_chunked_extraction_path(tmp: Path):
         elif "--skip-download" in cmd:
             template = str(cmd[cmd.index("-o") + 1])
             Path(template.replace("%(ext)s", "en.srt")).write_text(
-                "1\n00:00:00,000 --> 00:00:01,000\nhello\n",
+                # A cue every four minutes, so the track covers the two hours.
+                "".join(f"{n + 1}\n{n // 60:02}:{n % 60:02}:00,000 --> "
+                        f"{n // 60:02}:{n % 60:02}:59,000\nhello\n\n" for n in range(3, 120, 4)),
                 encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 

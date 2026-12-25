@@ -343,8 +343,8 @@ def test_a_late_ending_reads_unknown_with_its_reach(library, monkeypatch):
 
 
 def test_short_media_with_the_same_track_is_judged_too(library):
-    """The same cut track on nine-minute media, then on media it fits (the
-    shared fixture keeps its base 30-minute length, so the sidecar is edited)."""
+    """The same cut track on nine-minute media, then on media it fits."""
+    library.behaviour["duration"] = LONG
     library.save_video("agent_light")
     row, _meta = facts(library)
     side = json.loads(Path(row["sidecar_path"]).read_text(encoding="utf-8"))

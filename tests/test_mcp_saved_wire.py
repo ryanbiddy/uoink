@@ -120,7 +120,8 @@ def test_sponsor_tags_and_saved_completeness_survive_reopen(tmp_path, modern):
     library = _profile(tmp_path)
     idx = library[2]
     try:
-        corpus, sidecar = save(library, "timed", metadata={"has_transcript_words": True})
+        corpus, sidecar = save(library, "timed", metadata={
+            "has_transcript_words": True, "duration_seconds": 12})
         cues = [{"start": 1, "end": 6, "text": "Sponsor voucher."},
                 {"start": 6, "end": 12, "text": "Orbital science."}]
         text = " ".join(c["text"] for c in cues)

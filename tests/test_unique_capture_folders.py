@@ -193,6 +193,7 @@ def capture(tmp_path, monkeypatch):
         "_playlist_worker", "_unique_child_folder", "_write_failed_marker",
         "_build_playlist_corpus", "_strip_image_refs", "_raise_if_cancelled", "_finish_job_cancelled",
         "_keep_placed_shelf", "_reroute_with_transcript", "_sidecar_has_words",
+        "_keep_saved_words", "_same_length",
     }, scope, constants={
         "_YOUTUBE_HOSTS", "_TWITTER_HOSTS", "_TIKTOK_HOSTS", "_INSTAGRAM_HOSTS",
         "_VIDEO_ID_RE", "_TWITTER_STATUS_RE", "_TWITTER_HANDLE_RE", "_INSTAGRAM_KIND_RE",

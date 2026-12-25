@@ -150,6 +150,16 @@ def test_music_only_video_reads_done_with_no_speech():
     assert "found no speech, so there is no transcript." in shown["note"]
 
 
+def test_reader_says_where_captions_stop():
+    shown = run_js("""
+      const row = {video_id: "v1", source_type: "video", platform: "youtube", transcript_source: "captions"};
+      const note = "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing.";
+      ({short: transcriptNoteText(row, {transcript_source: "captions", caption_coverage: {note}}),
+        whole: transcriptNoteText(row, {transcript_source: "captions"})})
+    """)
+    assert shown["short"].startswith("The captions stop at 0:39 of 30:00.") and shown["whole"] == ""
+
+
 def test_usage_card_follows_saved_items_inside_the_library():
     library = _between(DASHBOARD, 'id="tab-library"', 'id="tab-yoink"')
     assert library.index('id="libraryGrid"') < library.index('id="usageOptInCard"')

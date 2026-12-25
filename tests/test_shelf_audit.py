@@ -41,7 +41,7 @@ def save(library, identity, *, shelf="Research", metadata=None, kind="video", fo
 
 def test_audit_counts_completeness_without_writing(library):
     root, output, db = library
-    save(library, "complete", metadata={"has_transcript_words": True})
+    save(library, "complete", metadata={"has_transcript_words": True, "caption_coverage": {"state": "whole"}})
     save(library, "partial", metadata={"has_transcript_words": True, "video_failed": True})
     save(library, "empty", metadata={"has_transcript_words": False})
     save(library, "unknown")
@@ -179,7 +179,7 @@ def test_audit_empty_shelf_is_usage_error(library, capsys):
 def test_audit_explicit_empty_fact_outranks_old_citations(library):
     _, _, db = library
     save(library, "old", metadata={"has_transcript_words": False})
-    save(library, "inferred")
+    save(library, "inferred", metadata={"duration_seconds": 3})
     for identity in ("old", "inferred"):
         db.insert_citations(identity, [{"seq": 0, "kind": "transcript_chunk",
                                        "text": "Previously indexed words.", "timestamp_start": 1, "timestamp_end": 3}])

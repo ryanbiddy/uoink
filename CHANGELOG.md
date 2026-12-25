@@ -65,10 +65,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard and
   research. CLI text output prints the note. Research counts a `cut_short` source as
   partial, not ready ("0 ready; 1 partial (captions stop early)"). Older saves are judged by
-  their last indexed cue, then by a read-only background scan (25 rows and 32 MB per tick).
-- When downloaded captions stop early, Uoink asks for the same track once more and keeps
-  whichever goes further. A full save again no longer replaces saved captions with shorter
-  ones, or a whole local transcript with cut captions.
+  their indexed cues, then by a read-only background scan (25 rows and 32 MB per tick).
+- When a YouTube caption download stops early, Uoink asks for the same track once more and
+  keeps whichever has more of the words. A full save again keeps the saved words when the
+  new captions would lose some of them, and never swaps a whole local transcript for cut
+  captions. A light save made full asks for captions again when its words stop early, the
+  video's length changed or it was saved live.
 - The connected library's documents and choice between copies are unchanged, so a save that
   is only on another computer can still read `complete` there.
 

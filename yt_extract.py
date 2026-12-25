@@ -756,6 +756,7 @@ def read_caption_track(folder, prefix, track, duration, fetch, *, reuse=False):
             return [], "captions_failed"
         same_track["convert"] = source.suffix[1:]
     reason = fetch(same_track, prefix, True)
+    track["refused"] = track.get("refused") or same_track.get("refused")
     if reason:
         return [], reason
     for path in _caption_paths(folder, prefix, same_track, ("vtt", "srt")):
@@ -767,10 +768,10 @@ def read_caption_track(folder, prefix, track, duration, fetch, *, reuse=False):
 
 def _ask_again(folder, prefix, track, duration, fetch, entries):
     """Captions that stop early: download the same track once more and keep
-    whichever goes further. A cut download is repaired here, before anything
+    whichever has more of the words. A cut download is repaired here, before anything
     is saved. A refusal or a shorter answer leaves the first one as it was, and
     a first answer that came with a rate limit warning is not followed up."""
-    from transcript_review import falls_short, reaches_further
+    from transcript_review import falls_short, has_more_words
     if not track or track.get("refused") or not falls_short(entries, duration):
         return entries
     first = _caption_paths(folder, prefix, track)
@@ -780,7 +781,7 @@ def _ask_again(folder, prefix, track, duration, fetch, entries):
     key = first[0].stem[len(prefix) + 1:]
     retry = f"{prefix}.again"
     again, _reason = read_caption_track(folder, retry, dict(track, key=key), duration, fetch)
-    better = bool(again) and reaches_further(again, (), entries, duration)
+    better = bool(again) and has_more_words(again, entries, duration)
     if better:
         for path in first:
             path.unlink(missing_ok=True)

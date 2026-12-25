@@ -143,38 +143,31 @@ _INDEXED_WORDS = """EXISTS (SELECT 1 FROM citations c WHERE c.video_id=y.video_i
 
 
 # A row saved before the coverage fact existed (or judged by an older rule,
-# which stored null) is judged by its last indexed cue until the background
-# scan reads its sidecar. The unique (video_id, kind, seq) index finds it.
-_INDEXED_END = """CASE WHEN json_valid(y.metadata_json)
+# which stored null) is judged by its indexed cues until the background scan
+# reads its sidecar.
+_INDEXED_CUES = """CASE WHEN json_valid(y.metadata_json)
     AND json_extract(y.metadata_json, '$.caption_coverage') IS NULL THEN (
-    SELECT json_array(c.timestamp_start, c.timestamp_end, length(trim(c.text))) FROM citations c
-    WHERE c.video_id=y.video_id AND c.kind='transcript_chunk' ORDER BY c.seq DESC LIMIT 1) END"""
+    SELECT json_group_array(json_array(c.timestamp_start, c.timestamp_end, length(trim(c.text)))) FROM citations c
+    WHERE c.video_id=y.video_id AND c.kind='transcript_chunk') END"""
 
 
 def _words_end_state(row, meta, kind):
-    """The stored reason the words may stop early, else one from the last
-    indexed cue, else None. A provisional reason has no numbers to show."""
+    """The stored reason the words may stop early, else one from the indexed
+    cues, else None. A provisional reason has no numbers to show."""
     state = coverage_state({"metadata_json": meta})
     fact = meta.get("caption_coverage")
     if meta.get("transcript_source") not in (None, "captions"):
         return state if state == "sampled" else None  # a caption fact an older save left behind
-    if state or _object(fact).get("state") or "indexed_end" not in row.keys() or not row["indexed_end"]:
+    if state or _object(fact).get("state") or "indexed_cues" not in row.keys() or not row["indexed_cues"]:
         return state
     if kind in ("episode", "podcast"):
         return None
     try:
-        start, end, length = json.loads(row["indexed_end"])
+        spans = [transcript_review.cue_span(*cue) for cue in json.loads(row["indexed_cues"]) if cue[2]]
     except (TypeError, ValueError):
         return None
-    start, end = transcript_review._seconds(start), transcript_review._seconds(end)
-    if start is None and end is None:
-        return None
-    start = end if start is None else start
-    reach = transcript_review.cue_end(start, max(start, end or 0), length or 0)
-    duration = transcript_review._seconds(meta.get("duration_seconds"))
-    if not duration or transcript_review.past_the_end(reach, duration):
-        return "no_length"
-    return transcript_review.tail_state(reach, duration)
+    return transcript_review.extent_state(transcript_review.span_extent([span for span in spans if span]),
+                                          transcript_review._seconds(meta.get("duration_seconds")))
 
 
 def uses_indexed_words(meta, kind):
@@ -190,10 +183,10 @@ def saved_item_completeness(row, get_index, *, db=None, coverage=True):
         try:
             from contextlib import nullcontext
             with (nullcontext(db) if db is not None else get_index().read_snapshot()) as conn:
-                evidence = conn.execute(f"SELECT {_INDEXED_WORDS}, {_INDEXED_END} FROM yoinks y "
+                evidence = conn.execute(f"SELECT {_INDEXED_WORDS}, {_INDEXED_CUES} FROM yoinks y "
                                         "WHERE y.video_id=?", (row["video_id"],)).fetchone()
                 words = bool(evidence and evidence[0])
-                row = dict(row, indexed_end=evidence and evidence[1])
+                row = dict(row, indexed_cues=evidence and evidence[1])
         except (OSError, sqlite3.Error):
             pass
     return item_completeness(row, meta, indexed_words=words, coverage=coverage)
@@ -212,7 +205,7 @@ def add_search_completeness(idx, rows, *, key="video_id", query=None):
         # can make SQLite scan the entire live library via the deletion index.
         sql = f"""WITH page(id) AS (VALUES {','.join('(?)' for _ in ids)})
                   SELECT y.video_id, y.source_type, y.metadata_json, y.health_score_json,
-                         {_INDEXED_WORDS} AS indexed_words, {_INDEXED_END} AS indexed_end
+                         {_INDEXED_WORDS} AS indexed_words, {_INDEXED_CUES} AS indexed_cues
                   FROM page CROSS JOIN yoinks y ON y.video_id=page.id
                   WHERE y.deleted_at IS NULL"""
         if query is not None:
@@ -485,7 +478,7 @@ _ITEMS_QUERY = (f"SELECT {_SHELF_SELECT}, video_id AS item_id, title, "
                 "metadata_json, health_score_json, sidecar_path, CASE WHEN source_type IN ('note','image') THEN 0 "
                 "WHEN json_valid(metadata_json) AND "
                 "coalesce(json_type(metadata_json, '$.has_transcript_words'), json_type(metadata_json, '$.has_body')) "
-                f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words, {_INDEXED_END} AS indexed_end "
+                f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words, {_INDEXED_CUES} AS indexed_cues "
                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
 # A link's best match: complete, then partial or empty (known gaps), and
 # unknown only when every match is unknown (an older save the index can't
@@ -618,7 +611,7 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
 # Read-only shelf health and file accounting.
 AUDIT_MAX_FILES = 50000
 _AUDIT_QUERY = ("SELECT y.*, video_id AS item_id, "
-                f"{_SHELF_SELECT}, {_INDEXED_WORDS} AS indexed_words, {_INDEXED_END} AS indexed_end "
+                f"{_SHELF_SELECT}, {_INDEXED_WORDS} AS indexed_words, {_INDEXED_CUES} AS indexed_cues "
                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
 
 

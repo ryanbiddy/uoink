@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
+import bisect
 import hashlib
 import json
 import math
@@ -499,6 +500,7 @@ def tidy(server, *, apply=False, restore=None):
 TAIL_SECONDS, TAIL_SHARE, TAIL_LEAST = 60, 4, 5   # a minute, or over 1/4 and five seconds
 GAP_SECONDS, GAP_SHARE = 300, 4
 CUE_SECONDS = 60               # the most a short cue can cover
+MORE_SECONDS = 10              # words for this long decide which of two tracks to keep
 COVERAGE_WHOLE = {"state": "whole"}
 LIMITED_STATES = ("cut_short", "ends_early", "gap")  # reported with a note
 PARTIAL_STATES = ("cut_short",)  # research counts the source as partial, not ready
@@ -537,18 +539,28 @@ def caption_spans(entries, *, labels=False):
         text = str(text or "").strip()
         if not text:
             continue
-        start, end = _seconds(start), _seconds(end)
-        start = end if start is None else start
-        if start is not None:
-            end = end if end is not None and end >= start else start
-            spans.append((start, end if labels else cue_end(start, end, len(text))))
+        span = cue_span(start, end, math.inf if labels else len(text))
+        if span:
+            spans.append(span)
     return spans
+
+
+def cue_span(start, end, length):
+    """(start, end) of one cue with ``length`` characters, or None without a time."""
+    start, end = _seconds(start), _seconds(end)
+    start = end if start is None else start
+    if start is None:
+        return None
+    return start, cue_end(start, end if end is not None and end >= start else start, length)
 
 
 def caption_extent(rows, held=()):
     """(reach, covered, (gap start, gap length)) of a track in seconds, or
     None without a timed spoken cue."""
-    spoken = caption_spans(rows)
+    return span_extent(caption_spans(rows), held)
+
+
+def span_extent(spoken, held=()):
     if not spoken:
         return None
     last = max(start for start, _ in spoken)
@@ -588,6 +600,15 @@ def past_the_end(reach, duration):
     return reach > duration * 1.1 + TAIL_SECONDS
 
 
+def extent_state(extent, duration):
+    """Why a track with this extent can't be called whole, or None."""
+    if not duration or not extent or past_the_end(extent[0], duration):
+        return "no_length"
+    reach, _covered, (_start, gap) = extent
+    return tail_state(reach, duration) or (
+        "gap" if gap >= GAP_SECONDS and gap * GAP_SHARE > duration else None)
+
+
 def still_live(metadata):
     """The source was live, or had just ended, when this was saved."""
     return isinstance(metadata, dict) and (metadata.get("live_status") in ("is_live", "post_live")
@@ -610,14 +631,12 @@ def coverage_fact(sidecar):
     if sidecar.get("saved_while_live") is True or still_live(sidecar):
         return {"state": "live"}
     duration, extent = _seconds(sidecar.get("duration_seconds")), caption_extent(rows, held)
-    if not duration or not extent or past_the_end(extent[0], duration):
-        return {"state": "no_length"}
-    reach, covered, (gap_start, gap) = extent
-    state = tail_state(reach, duration)
-    if state is None and gap >= GAP_SECONDS and gap * GAP_SHARE > duration:
-        state = "gap"
+    state = extent_state(extent, duration)
     if state is None:
         return dict(COVERAGE_WHOLE)
+    if state == "no_length":
+        return {"state": state}
+    reach, covered, (gap_start, gap) = extent
     return {"state": state, "reach_seconds": round(reach, 1), "covered_seconds": round(min(covered, reach), 1),
             "duration_seconds": duration,
             **({"gap_start": round(gap_start, 1), "gap_end": round(gap_start + gap, 1)} if state == "gap" else {})}
@@ -629,20 +648,52 @@ def caption_coverage(sidecar):
     return fact if fact and fact["state"] in LIMITED_STATES else None
 
 
+def download_fact(entries, duration):
+    """coverage_fact for a fresh caption download, before its review."""
+    rows, held = [], []
+    for start, end, text in entries:
+        text = str(text or "").strip()
+        label = text and _label(text, text[0] in "♪♫" and text[-1] in "♪♫")
+        (held if label else rows).append({"start": start, "end": end, "text": text})
+    return coverage_fact({"transcript_source": "captions", "duration_seconds": duration, "transcript": rows,
+                          "held_transcript_lines": [{"reason": "non_speech", "segment": row} for row in held]})
+
+
 def falls_short(entries, duration):
-    """A fresh caption download that ends early, for a save that can ask again."""
-    duration, extent = _seconds(duration), caption_extent(entries)
-    return bool(duration and extent and tail_state(extent[0], duration))
+    """A fresh caption download that ends early or has a hole, so it is worth asking again."""
+    return (download_fact(entries, duration) or {}).get("state") in LIMITED_STATES
 
 
-def reaches_further(entries, held, other, duration):
-    """These words go further than ``other`` in the same media and leave out
-    no more of it. ``other`` may be empty."""
-    duration = _seconds(duration)
-    mine, theirs = caption_extent(entries, held), caption_extent(other)
-    if not mine or (duration and past_the_end(mine[0], duration)):
-        return False
-    return theirs is None or (mine[0] > theirs[0] + 1 and mine[1] >= theirs[1])
+def _words_only_in(rows, other, duration):
+    """The most caption time of ``rows`` inside one hole of ``other``."""
+    limit = _seconds(duration) or math.inf
+    holes, end = [], 0.0
+    for start, stop in [*sorted(caption_spans(other)), (limit, limit)]:
+        if start > end:
+            holes.append((end, min(start, limit)))
+        end = max(end, stop)
+    most, spans, at = 0.0, [], -1.0
+    for start, stop in sorted(caption_spans(rows)):
+        start, stop = max(start, at), min(stop, limit)
+        if stop > start:
+            spans.append((start, stop))
+            at = stop
+    for low, high in holes:
+        first = bisect.bisect_right(spans, (low, low)) - 1
+        held = 0.0
+        for start, stop in spans[max(first, 0):]:
+            if start >= high:
+                break
+            held += max(0.0, min(stop, high) - max(start, low))
+        most = max(most, held)
+    return most
+
+
+def has_more_words(rows, other, duration):
+    """``rows`` hold words for a stretch of the media that ``other`` leaves
+    out, and leave out less in turn. A few seconds either way is editing."""
+    gained = _words_only_in(rows, other, duration)
+    return gained > MORE_SECONDS and gained > _words_only_in(other, rows, duration)
 
 
 def _clock(seconds):
