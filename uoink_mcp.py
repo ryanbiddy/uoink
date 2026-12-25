@@ -701,6 +701,7 @@ def _register_phase4_stdio() -> None:
         from uoink_agent_runtime import dispatch_search
         envelope = dispatch_search(name, arguments, server, lambda: library_resources.call_tool(
             name, arguments if arguments is not None else {}, active, client_identity="stdio"), running=_helper_running)
+        envelope = uoink_mcp_tools._label_untrusted(name, envelope)  # the CLI shows the same reply
         if name == "publish_library_brief" and not server._platform.library_mirror_capability()["available"]:
             envelope["capabilities"] = server._platform.platform_capabilities()
         text = library_resources.render_tool_text(envelope)

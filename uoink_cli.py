@@ -1621,6 +1621,11 @@ def shelves_text(payload):
 
 
 def error_text(payload):
+    # A site chooses its own HTTP status text, and that ends up in some errors.
+    return "\n".join(map(terminal_label, _error_text(payload).split("\n")))
+
+
+def _error_text(payload):
     error = payload.get("error", "operation failed")
     if isinstance(error, dict):
         details = error.get("details")
@@ -1668,6 +1673,12 @@ def terminal_label(value):
     # Escape controls, not ordinary quotes or backslashes in saved text.
     return "".join(char if char.isprintable() else json.dumps(char, ensure_ascii=True)[1:-1]
                    for char in str(value))
+
+
+def terminal_json(payload):
+    # json.dumps escapes ESC but not DEL, the C1 controls or the marks that reorder text.
+    return re.sub("[\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]", lambda match: f"\\u{ord(match[0]):04x}",
+                  json.dumps(payload, ensure_ascii=False, allow_nan=False))
 
 
 def text_timestamp(value):
@@ -1933,7 +1944,7 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
     capture = call_tool("research_capture", picks)
     result["capture"] = capture
     if capture.get("ok") is not True:
-        return {**result, "ok": False, "error": error_text(capture)}
+        return {**result, "ok": False, "error": _error_text(capture)}
     result["captured"] = True
     saved_count = len(capture.get("already", []))
     if saved_count:
@@ -1954,7 +1965,7 @@ def research_command(ns, server, *, call_tool=None, sleep=None, clock=None,
         status = call_tool("research_status", {"run_id": run_id})
         result["status"] = status
         if status.get("ok") is not True:
-            return {**result, "ok": False, "error": error_text(status)}
+            return {**result, "ok": False, "error": _error_text(status)}
         progress(research_progress(status))
         if status.get("done") is True:
             return result
@@ -2280,7 +2291,7 @@ def emit(payload, text=False, *, index=None):
     if text and hasattr(sys.stdout, "reconfigure"):
         # A cp1252 console cannot print a title's music note; show ? instead of crashing.
         sys.stdout.reconfigure(errors="replace")
-    print(human(payload, index=index) if text else json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    print(human(payload, index=index) if text else terminal_json(payload))
     if payload.get("ok") is not True:
         if not text:
             print(error_text(payload), file=sys.stderr)
@@ -2630,7 +2641,7 @@ def main(argv=None):
                 pass
         return emit(payload, text_mode, index=display_index)
     except UsageError as exc:
-        print(f"uoink: {exc}", file=sys.stderr)
+        print(f"uoink: {error_text({'error': exc})}", file=sys.stderr)
         return EXIT_USAGE
     except (OSError, ValueError, RuntimeError) as exc:
         if mcp_session:
