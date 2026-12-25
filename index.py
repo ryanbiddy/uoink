@@ -3999,6 +3999,11 @@ class Index:
                     capture_queue.apply_pending_shelves(self, db, pending_id, match, [match["item_id"]])
                     db.execute("UPDATE pending_yoinks SET result_json=? WHERE pending_id=?",
                                (json.dumps(match), pending_id))
+                elif match:
+                    # The receipt names the item this row became.
+                    db.execute("UPDATE pending_yoinks SET result_json=json_set(CASE WHEN json_valid(result_json) "
+                               "THEN result_json ELSE '{}' END,'$.item_id',?) WHERE pending_id=?",
+                               (match["item_id"], pending_id))
             return cur.rowcount > 0
 
     def mark_pending_failed(self, pending_id: int, error: str,

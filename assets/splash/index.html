@@ -291,8 +291,10 @@
     //   savedItem   the result on screen. It stays until the person moves on.
     //   stayOnSave  the box is in use (a failed save to read, a link being
     //               typed), so saves made elsewhere leave it alone.
-    //   lostId      our save when the helper went away mid-reply. Seeing that
-    //               item in the library is its answer.
+    //   lostId      the video our save asked for when the helper went away
+    //               mid-reply. Finding that item in the library is its answer.
+    // An item is always known by the id the helper gave for that save, never by
+    // its title, its link or being the latest one.
     let saving = null, savedItem = null, justSaved = false, stayOnSave = false, lostId = "";
     let liveCapture = null, hideLive = false, saveView = "";
     let statusAsked = 0, statusShown = 0;
@@ -348,9 +350,10 @@
       }
     }
 
-    const linkTyped = () => Boolean($("firstLink").value.trim());
-    // A save made elsewhere is worth showing only while the box is untouched.
-    const watchLive = () => !status?.saves.count && !hideLive && !stayOnSave && !linkTyped();
+    // A link being typed or an error being read. Saves made elsewhere show only
+    // while the box is untouched.
+    const boxInUse = () => stayOnSave || Boolean($("firstLink").value.trim()) || Boolean($("saveError").textContent);
+    const watchLive = () => !status?.saves.count && !hideLive && !boxInUse();
     const isSaving = () => Boolean(saving || (liveCapture && watchLive()));
 
     // Same rule as the dashboard: the checked video ID, its format and a requested start time.
@@ -393,8 +396,6 @@
         if (saving === run) status = data;
       } catch (_) { /* The save itself answered. The next poll brings the count. */ }
       if (saving !== run || stopped) return;
-      const latest = status.saves.latest;
-      if (!item.id && item.title && latest?.title === item.title) item.id = latest.id;
       saving = liveCapture = null;
       showSaved(item);
       draw();
@@ -403,19 +404,26 @@
     function failSave(run, error) {
       if (saving !== run) return;
       saving = liveCapture = null;
-      // A capture that ran and failed keeps its reason up. A link that was
-      // turned away started nothing, so a first save from elsewhere may show.
-      stayOnSave = run.sent || status.saves.count > 0;
+      stayOnSave = true;
       draw();
       // The helper answers with Error. Anything else is the connection to it.
       const lost = typeof error !== "string" && error?.name !== "Error";
       lostId = lost && run.sent ? run.id : "";
       // The machine details live in the dashboard's Activity tab, not here.
-      const text = lost ? "Uoink stopped answering for a moment. If the video doesn't show up here soon, save it again."
-        : String(error?.message || error || "");
+      const text = !lost ? String(error?.message || error || "") : "Uoink stopped answering for a moment. " +
+        (!run.sent ? "Try again." : run.id ? "If the video doesn't show up here soon, save it again."
+          : "Look in the dashboard before you save it again.");
       const words = text.trim().split("\n").pop().replace(/\s*Details are tucked below\.?/i, "");
       saveError(/\s/.test(words) ? words : "Uoink couldn't save that video. Try another one.");
       $("firstLink").focus();
+    }
+
+    async function checkLost() {
+      const id = lostId;
+      try {
+        const {details} = await authFetch("/yoinks/" + encodeURIComponent(id) + "/details");
+        if (lostId === id) showSaved({id, title:details?.title});
+      } catch (_) { /* Not in the library, or the helper is still away. */ }
     }
 
     // A queued save is followed by its own row, through to how it ended.
@@ -424,7 +432,7 @@
       try { ({row} = await authFetch("/queue/status?pending_id=" + encodeURIComponent(run.pendingId))); }
       catch (_) { return; /* The next poll asks again. */ }
       if (saving !== run) return;
-      if (row?.status === "succeeded") return finishSave(run, row.item || {id:run.id, title:run.title});
+      if (row?.status === "succeeded") return finishSave(run, row.item || {id:"", title:run.title});
       if (row?.status === "failed") return failSave(run, row.error || "");
       if (!row || row.status === "cancelled") return failSave(run, "That save was stopped before it finished. Try it again.");
       run.running = row.status !== "pending";
@@ -464,7 +472,7 @@
           draw();
           return;
         }
-        await finishSave(run, {id:result.video_id || run.id, title:result.title});
+        await finishSave(run, {id:result.item_id || result.video_id || "", title:result.title});
       } catch (error) {
         failSave(run, error);
       }
@@ -479,14 +487,13 @@
         if (before?.saves.count) { justSaved = false; savedItem = null; }
         return;
       }
-      if (lostId && after.saves.latest?.id === lostId) return showSaved(after.saves.latest);
       if (saving || justSaved || !before || before.saves.count) return;
-      // Someone is reading an error of ours or typing a link. Leave them to it.
-      if (stayOnSave || (linkTyped() && $("saveError").hidden)) { stayOnSave = true; return; }
+      if (boxInUse()) { stayOnSave = true; return; }
       showSaved(after.saves.latest);
     }
 
     async function refreshCapture() {
+      if (lostId) await checkLost();
       if (saving?.pendingId) await checkQueued(saving);
       if (!saving && !watchLive()) { liveCapture = null; return; }
       try {
@@ -598,7 +605,7 @@
         signal = "Waiting for the button to reach Uoink";
       } else if (page === "save") {
         renderSave();
-        signal = justSaved ? "Saved to your library" : isSaving() ? "Saving" : "Waiting for your first save";
+        signal = justSaved ? "Saved to your library" : isSaving() ? "Saving" : status.saves.count ? "Your library has its first save" : "Waiting for your first save";
       } else if (page === "ai") {
         $("finish").hidden = !reached;
         signal = reached ? `${reached.label} reached Uoink` : "Waiting for your AI to reach Uoink";
@@ -847,7 +854,7 @@
       event.preventDefault();
       runAction("save-link").catch(error => saveError(error.message));
     });
-    $("firstLink").addEventListener("input", () => saveError(""));
+    $("firstLink").addEventListener("input", () => { saveError(""); lostId = ""; });
     $("dismiss").addEventListener("click", dismiss);
     document.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
     window.addEventListener("pagehide", () => { stopped = true; window.clearTimeout(pollTimer); });

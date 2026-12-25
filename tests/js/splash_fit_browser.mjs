@@ -57,6 +57,9 @@ try {
       if (pathname === '/splash') return route.fulfill({contentType:'text/html',body:html});
       if (pathname.startsWith('/brand/fonts/')) return route.fulfill({
         path:fileURLToPath(new URL('../../assets'+pathname,import.meta.url))});
+      if (pathname === '/extract') { count = 1; return route.fulfill({json:{ok:true,item_id:'a',title}}); }
+      if (pathname === '/detect' && route.request().url().includes('watch')) return route.fulfill({json:{ok:true,
+        source:'youtube_video',endpoint:'/extract',payload_key:'url',canonical:'https://www.youtube.com/watch?v=jNQXAC9IVRw'}});
       if (pathname === '/detect') return route.fulfill({json:{ok:false,source:'unsupported',
         note:"That's a YouTube page, not a video. Open the video, then copy the link from the address bar. To follow a channel, add it under Sources."}});
       const responses = {
@@ -75,7 +78,8 @@ try {
     await page.locator('#saveError').filter({hasText:'not a video'}).waitFor();
     await page.evaluate(()=>document.fonts.ready);
     await fits('The paste box and its error');
-    count = 1;
+    await page.locator('#firstLink').fill('https://www.youtube.com/watch?v=jNQXAC9IVRw');
+    await page.keyboard.press('Enter');
     await page.locator('#savedTitle').filter({hasText:'A long talk title'}).waitFor();
     assert.equal(await page.evaluate(()=>document.activeElement.id), 'saveTitle');
     await fits('The saved result');

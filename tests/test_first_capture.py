@@ -153,7 +153,8 @@ def test_a_queued_save_names_the_item_it_became(queued_live, monkeypatch):
         queued_live.idx.upsert_yoink({"video_id": "abcdef12345", "slug": "launch-day", "url": QUEUED_URL, "corpus_path": "launch-day",
                                       "sidecar_path": "launch-day/item.json",
                                       "title": "Launch day", "yoinked_at": "2026-12-25T10:00:00"})
-        return {"video_id": "abcdef12345", "title": "Launch day"}
+        # The shape _run_extraction returns, light or full.
+        return {"ok": True, "item_id": "abcdef12345", "title": "Launch day", "long_video_mode": "full"}
     queued_live.state.extract.side_effect = publish
     assert server._retry_pending_one() is True
     assert _queue_row(queued_live.id)[1]["row"] == {
@@ -161,11 +162,28 @@ def test_a_queued_save_names_the_item_it_became(queued_live, monkeypatch):
         "item": {"id": "abcdef12345", "title": "Launch day"}}
 
 
+def test_a_queued_save_never_borrows_another_save_of_its_link(queued_live, monkeypatch):
+    """The receipt decides. A row with no item in it says so, even when the
+    library holds something else saved from the same link."""
+    idx = queued_live.idx
+    for item_id in ("x_a1f7700747c", "abcdef12345"):
+        idx.upsert_yoink({"video_id": item_id, "slug": item_id, "url": QUEUED_URL, "title": item_id,
+                          "corpus_path": item_id, "sidecar_path": item_id + ".json",
+                          "yoinked_at": "2026-12-25T10:00:00"})
+    def settled(receipt):
+        with idx.write_transaction() as db:
+            db.execute("UPDATE pending_yoinks SET status='succeeded', result_json=? WHERE pending_id=?",
+                       (receipt, queued_live.id))
+        return _queue_row(queued_live.id)[1]["row"]["item"]
+    assert settled('{"item_id": "x_a1f7700747c"}') == {"id": "x_a1f7700747c", "title": "x_a1f7700747c"}
+    assert settled('{"ok": true}') is settled(None) is settled("{") is settled("[]") is None
+
+
 def test_a_stopped_or_unknown_queued_save_is_not_a_failure(queued_live):
     assert queued_live.idx.cancel_pending(queued_live.id)
     assert _queue_row(queued_live.id)[1]["row"]["status"] == "cancelled"
     assert _queue_row(9999) == (200, {"ok": True, "row": None})
-    assert _queue_row("x")[0] == 400
+    assert _queue_row("x")[0] == _queue_row(2 ** 63)[0] == 400
 
 
 @pytest.mark.parametrize(("screen", "corner"), [((2560, 1440), (960, 475)), ((1280, 720), (320, 115)), ((600, 400), (0, 0))])
@@ -273,11 +291,14 @@ def test_an_ai_app_connected_before_the_first_save_sees_an_empty_library(tmp_pat
     assert not list(Path(env["UOINK_ISOLATED_PROFILE"]).glob("index.db*"))
 
 
-def test_a_library_that_went_missing_is_still_reported(tmp_path):
-    # Only a library that never existed starts empty.
+@pytest.mark.parametrize("trace", ["index.db.corrupt-20260101-000000-abc/x", "token.txt", "output/Talks/a.md"])
+def test_a_library_that_went_missing_is_still_reported(tmp_path, trace):
+    # Only a library that never existed starts empty: no quarantined copy, no
+    # helper token, no saved files.
     env = isolated_env(tmp_path)
     profile = Path(env["UOINK_ISOLATED_PROFILE"])
-    (profile / "index.db.corrupt-20260101-000000-abc").mkdir()
+    (profile / trace).parent.mkdir(parents=True, exist_ok=True)
+    (profile / trace).write_text("fixture", encoding="utf-8")
     client = _stdio(env, tmp_path)
     try:
         client.send(rpc(2, "resources/list"))

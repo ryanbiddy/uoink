@@ -10043,7 +10043,8 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
                                                     row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
-    return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
+    return {"ok": True, "reused": True, "title": sidecar.get("title"), "item_id": sidecar.get("video_id"),
+            "folder": str(folder),
             "video_slug": folder.name, "yoink_md": md, "corpus_md_paste": None,
             "topic": sidecar.get("topic"), "requested_long_video_mode": "agent_light", **saved_video_fields(sidecar)}
 
@@ -11330,6 +11331,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         "corpus_md_paste": paste_md,
         "screenshot_count": len(shots),
         "title": title,
+        # The library's own id for this save, whatever the site. Callers open
+        # the item by this and never by its link or title.
+        "item_id": video_id,
         "video_slug": video_slug,
         # Keep caption_count literal for session/UI compatibility; ASR rows
         # are exposed separately instead of being mislabeled as captions.
@@ -19247,8 +19251,8 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
 
 def _queue_row_outcome(idx, pending_id: int) -> dict | None:
     """One queue row for the caller that queued it: where it stands, why it
-    failed, and the library item it became."""
-    import capture_queue
+    failed, and the library item its receipt names. A receipt with no item says
+    so. Looking the link up could name another save of the same link."""
     row = idx.get_pending(pending_id)
     if row is None:
         return None
@@ -19256,8 +19260,12 @@ def _queue_row_outcome(idx, pending_id: int) -> dict | None:
     if row["status"] == "failed":
         outcome["error"] = row.get("last_error")
     elif row["status"] == "succeeded":
-        match = capture_queue.saved_match(DATA_ROOT, row["url"], video=True)
-        saved = idx.get_yoink(match["item_id"]) if match else None
+        try:
+            receipt = json.loads(row.get("result_json") or "{}")
+        except ValueError:
+            receipt = {}
+        item_id = receipt.get("item_id") or receipt.get("video_id") if isinstance(receipt, dict) else None
+        saved = idx.get_yoink(item_id) if item_id else None
         if saved and not saved.get("deleted_at"):
             outcome["item"] = {"id": saved["video_id"], "title": saved.get("title")}
     return outcome
@@ -19602,7 +19610,7 @@ def _retry_pending_one(source_class=None) -> bool:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
             published = None
             if isinstance(result, dict) and result.get("long_video_mode"):
-                item_id = result.get("video_id")
+                item_id = result.get("item_id") or result.get("video_id")
                 if not item_id and result.get("video_slug"):
                     row = idx.get_by_slug(result["video_slug"])
                     item_id = row["video_id"] if row else None
@@ -29668,7 +29676,7 @@ class Handler(BaseHTTPRequestHandler):
             pending_id = int(raw)
         except (TypeError, ValueError):
             return None, "pending_id required"
-        if pending_id <= 0:
+        if not 0 < pending_id < 2 ** 63:
             return None, "pending_id invalid"
         return pending_id, None
 
