@@ -30,8 +30,8 @@ _MAX_FLOOR = 2**52  # A peer's number can't use up the ones this computer needs.
 # Off: after index.db goes back to a backup, this computer behaves like 3.21.0. It counts
 # on from the backup's last number, so the peer skips changes under numbers it has
 # already read, and a peer that saw later ones has to pair again.
-# On: numbers follow the clock and pass every number the peer holds, and the restored
-# history is sent again. An older value from the backup then looks newer than the
+# On: numbers follow the clock, so they usually pass every number the peer holds, and the
+# restored history can be sent again. An older value from the backup then looks newer than the
 # peer's copy and can replace it on both computers. Which version should win after a
 # restore is not decided yet. See docs/connected-library.md.
 SYNC_AFTER_RESTORE = False

@@ -13,7 +13,7 @@ import moments
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
 from test_connected_restore import OTHER, Released, everything, meet, run_as, view
 from test_connected_transport import A, B, linked  # noqa: F401
-from uoink_core.connected_store import Catalog
+from uoink_core.connected_store import Catalog, LinkError
 
 # The other computer, the restored computer before its restore, and after it.
 VERSIONS = {
@@ -143,3 +143,68 @@ def test_pairing_again_after_a_restore_shares_new_changes_both_ways(machines, li
         assert service._last["online"] and "reason" not in service._last
         assert notes(service) == ["typed again"]
         assert [pin["seconds"] for pin in service.catalog.read(OTHER)["pins"]] == [7]
+
+
+def test_a_restored_computer_refuses_a_peer_that_saw_later_changes(machines, linked, tmp_path):  # noqa: F811
+    """As in 3.21.0. Taking the change would mix it with a history the peer has already moved past."""
+    other, restored, _proxy = linked
+    capture(machines[0])
+    link = other.manage("invite", {"kind": "computer"})["link"]
+    restored.manage("join", {"link": link, "confirm": True})
+    meet(other, restored)
+    restored.catalog.edit(VIDEO, "note", "first wording")
+    meet(other, restored)
+    note = restored.catalog.read(VIDEO)["notes"][0]["id"]
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    machines[1].idx._conn.backup(backup)
+    restored.catalog.edit(VIDEO, "change_note", {"id": note, "text": "second wording"})
+    meet(other, restored)
+    other.catalog.edit(VIDEO, "pin", 12)
+    backup.backup(machines[1].idx._conn)
+    backup.close()
+    run_as(restored, Catalog)
+
+    cursor = restored.catalog.cursor(other.catalog.device)
+    result = restored.sync()
+    assert result["reason"] == "sync_reset" and result["received"] == 0 and not result["online"]
+    assert restored.catalog.cursor(other.catalog.device) == cursor
+    assert notes(restored) == ["first wording"] and view(restored, VIDEO)[3] == []
+
+
+def test_the_steps_after_a_restore_keep_the_other_computers_copies_until_disconnect(
+        machines, linked, tmp_path):  # noqa: F811
+    """Paused first, as docs/connected-library.md says, nothing from the backup reaches the other computer."""
+    other, restored, _proxy = linked
+    capture(machines[1], words="The old transcript.", shelf="Land")
+    link = other.manage("invite", {"kind": "computer"})["link"]
+    restored.manage("join", {"link": link, "confirm": True})
+    meet(other, restored)
+    capture(machines[1], words="The old transcript.", shelf="Water")
+    moments.add(machines[1].idx, VIDEO, 5)
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    machines[1].idx._conn.backup(backup)
+    moments.remove(machines[1].idx, VIDEO, 5)
+    capture(machines[1], words="The newer transcript.", shelf="Land")
+    restored.sync()
+    restored.catalog.edit(VIDEO, "note", "on a hidden save")
+    restored.catalog.edit(VIDEO, "hide", True)
+    meet(other, restored)
+
+    other.manage("pause", {})
+    backup.backup(machines[1].idx._conn)
+    backup.close()
+    run_as(restored, Catalog)
+    for _ in range(3):
+        assert not restored.sync()["online"]
+    with pytest.raises(LinkError):
+        other.catalog.read(VIDEO)
+    assert other.catalog.search("", hidden=True)["total"] == 1
+    other.manage("edit", {"item_id": VIDEO, "operation": "restore", "value": True})
+    kept = other.catalog.read(VIDEO)
+    assert "newer" in kept["cues"][0]["text"] and kept["shelves"] == ["Land"] and kept["pins"] == []
+    assert notes(other) == ["on a hidden save"]
+
+    archive = other.manage("disable", {"confirm": True})["archive"]
+    saved = (machines[0].root / "connected" / archive).read_text(encoding="utf-8")
+    assert '"hidden"' in saved and "on a hidden save" not in saved  # Step 3 is the only way to keep it.
+    assert not restored.manage("disable", {"confirm": True}).get("archive")
