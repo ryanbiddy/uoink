@@ -606,12 +606,26 @@ def _upload_part_path(data_root: Path, upload_id: str) -> Path:
         raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
 
 
+def _join_cut_emoji(path: Path, chunk: bytes) -> tuple[bytes, int]:
+    """When a client cut an emoji between two chunks, return the chunk with the
+    emoji whole and how many bytes of its first half to drop from the file."""
+    if chunk[:1] != b"\xed":
+        return chunk, 0
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        stream.seek(max(0, size - 3))
+        tail = stream.read(3)
+    if tail[:1] != b"\xed":
+        return chunk, 0
+    pair = well_formed((tail + chunk[:3]).decode("utf-8", "surrogatepass"))
+    return (pair.encode("utf-8") + chunk[3:], 3) if len(pair) == 1 else (chunk, 0)
+
+
 def append_upload_chunk(data_root: Path, text: str, upload_id=None) -> dict:
     """Append UTF-8 text to a bounded upload, keeping at most five parts."""
     if not isinstance(text, str):
         raise ImportListError("csv_text must be a string.", "invalid_items")
-    # A client can cut a chunk inside an emoji. Keep both halves as sent, so
-    # they join again when the upload is read (well_formed in stage_saves_text).
+    # Keep half an emoji as sent: the next chunk may bring the other half.
     chunk = text.encode("utf-8", "surrogatepass")
     new = upload_id is None
     if new:
@@ -622,14 +636,18 @@ def append_upload_chunk(data_root: Path, text: str, upload_id=None) -> dict:
     with _stage_lock:
         try:
             received = 0 if new else path.stat().st_size
+            chunk, drop = (chunk, 0) if new else _join_cut_emoji(path, chunk)
         except OSError:
             raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
-        received += len(chunk)
+        received += len(chunk) - drop
         if received > SAVES_FILE_MAX_BYTES:
             path.unlink(missing_ok=True)
             raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab") as stream:
+        with path.open("ab" if new else "r+b") as stream:
+            if drop:
+                stream.truncate(received - len(chunk))
+            stream.seek(0, 2)
             stream.write(chunk)
         if new:
             cutoff = time.time() - SAVES_UPLOAD_TTL_SEC
@@ -652,15 +670,13 @@ def finish_upload(data_root: Path, text: str, upload_id=None, *, source=None, fi
         path = _upload_part_path(data_root, upload_id)
         with _stage_lock:
             try:
-                if path.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > SAVES_FILE_MAX_BYTES:
-                    raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
                 with path.open("rb") as stream:
                     prefix = stream.read(SAVES_FILE_MAX_BYTES + 1)
             except OSError:
                 raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
             finally:
                 path.unlink(missing_ok=True)
-        text = prefix.decode("utf-8", "surrogatepass") + text
+        text = prefix.decode("utf-8", "surrogatepass") + text  # stage_saves_text checks the whole size
     return stage_saves_text(data_root, text, source=source, filename=filename)
 
 

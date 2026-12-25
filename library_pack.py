@@ -22,6 +22,7 @@ import library_lookup as lookup
 from index import published_day, published_day_from_metadata
 from library_resources import LibraryReader, label, safe_url
 from moments import citation_link, cited_url
+from provenance import well_formed
 from timed_cues import cues_of
 from uoink_core.storage import atomic_output, pinned_parent, read_checked_bytes, unlink_regular
 
@@ -159,7 +160,7 @@ def _source(row, roots, budget):
     sidecar, sidecar_error = {}, None
     if row.get("sidecar_path"):
         try:
-            sidecar = json.loads(_read(row["sidecar_path"], roots, budget))
+            sidecar = well_formed(json.loads(_read(row["sidecar_path"], roots, budget)))
             if not isinstance(sidecar, dict):
                 sidecar = {}
         except PackError as exc:
@@ -355,19 +356,20 @@ def _saved_facts(row, sidecar, reader):
     def text(value):
         return label(reader._redact(value, row)[0], 200) or None if isinstance(value, str) else None
 
-    published = next((day for value in (row.get("published_day"), sidecar.get("published_at"),
-                                        sidecar.get("upload_date"))
-                      if isinstance(value, str) and (day := published_day(value))), None)
-    meta = lookup._object(row.get("metadata_json"))
-    views = next((v for v in (sidecar.get("view_count"), meta.get("view_count")) if type(v) is int and v >= 0), None)
-    saved = row.get("yoinked_at")
+    def day(value):
+        return published_day(value[:10]) if isinstance(value, str) else None
+
     # An older save can hold these in only one of its records.
+    meta = well_formed(lookup._object(row.get("metadata_json")))
+    dated = {key: value for key, value in sidecar.items() if isinstance(value, str)}
+    views = next((v for v in (sidecar.get("view_count"), meta.get("view_count")) if type(v) is int and v >= 0), None)
     channel = next((name for record in (row, sidecar, meta) for key in ("channel", "author")
                     if (name := text(record.get(key)))), None)
     return {"channel": channel,
-            "published": published or published_day_from_metadata(meta),
+            "published": (published_day(row.get("published_day")) or published_day_from_metadata(dated)
+                          or published_day_from_metadata(meta)),
             "views_when_saved": views,
-            "saved": published_day(saved[:10]) if isinstance(saved, str) else None}
+            "saved": next((found for record in (row, sidecar, meta) if (found := day(record.get("yoinked_at")))), None)}
 
 
 def _header(item, *, facts=False):

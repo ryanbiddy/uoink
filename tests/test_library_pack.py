@@ -128,6 +128,26 @@ def test_flat_export_finds_facts_in_any_record_and_skips_odd_ones(pack, library,
     assert facts == {"abcdefghijk": ("Stored", None, 132), "zyxwvutsrqp": (None, None, None)}
 
 
+def test_flat_export_reads_an_older_saves_dates_and_broken_text(pack, library, tmp_path):
+    _, _, db = library
+    dates = {"abcdefghijk": {"yoinked_at": "2026-01-02T10:22:33Z", "release_date": "20250504"},
+             "zyxwvutsrqp": {"channel": "Tide \ud83d", "published_at": "Fri, 01 Jan 9999999999999999 01:00:00 GMT"},
+             "aaaaaaaaaaa": {"published_at": "Fri, 01 Jan 2026 01:00:00 +99999999999999999999"}}
+    for item, extra in dates.items():
+        _, sidecar = video(library, item)
+        held = json.loads(sidecar.read_text(encoding="utf-8"))
+        sidecar.write_text(json.dumps({**held, **extra}), encoding="utf-8")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL, yoinked_at='', published_day=NULL")
+    for flat in (True, False):
+        result = pack.pack_library(shelf="Research", output=tmp_path / f"out-{flat}", flat=flat)
+        assert result["ok"] and result["exported_count"] == 3, result
+        items = {item["item_id"]: item for item in result["items"]}
+        assert (items["abcdefghijk"]["saved"], items["abcdefghijk"]["published"]) == ("2026-01-02", "2025-05-04")
+        assert (items["zyxwvutsrqp"]["channel"], items["zyxwvutsrqp"]["published"]) == ("Tide \ufffd", None)
+        assert items["aaaaaaaaaaa"]["published"] is None
+
+
 def test_pack_refuses_existing_output_and_invalid_budget(pack, library, tmp_path):
     video(library)
     output = tmp_path / "existing"

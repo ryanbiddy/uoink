@@ -32,11 +32,14 @@ FIXED = "Low tide \ufffd at noon"
 WAVE = "\U0001F30A"
 
 
-def saved_files(row):
-    """The files must be valid UTF-8 and carry the repaired words."""
-    texts = [Path(row[key]).read_text(encoding="utf-8") for key in ("corpus_path", "sidecar_path")]
-    assert all(FIXED in text or json.dumps(FIXED)[1:-1] in text for text in texts), texts
-    return json.loads(texts[1])
+def saved_files(row, text=("",), sidecar=("",)):
+    """The files must be valid UTF-8 and carry the repaired words of each field.
+    Fields are told apart by the word in front ("Reply " + HALF)."""
+    corpus, raw = (Path(row[key]).read_text(encoding="utf-8") for key in ("corpus_path", "sidecar_path"))
+    held = json.dumps(json.loads(raw), ensure_ascii=False)
+    for prefixes, saved in ((text, corpus), (sidecar, held)):
+        for prefix in prefixes:
+            assert prefix + FIXED in saved, (prefix, saved)
 
 
 def test_only_broken_text_changes():
@@ -57,15 +60,15 @@ def test_video(library, helper, monkeypatch, capsys, detail):  # noqa: F811
             return _fake_media(cmd, **kwargs)
         # yt-dlp prints ASCII JSON, so half an emoji arrives as a \\ud83d escape.
         return subprocess.CompletedProcess(cmd, 0, json.dumps({
-            "id": "abcdefghijk", "title": HALF, "description": HALF, "duration": 60, "channel": HALF,
-            "tags": [HALF], "webpage_url": url}), "")
+            "id": "abcdefghijk", "title": HALF, "description": "About " + HALF, "duration": 60,
+            "channel": "By " + HALF, "tags": ["Tag " + HALF], "webpage_url": url}), "")
     monkeypatch.setattr(server, "_run_subprocess", run)
     status = cli.main(["capture", url, detail])
     result = json.loads(capsys.readouterr().out)
     assert status == 0 and result["ok"], result
     row = helper.get_yoink("abcdefghijk")
     assert row["title"] == FIXED
-    saved_files(row)
+    saved_files(row, ("", "By "), ("", "By "))
 
 
 def test_video_comments(tmp_path, monkeypatch):
@@ -110,8 +113,9 @@ def test_a_staged_saves_list(tmp_path):
                                       filename=f"{HALF}-videos.csv", folder=HALF)
     list_imports.append_stage_items(tmp_path, staged["url"], source, [{"url": link + "abcdefghij2", "title": HALF}],
                                     folder=HALF)
-    text = next(tmp_path.rglob("*.json")).read_text(encoding="utf-8")
-    assert staged["count"] == 1 and "abcdefghij2" in text and "\ufffd" in text
+    saved = json.loads(next(tmp_path.rglob("*.json")).read_text(encoding="utf-8"))
+    assert staged["count"] == 1 and saved["filename"] == f"{FIXED}-videos.csv"
+    assert [(item["title"], item["folder"]) for item in saved["items"]] == [(FIXED, FIXED)] * 2
 
 
 def test_an_upload_cut_inside_an_emoji_gets_it_back(tmp_path):
@@ -124,6 +128,20 @@ def test_an_upload_cut_inside_an_emoji_gets_it_back(tmp_path):
     list_imports.finish_upload(tmp_path, rest, upload["upload_id"], filename="saves.csv")
     stage = next(p for p in tmp_path.rglob("*.json")).read_text(encoding="utf-8")
     assert f"Tides {WAVE}" in stage and "Low \ufffd" in stage
+
+
+def test_an_emoji_cut_between_chunks_does_not_change_the_size_limit(tmp_path):
+    head, tail = f"video id\nabcdefghijk\n", "\n"
+    padding = "x" * (list_imports.SAVES_FILE_MAX_BYTES - len((head + WAVE + tail).encode("utf-8")))
+    upload = list_imports.append_upload_chunk(tmp_path, head + padding + "\ud83c")
+    more = list_imports.append_upload_chunk(tmp_path, "\udf0a", upload["upload_id"])
+    assert more["received_bytes"] == list_imports.SAVES_FILE_MAX_BYTES - 1
+    assert list_imports.finish_upload(tmp_path, tail, upload["upload_id"], filename="saves.csv")["count"] == 1
+    upload = list_imports.append_upload_chunk(tmp_path, head + padding + "\ud83c")
+    assert list_imports.finish_upload(tmp_path, "\udf0a" + tail, upload["upload_id"], filename="saves.csv")["count"] == 1
+    upload = list_imports.append_upload_chunk(tmp_path, head + padding + "\ud83c")
+    with pytest.raises(list_imports.ImportListError, match="5 MB"):
+        list_imports.finish_upload(tmp_path, "\udf0ax" + tail, upload["upload_id"], filename="saves.csv")
 
 
 def test_x_post_and_a_repeat_save(net, helper):  # noqa: F811
@@ -147,41 +165,41 @@ def pages(helper, monkeypatch):  # noqa: F811
 
 def test_reddit_thread(pages, helper, monkeypatch):  # noqa: F811
     raw = json.loads(json.dumps(RAW))
-    raw[0]["data"]["children"][0]["data"].update(title=HALF, selftext=HALF, author=HALF)
-    raw[1]["data"]["children"][0]["data"]["body"] = HALF
+    raw[0]["data"]["children"][0]["data"].update(title=HALF, selftext="Post " + HALF)
+    raw[1]["data"]["children"][0]["data"]["body"] = "Reply " + HALF
     monkeypatch.setattr(reddit_extractor, "fetch_thread_json", lambda url, **kw: raw)
     saved = tools.call_tool("uoink_reddit_thread", {"url": "https://www.reddit.com/r/LocalLLaMA/comments/abc/best/"})
     assert saved["ok"], saved
-    saved_files(helper.get_yoink(saved["item_id"]))
+    saved_files(helper.get_yoink(saved["item_id"]), ("", "Post ", "Reply "))
 
 
 def test_hacker_news_thread(pages, helper, monkeypatch):  # noqa: F811
     monkeypatch.setattr(page_extractor, "_settings_reader", lambda: {"agent_page_capture": "public"})
     answer = io.BytesIO(json.dumps({
-        "id": 1, "type": "story", "title": HALF, "author": "ann", "text": f"<p>{HALF}</p>", "points": 3,
+        "id": 1, "type": "story", "title": HALF, "author": "ann", "text": f"<p>Post {HALF}</p>", "points": 3,
         "created_at": "2026-01-01T00:00:00Z", "url": None, "children": [
-            {"id": 2, "type": "comment", "author": "bo", "text": HALF, "children": [],
+            {"id": 2, "type": "comment", "author": "bo", "text": "Reply " + HALF, "children": [],
              "created_at": "2026-01-01T00:00:00Z"}]}).encode())
     answer.status = 200
     monkeypatch.setattr(hn_extractor, "wait_for_algolia", lambda deadline: None)
     monkeypatch.setattr(hn_extractor.source_subscriptions, "public_http_open", lambda *a, **kw: answer)
     saved = tools.call_tool("uoink_page", {"url": "https://news.ycombinator.com/item?id=1"})
     assert saved["ok"], saved
-    saved_files(helper.get_yoink(saved["item_id"]))
+    saved_files(helper.get_yoink(saved["item_id"]), ("", "Post ", "Reply "))
 
 
 def test_page_from_the_browser(helper, tmp_path):  # noqa: F811
-    result = {"ok": True, "url": "https://example.com/tide", "title": HALF, "markdown": HALF,
-              "metadata": {"author": HALF}}
+    result = {"ok": True, "url": "https://example.com/tide", "title": HALF, "markdown": "Body " + HALF,
+              "metadata": {"author": "By " + HALF}}
     item = page_extractor.persist_page_yoink(helper, result, data_root=tmp_path)
     assert result["title"] == FIXED  # the answer matches the saved item
-    saved_files(helper.get_yoink(item))
+    saved_files(helper.get_yoink(item), ("", "Body "), ("", "By "))
 
 
 def test_note_and_image(pages, helper):  # noqa: F811
-    note = tools.call_tool("uoink_note", {"text": HALF, "title": HALF, "author": HALF})
+    note = tools.call_tool("uoink_note", {"text": "Body " + HALF, "title": HALF, "author": "By " + HALF})
     assert note["ok"] and note["title"] == FIXED, note
-    saved_files(helper.get_yoink(note["item_id"]))
+    saved_files(helper.get_yoink(note["item_id"]), ("", "Body "), ("", "By "))
     # The smallest PNG header the image check accepts.
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 128).decode()
     image = tools.call_tool("uoink_image", {"image_base64": png, "caption": HALF, "filename": f"{HALF}.png"})
