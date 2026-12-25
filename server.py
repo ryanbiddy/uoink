@@ -47,7 +47,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 _HELPER_STARTED_MONOTONIC = time.monotonic()
 
@@ -10053,7 +10053,8 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
                                                     row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
-    return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
+    return {"ok": True, "reused": True, "title": sidecar.get("title"), "item_id": sidecar.get("video_id"),
+            "folder": str(folder),
             "video_slug": folder.name, "yoink_md": md, "corpus_md_paste": None,
             "topic": sidecar.get("topic"), "requested_long_video_mode": "agent_light", **saved_video_fields(sidecar)}
 
@@ -11340,6 +11341,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         "corpus_md_paste": paste_md,
         "screenshot_count": len(shots),
         "title": title,
+        # The library's own id for this save, whatever the site. Callers open
+        # the item by this and never by its link or title.
+        "item_id": video_id,
         "video_slug": video_slug,
         # Keep caption_count literal for session/UI compatibility; ASR rows
         # are exposed separately instead of being mislabeled as captions.
@@ -11725,6 +11729,15 @@ def _plain_error_from_text(text: str) -> str:
     named = _PROGRAM_NAMED_RE.search(text)
     if named:
         return _missing_program_message(None if " or " in named[1] else named[1])
+    # The connection never got as far as the site: no DNS, no route, or a proxy
+    # or firewall in the way. The dashboard's translateMachineMessage has the same list.
+    if any(signal in lower for signal in (
+            "getaddrinfo", "dns resolution failed", "failed to resolve", "name or service not known",
+            "name resolution", "nodename nor servname", "no address associated",
+            "unable to connect to proxy", "network is unreachable", "no route to host",
+            "failed to establish a new connection", "actively refused it",
+            "connection refused", "connection timed out")):
+        return f"Uoink couldn't reach {source.replace('The', 'the')}. Check your internet connection, then try again."
     if "ffmpeg" in lower:
         return "The source came down, but the local media step tripped. Details are tucked below."
     if "whisperx" in lower or "whisper" in lower:
@@ -11767,7 +11780,8 @@ def friendly_error(e: BaseException) -> str:
         # Classification returns fixed UI copy; keep paths/tool names available
         # here without logging the same raw diagnostic a second time.
         return _plain_error_from_text(str(e) + "\n" + output)
-    if isinstance(e, RuntimeError):
+    # The address check runs before the downloader and raises its own error.
+    if isinstance(e, RuntimeError) or str(e).startswith("DNS resolution failed"):
         return _plain_error_from_text(str(e))
     return "Uoink couldn't finish this one. Details are tucked below."
 
@@ -11869,7 +11883,8 @@ def _normalize_youtube_url(raw: str) -> str | None:
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
-        elif u.path.startswith("/embed/"):
+        elif u.path.startswith(("/embed/", "/live/")):
+            # /live/<id> is the link YouTube shares for a stream and its replay.
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
@@ -12249,6 +12264,20 @@ _CAPTURE_SOURCES = {
 }
 
 
+def _is_youtube_page(raw: str) -> bool:
+    """A YouTube address that names no video or playlist. Community posts
+    carry their own text and keep the web page route; so do RSS feeds."""
+    try:
+        parts = urlparse(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in _YOUTUBE_HOSTS | {"music.youtube.com"}:
+        return False
+    # A song on YouTube Music names a video, so it isn't "a page, not a video".
+    return not parts.path.startswith(("/feeds/", "/post/") + (("/watch",) if host == "music.youtube.com" else ()))
+
+
 def _classify_capture_url(raw: str) -> dict:
     """Classify a pasted URL into one capture source. Returns a dict the
     dashboard can render straight into a chip and route from:
@@ -12309,6 +12338,13 @@ def _classify_capture_url(raw: str) -> dict:
     hn_id = hn_extractor.item_id(text)
     if hn_id:
         return _result("hn_thread", hn_extractor.ITEM_URL + hn_id)
+    if _is_youtube_page(text):
+        # A home, channel, search or subscriptions page. Read as an article
+        # it is an empty shell, and /feed/... is not a podcast feed.
+        return {"ok": False, "source": "unsupported", "label": "Not a video link",
+                "endpoint": None, "payload_key": None, "canonical": text,
+                "note": "That's a YouTube page, not a video. Open the video, then copy "
+                "the link from the address bar. To follow a channel, add it under Sources."}
     apple_ids = podcasts.apple_link_ids(text)
     if apple_ids:
         return _result("podcast_episode" if apple_ids[1] is not None else "podcast_feed",
@@ -18685,7 +18721,8 @@ def _dismiss_reconnect(name, release):
         _atomic_write_text(path, json.dumps(data), root=root)
 
 
-def _setup_status_payload():
+def _setup_status_payload(item_id=None):
+    """Setup's three facts, plus the one save setup is asking about."""
     from uoink_client_apps import reconnect_key
     root = _settings_path().parent
     extension, seen = setup_status.evidence(root)
@@ -18694,8 +18731,10 @@ def _setup_status_payload():
     for receipt in seen:
         key = uoink_usage.CLIENTS.get(receipt["name"].lower())
         receipt["label"] = labels.get(key, receipt["label"])
-    return {"extension": extension, "saves": _get_index().setup_saves(),
-            "ai": {"seen": seen, "detected": detected}}
+    idx = _get_index()
+    return {"extension": extension, "saves": idx.setup_saves(),
+            "ai": {"seen": seen, "detected": detected},
+            **({"item": idx.setup_item(item_id)} if item_id else {})}
 
 
 def _connect_ai_client(name: str) -> dict:
@@ -19290,6 +19329,28 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
             int(pending_id), LONG_VIDEO_MODE_FULL)
 
 
+def _queue_row_outcome(idx, pending_id: int) -> dict | None:
+    """One queue row for the caller that queued it: where it stands, why it
+    failed, and the library item its receipt names. A receipt with no item says
+    so. Looking the link up could name another save of the same link."""
+    row = idx.get_pending(pending_id)
+    if row is None:
+        return None
+    outcome = {"pending_id": pending_id, "status": row["status"], "error": None, "item": None}
+    if row["status"] == "failed":
+        outcome["error"] = row.get("last_error")
+    elif row["status"] == "succeeded":
+        try:
+            receipt = json.loads(row.get("result_json") or "{}")
+        except ValueError:
+            receipt = {}
+        item_id = receipt.get("item_id") or receipt.get("video_id") if isinstance(receipt, dict) else None
+        saved = idx.get_yoink(item_id) if item_id else None
+        if saved and not saved.get("deleted_at"):
+            outcome["item"] = {"id": saved["video_id"], "title": saved.get("title")}
+    return outcome
+
+
 def _pending_with_long_video_mode(row: dict) -> dict:
     import capture_queue
     shaped = dict(row)
@@ -19629,7 +19690,7 @@ def _retry_pending_one(source_class=None) -> bool:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
             published = None
             if isinstance(result, dict) and result.get("long_video_mode"):
-                item_id = result.get("video_id")
+                item_id = result.get("item_id") or result.get("video_id")
                 if not item_id and result.get("video_slug"):
                     row = idx.get_by_slug(result["video_slug"])
                     item_id = row["video_id"] if row else None
@@ -23226,7 +23287,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_yoink_details(bare)
         if bare == "/setup/status":
             try:
-                return self._send_json(200, _setup_status_payload())
+                item_id = parse_qs(urlparse(self.path).query).get("item", [None])[0]
+                return self._send_json(200, _setup_status_payload(item_id))
             except (OSError, sqlite3.Error):
                 return self._send_json(503, {"ok": False, "error": "Setup status is temporarily unavailable."})
         if bare == "/setup/options":
@@ -23260,7 +23322,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._handle_reliability_get(m.group(1))
         if bare == "/queue/status":
-            return self._handle_queue_status()
+            return self._handle_queue_status(parse_qs(urlparse(self.path).query).get("pending_id"))
         if bare == "/taste/anchors":
             return self._handle_taste_anchors_get()
         if bare == "/resurface/today":
@@ -28842,8 +28904,9 @@ class Handler(BaseHTTPRequestHandler):
         if sys.platform == "darwin" and bare == "/helper/dashboard":
             settings = isinstance(body, dict) and body.get("settings") is True
             connect_ai = isinstance(body, dict) and body.get("connect_ai") is True
+            item = body.get("item") if isinstance(body, dict) and isinstance(body.get("item"), str) else ""
             return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings,
-                                                                      connect_ai=connect_ai)})
+                                                                      connect_ai=connect_ai, item=item)})
         if sys.platform == "darwin" and bare == "/helper/ui":
             from helper.mac_ui import menu_connected
             connected = isinstance(body, dict) and menu_connected(body.get("pid"))
@@ -29649,13 +29712,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "restored_at": _now_iso()})
 
     # ---- /queue/status ----
-    def _handle_queue_status(self):
+    def _handle_queue_status(self, wanted=None):
         """Snapshot of the rate-limit retry queue (Sprint 19 / C4):
         per-status counts, the earliest retry_after, and the live
-        (non-terminal) rows for a status banner. Token-gated, 60/min."""
+        (non-terminal) rows for a status banner. Token-gated, 60/min.
+
+        ``?pending_id=N`` answers for that one row instead, however it ended.
+        The lists above are bounded and leave out some failed rows, so a row
+        missing from them says nothing about its save."""
         if not _check_queue_status_rate_limit():
             return self._send_json(429, {"ok": False, "error": "too many requests"})
         idx = _get_index()
+        if wanted:
+            pending_id, err = self._validate_pending_id({"pending_id": wanted[0]})
+            if err:
+                return self._send_json(400, {"ok": False, "error": err})
+            return self._send_json(200, {"ok": True, "row": _queue_row_outcome(idx, pending_id)})
         try:
             overview = idx.pending_counts()
             failed = idx.recent_failed_captures() if overview["counts"].get("failed") else []
@@ -29687,7 +29759,7 @@ class Handler(BaseHTTPRequestHandler):
             pending_id = int(raw)
         except (TypeError, ValueError):
             return None, "pending_id required"
-        if pending_id <= 0:
+        if not 0 < pending_id < 2 ** 63:
             return None, "pending_id invalid"
         return pending_id, None
 
@@ -30935,9 +31007,11 @@ def _is_installed_layout() -> bool:
     return _bundled_interpreter(gui=True) is not None
 
 
-def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False) -> bool:
+def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False,
+                            item: str = "") -> bool:
     """Open the local dashboard window without making the helper re-bind."""
-    fragment = "#connect-ai" if connect_ai else "#settings" if settings else ""
+    fragment = ("#connect-ai" if connect_ai else "#settings" if settings
+                else "#item/" + quote(item[:200], safe="") if item else "")
     url = _install_isolation.helper_url("/dashboard") + fragment
     if sys.platform.startswith("linux"):
         log.info("dashboard: %s (%s)", url, reason)

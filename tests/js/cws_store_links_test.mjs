@@ -32,6 +32,7 @@ for (const storeUrl of ['', url]) {
   assert.equal(elements['store-install'].hidden, true);
 
   const view = await openSplash({store:storeUrl});
+  await view.act('skip'); // The first save comes before the button.
   assert.equal(view.el('unpacked').hidden, Boolean(storeUrl));
   if (storeUrl) {
     await view.act('browser');

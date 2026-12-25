@@ -637,10 +637,30 @@ def _register_phase4_stdio() -> None:
         return mcp_types.ListResourceTemplatesResult(resource_templates=[
             mcp_types.ResourceTemplate(**template) for template in library_resources.TEMPLATES])
 
+    def library_not_started(exc) -> bool:
+        """An AI app can connect before Uoink has made its library: there is
+        nothing to list yet, and that is no error. Only look (AV-1r D7: a
+        bounded read never creates index.db). Any trace of use means the
+        database went missing, and still refuses: a quarantined copy or journal
+        beside it, the token the helper writes on its first start, or anything
+        in the output folder."""
+        path, saves = server.INDEX_PATH, server.DESKTOP_ROOT
+        try:
+            return (exc.code == "library_unavailable" and exc.details.get("storage") == "FileNotFoundError"
+                    and not any(path.parent.glob(path.name + "*")) and not server.TOKEN_PATH.exists()
+                    and not (saves.exists() and any(saves.iterdir())))
+        except OSError:
+            return False
+
     async def _phase4_list_resources(ctx, params):
         try:
             active = reader()
-            entries = active.list_resources()
+            try:
+                entries = active.list_resources()
+            except ResourceError as exc:
+                if not library_not_started(exc):
+                    raise
+                entries = []
             resources = []
             for entry in entries:
                 fields = {"uri": entry["uri"], "name": entry["name"],

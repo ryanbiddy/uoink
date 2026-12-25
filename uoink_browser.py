@@ -199,3 +199,32 @@ def _preferred_browser() -> dict:
         "installed": False,
         "is_default": False,
     }
+
+
+def allow_text_menu() -> bool:
+    """Turn right-click > Paste on in the Windows app windows.
+
+    pywebview switches the WebView2 context menu off outside debug mode, and
+    WebView2 only applies a change at the next navigation. So turn it back on
+    as soon as the control is ready, before its first page loads. The pages
+    themselves keep the menu to text (assets/*/index.html).
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        from webview.platforms.edgechromium import EdgeChrome
+        ready = EdgeChrome.on_webview_ready
+
+        def on_webview_ready(self, sender, args):
+            ready(self, sender, args)
+            try:
+                if args.IsSuccess:
+                    sender.CoreWebView2.Settings.AreDefaultContextMenusEnabled = True
+            except Exception as exc:
+                log.debug("text menu unavailable: %s", exc)
+
+        EdgeChrome.on_webview_ready = on_webview_ready
+        return True
+    except Exception as exc:
+        log.debug("text menu unavailable: %s", exc)
+        return False

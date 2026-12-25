@@ -614,7 +614,13 @@ def profile_pacer(root, gap, clock_override):
 
 class PacerWait(RuntimeError):
     def __init__(self, reason, seconds=1):
-        super().__init__("YouTube capture is waiting: " + reason)
+        # People read this on saved-later rows and in Activity; code reads .reason.
+        super().__init__({
+            "busy": "Waiting for another YouTube save to finish.",
+            "pace": "Waiting a moment between YouTube saves.",
+            "rate_limited": "YouTube asked Uoink to slow down. This save waits, then tries again.",
+            "bot_check": "YouTube is checking for bots. This save waits, then tries again.",
+        }.get(reason, "This YouTube save is waiting its turn."))
         self.reason = reason
         self.seconds = max(1, math.ceil(seconds))
 
