@@ -120,7 +120,7 @@ The HTTP JSON-RPC surface at `/mcp/v1` remains experimental.
 In v2.1 the six brand-carrying tools were renamed `yoink_*` → `uoink_*`.
 Their compatibility window ended with v2.5. Uoink v3 registers and accepts
 only the canonical names, so clients using an old name receive
-`tool not found`.
+`{"ok": false, "code": "unknown_tool", "error": "tool not found"}`.
 
 | Removed name | Canonical name |
 |---|---|

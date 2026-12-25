@@ -35,6 +35,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A save that stops because yt-dlp, ffmpeg or ffprobe is missing names that one program.
+  So does `check`. Agents get `media_requires_ytdlp` or
+  `media_requires_ffmpeg` instead of `failed`.
+- Calling a tool name that does not exist returns `code: unknown_tool` from the CLI, MCP and HTTP.
+- Every refused shelf name says the limit: 1 to 64 characters that also work as a folder name.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.

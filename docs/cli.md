@@ -47,7 +47,7 @@ Use `has` before a batch to find the links you still need to save. A single save
 | Exit | Meaning | When to use it |
 |---|---|---|
 | 0 | Success | Use the result. An X text save can succeed while its video waits. |
-| 1 | Failure | Read `error`. Single-save results also include `code`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. `doctor` exits 1 when any check reports an error. |
+| 1 | Failure | Read `error`. Single-save results also include `code`. `call` with a name no tool has gives the code `unknown_tool`. An unreadable index gives `has`, `audit` and `shelves counts` the code `library_unreadable`. `doctor` exits 1 when any check reports an error. |
 | 2 | Usage error | Fix the command, flag or arguments. The parser writes its diagnostic to stderr. |
 | 3 | Missing link | At least one input to `has` is missing. With `--complete`, also when a saved link has only partial or empty saves. With `--strict`, also when a link's saves are `unknown`. `check --fail-on-dead` also exits 3 when a link is gone. `audit --covered-by` exits 3 if an item is missing from the supplied files or the selection is empty. `coverage`, `verify-script`, `channels snapshot`, `channels refresh` and `channels report` exit 3 when the answer needs your review. Each section below says when. |
 | 4 | Queued or retryable | If the whole save is queued, Uoink kept the request. A retryable failure also exits 4, even when the post text already landed. `check` exits 4 when some link has `retryable: true`. |
@@ -740,8 +740,8 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 
 | Tool | Possible codes |
 |---|---|
-| `uoink_video` | `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
-| `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed`, `x_login_wall` |
+| `uoink_video` | `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `media_requires_ytdlp`, `network`, `not_found`, `rate_limited`, `save_failed`, `unsupported_url` |
+| `uoink_url` | `bad_url`, `blocked`, `bot_check`, `busy`, `capture_policy_conflict`, `disabled`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_capture_options`, `invalid_shelf`, `invalid_url`, `live_stream`, `media_requires_ffmpeg`, `media_requires_ytdlp`, `network`, `not_found`, `parse_failed`, `rate_limited`, `save_failed`, `unsupported_item`, `video_failed`, `x_login_wall` |
 | `uoink_x` | `bad_url`, `busy`, `disabled`, `empty`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `parse_failed`, `rate_limited`, `save_failed`, `x_login_wall` |
 | `uoink_page` | `article_body_not_found`, `blocked`, `busy`, `failed`, `feed_unreachable`, `fetch_failed`, `host_blocked`, `host_not_allowed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `page_fetch_failed`, `page_fetch_too_large`, `page_redirect`, `parse_failed`, `port_not_allowed`, `rate_limited`, `save_failed`, `unsupported_item`, `unsupported_source`, `upstream_http_error`, `validation_error`, `x_login_wall` |
 | `uoink_reddit_thread` | `bad_url`, `blocked`, `busy`, `failed`, `fetch_failed`, `invalid_arguments`, `invalid_shelf`, `invalid_url`, `network`, `not_found`, `parse_failed`, `rate_limited`, `reddit_blocked`, `save_failed` |
@@ -770,7 +770,8 @@ When the extractor reports an HTTP status, 429 maps to `rate_limited`, 408 to `n
 | `invalid_shelf` | Use a folder-safe name of 1–64 characters. Reserved device names such as CON are invalid. |
 | `invalid_url` | A link is missing or malformed. Supply the full URL. |
 | `live_stream` | Captions-only, original-language and highlights saves need a finished YouTube video. Save it after the stream ends. |
-| `media_requires_ffmpeg` | The media runtime is unavailable. Follow the platform instructions in the error. |
+| `media_requires_ffmpeg` | ffmpeg or ffprobe is missing or does not run. The error names the program and how to install it. |
+| `media_requires_ytdlp` | yt-dlp is missing. Install it from the link in the error, then retry. |
 | `network` | The connection failed or timed out (a page save stops after 45 seconds in all). Retry when the source is reachable. |
 | `not_found` | The source returned 404 or 410. Check whether the link still opens. |
 | `page_fetch_failed` | Check the page address and the fetch diagnostic. |

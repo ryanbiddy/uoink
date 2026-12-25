@@ -295,8 +295,10 @@ def linux_media_tools_present() -> bool:
 def media_capability() -> dict:
     """Only a bundled runtime requires the app-owned executable self-test."""
     if sys.platform.startswith("linux") and not linux_media_tools_present():
+        missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "ffmpeg and ffprobe are required. Install them: "
+                "reason": f"{' and '.join(missing) or 'ffmpeg or ffprobe'} "
+                          f"{'are' if len(missing) > 1 else 'is'} missing from PATH. The ffmpeg package installs both: "
                           "sudo apt-get install ffmpeg (Debian/Ubuntu), "
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
                           "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}

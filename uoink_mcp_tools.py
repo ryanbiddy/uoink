@@ -98,6 +98,11 @@ def _err(message: str, *, code: str | None = None) -> dict[str, Any]:
     return {"ok": False, "error": message, **({"code": code} if code else {})}
 
 
+def unknown_tool() -> dict[str, Any]:
+    """The one answer every transport gives for a tool name nobody registered."""
+    return _err("tool not found", code="unknown_tool")
+
+
 def _limit_int(value: Any, *, default: int, low: int, high: int) -> int:
     try:
         out = int(value)
@@ -624,7 +629,7 @@ def uoink_has(args: dict[str, Any]) -> dict[str, Any]:
         return _err(str(exc), code="invalid_arguments")
     shelf = args.get("shelf")
     if shelf is not None and not shelf_router.clean_shelf_name(shelf):
-        return _err("shelf must be a valid shelf name", code="invalid_shelf")
+        return _err(f"shelf must be {shelf_router.SHELF_NAME_RULE}", code="invalid_shelf")
     return lookup_library(args["urls"], shelf=shelf, complete_only=args.get("complete_only", False),
                           strict=args.get("strict", False))
 
@@ -7259,9 +7264,10 @@ _LINK_SAVE_CODES = _COMMON_SAVE_CODES | {"busy", "invalid_shelf", "invalid_url"}
 _FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
 _HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
 SAVE_ERROR_CODES_BY_TOOL = {
-    "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
-    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
-                                                  "x_login_wall"},
+    "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "media_requires_ytdlp",
+                                        "unsupported_url"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg",
+                                                  "media_requires_ytdlp", "video_failed", "x_login_wall"},
     "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "parse_failed",
                                    "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
@@ -7290,8 +7296,8 @@ def _save_exception(message, exc, *, phase=None):
     if isinstance(exc, CaptureOwnershipUnavailable):
         code = "busy"
     else:
-        if isinstance(exc, subprocess.CalledProcessError):
-            facts.update(backend._video_refusal_facts(exc))
+        if isinstance(exc, (subprocess.CalledProcessError, FileNotFoundError)):
+            facts.update(backend._save_refusal_facts(exc))
         code = _save_failure_code(facts)
     return {**_err(message, code=code), **facts}
 
@@ -7448,7 +7454,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
                    origin: str = "", session_hash: str = "") -> dict[str, Any]:
     spec = TOOL_REGISTRY.get(name)
     if not spec:
-        return _err("tool not found")
+        return unknown_tool()
     if name in DISCOVERY_TOOL_NAMES:
         return _discovery_call(name, arguments, origin=origin, session_hash=session_hash)
     if name == "get_playbook_input":
@@ -7483,7 +7489,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
             import shelf_router
             shelf = shelf_router.clean_shelf_name(args["shelf"])
             if not shelf:
-                return {**_err("shelf must be a folder name of 1 to 64 characters"), "code": "invalid_shelf"}
+                return _err(f"shelf must be {shelf_router.SHELF_NAME_RULE}", code="invalid_shelf")
         import capture_queue
         if spec.rate_limiter and not (getattr(capture_queue.local, 'capture', None) or {}).get('pending_id'):
             spec.rate_limiter.check()

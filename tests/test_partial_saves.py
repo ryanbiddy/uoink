@@ -34,7 +34,7 @@ def post(media, monkeypatch):
 
 @pytest.mark.parametrize("entry", ["uoink_url", "capture"])
 @pytest.mark.parametrize("state,code,exit_code", [
-    ("missing", "failed", 5), ("timeout", "network", 4), ("queued", None, 0),
+    ("missing", "media_requires_ffmpeg", 5), ("timeout", "network", 4), ("queued", None, 0),
 ])
 def test_x_video_outcome(post, helper, monkeypatch, capsys, entry, state, code, exit_code):
     if state == "queued":
@@ -420,7 +420,7 @@ runpy.run_module("uoink_mcp", run_name="__main__")
     assert refused["code"] == "bot_check" and refused["retry_after_seconds"] == 1800
     result = json.loads(reply["content"][0]["text"])
     assert result["ok"] and result["item_id"] and result["partial"]
-    assert result["code"] == "video_failed" and result["video"]["code"] == "failed"
+    assert result["code"] == "video_failed" and result["video"]["code"] == "media_requires_ffmpeg"
     assert result["retryable"] is False and result["partial_reason"]
 
 

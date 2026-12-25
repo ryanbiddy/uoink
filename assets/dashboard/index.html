@@ -9198,13 +9198,17 @@
       if (haystack.includes("is live") || haystack.includes("premiere")) {
         return `${source} is still live. Try again once the broadcast becomes a replay.`;
       }
+      const missingProgram = haystack.match(/uoink can't find (yt-dlp|ffmpeg|ffprobe) on this machine/);
+      if (missingProgram) {
+        return `Uoink can't find ${missingProgram[1]} on this machine. Install it from https://uoink.app/install, then try again.`;
+      }
       if (haystack.includes("ffmpeg")) {
         return "The source came down, but the local media step tripped. Details are tucked below.";
       }
       if (haystack.includes("whisperx") || haystack.includes("whisper")) {
         return "The local transcript step tripped. Details are tucked below.";
       }
-      if (haystack.includes("can't find yt-dlp") || haystack.includes("can't find ffmpeg") || haystack.includes("no such file")) {
+      if (haystack.includes("no such file")) {
         return "Uoink can't find a local media tool. Details are tucked below.";
       }
       if (source === "X" && (haystack.includes("http error 404") || haystack.includes("not all metadata or media") || haystack.includes("unable to download json metadata"))) {

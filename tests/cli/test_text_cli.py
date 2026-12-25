@@ -189,7 +189,7 @@ def test_research_status_and_zero_scores_do_not_add_empty_lines(samples, changes
 
 
 def test_error_text_is_plain_and_says_what_next():
-    assert "uoink tools" in cli.error_text({"ok": False, "error": "tool not found"})
+    assert "uoink tools" in cli.error_text({"ok": False, "error": "tool not found", "code": "unknown_tool"})
     refusal = {"ok": False, "error": {"code": "invalid_request", "message": "The request is invalid.",
                                       "details": {"reason": "integer_out_of_range"}}}
     assert cli.error_text(refusal).endswith("(integer out of range)")

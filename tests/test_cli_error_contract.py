@@ -1,0 +1,119 @@
+"""Failures an agent has to act on: which program is missing, a tool name
+nobody registered, and why a shelf name was refused. All offline."""
+import json
+import subprocess
+
+import pytest
+
+import _platform
+import server
+import shelf_router
+import uoink_cli as cli
+import uoink_mcp_tools as tools
+from uoink_core import connected_store
+
+YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+
+@pytest.fixture(autouse=True)
+def backend(monkeypatch):
+    monkeypatch.setattr(tools, "_backend", server)
+
+
+def _yt_dlp(stderr, code=1):
+    return subprocess.CalledProcessError(code, ["python", "-m", "yt_dlp", YT], stderr=stderr)
+
+
+NO_YTDLP = [
+    _yt_dlp("/fixture/bin/python3: No module named yt_dlp"),
+    _yt_dlp(b"C:\\fixture\\python.exe: No module named yt_dlp\r\n"),
+    _yt_dlp("python: Error while finding module specification for 'yt_dlp' "
+            "(ModuleNotFoundError: No module named 'yt_dlp')"),
+    FileNotFoundError(2, "missing", "yt-dlp.exe"),
+]
+NO_FFMPEG = [
+    _yt_dlp("ERROR: You have requested merging of multiple formats but ffmpeg is not installed. "
+            "Aborting due to --abort-on-error"),
+    _yt_dlp("ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path "
+            "using --ffmpeg-location"),
+    FileNotFoundError("ffmpeg"),
+]
+
+
+@pytest.mark.parametrize("error,program,code", [
+    *[(e, "yt-dlp", "media_requires_ytdlp") for e in NO_YTDLP],
+    *[(e, "ffmpeg", "media_requires_ffmpeg") for e in NO_FFMPEG],
+    (FileNotFoundError(2, "missing", "ffprobe"), "ffprobe", "media_requires_ffmpeg"),
+])
+def test_a_missing_program_is_named_and_coded(error, program, code):
+    message = server.friendly_error(error)
+    assert message == (f"Uoink can't find {program} on this machine. "
+                       f"Install it from {server.INSTALL_HELP_URL}, then try again.")
+    # A job that stored the sentence and reads it back still names the program.
+    assert server.friendly_error(RuntimeError(message)) == message
+    result = tools._save_exception(message, error)
+    assert result["code"] == code and code in tools.SAVE_ERROR_CODES_BY_TOOL["uoink_video"]
+    assert code not in tools.RETRYABLE_SAVE_CODES
+
+
+@pytest.mark.parametrize("error", [
+    _yt_dlp("WARNING: ffmpeg not found. The downloaded format may not be the best available.\n"
+            "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"),
+    _yt_dlp("ERROR: No module named 'yt_dlp_plugins'"),
+    FileNotFoundError(2, "missing", "/fixture/library/index.db"),
+    RuntimeError("ffmpeg returned 1"),
+])
+def test_other_failures_do_not_blame_a_missing_program(error):
+    assert server.missing_media_program(error) is None
+    assert not str(tools._save_exception("fixture", error).get("code")).startswith("media_requires_")
+
+
+def test_capture_and_check_name_a_missing_yt_dlp(monkeypatch, capsys):
+    def no_module(*args, **kwargs):
+        raise NO_YTDLP[0]
+    monkeypatch.setattr(server, "_run_subprocess", no_module)
+    monkeypatch.setattr(cli, "backend", lambda: server)
+    assert cli.main(["capture", YT]) == 1
+    saved = json.loads(capsys.readouterr().out)
+    assert (saved["code"], saved["retryable"]) == ("media_requires_ytdlp", False)
+    assert "can't find yt-dlp" in saved["error"]
+    facts = cli._youtube_lookup(server, "video", YT)
+    assert facts["code"] == "media_requires_ytdlp" and "can't find yt-dlp" in facts["error"]
+
+
+@pytest.mark.parametrize("missing,start", [
+    ({"ffmpeg"}, "ffmpeg is missing"), ({"ffprobe"}, "ffprobe is missing"),
+    ({"ffmpeg", "ffprobe"}, "ffmpeg and ffprobe are missing"),
+])
+def test_linux_names_the_missing_media_program(monkeypatch, missing, start):
+    monkeypatch.setattr(_platform.sys, "platform", "linux")
+    monkeypatch.setattr(_platform.shutil, "which", lambda name: None if name in missing else "/usr/bin/" + name)
+    assert _platform.media_capability()["reason"].startswith(start)
+
+
+def test_unknown_tool_has_a_code(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "backend", lambda: server)
+    assert cli.main(["call", "no_such_tool"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"ok": False, "error": "tool not found", "code": "unknown_tool"}
+
+
+@pytest.mark.parametrize("name", ["x" * 65, "CON", "a/b", "   "])
+def test_every_refused_shelf_name_says_the_limit(name, capsys):
+    for args in (["capture", YT, "--shelf", name], ["has", YT, "--shelf", name],
+                 ["queue", "add", YT, "--shelf", name], ["shelves", "move", name, "dQw4w9WgXcQ"]):
+        try:
+            code = cli.main(args)
+        except SystemExit as done:
+            code = done.code
+        out = capsys.readouterr()
+        assert code == 2, args
+        assert "1 to 64 characters" in out.err + out.out, args
+    for tool, arguments in (("uoink_x", {"url": "https://x.com/a/status/20"}), ("uoink_has", {"urls": [YT]})):
+        refused = tools.call_tool(tool, dict(arguments, shelf=name))
+        assert refused["code"] == "invalid_shelf" and "1 to 64 characters" in refused["error"]
+    with pytest.raises(Exception, match="1 to 64 characters"):
+        connected_store._shelf(name)
+
+
+def test_a_64_character_shelf_name_is_taken_whole():
+    assert shelf_router.clean_shelf_name("x" * 64) == "x" * 64
