@@ -45,13 +45,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Coverage counts videos whose IDs start with `sk-`.
+- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
+  started it in. Files with those names in that folder are ignored.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
-- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
-  started it in. Files with those names in that folder are ignored.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
