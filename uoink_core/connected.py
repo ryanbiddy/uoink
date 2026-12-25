@@ -143,8 +143,19 @@ class _Lease:
             if self.sealed:
                 return None
             self.count += 1
+        # The new thread's place in the count is given back once: by the thread
+        # when it ends, or here if it never runs. A start can fail before the
+        # thread exists, or be interrupted after it does, so each side asks
+        # who has the place before it acts.
+        place = ["starter"]
 
         def run():
+            with _PROFILES_LOCK:
+                mine = place[0] == "starter"
+                if mine:
+                    place[0] = "thread"
+            if not mine:
+                return  # Its start failed as far as the caller knows. It does nothing.
             try:
                 target(*args)
             finally:
@@ -154,7 +165,12 @@ class _Lease:
             thread = _thread(run, name)
             thread.start()
         except BaseException:
-            self.leave()  # It never ran.
+            with _PROFILES_LOCK:
+                unused = place[0] == "starter"
+                if unused:
+                    place[0] = "nobody"
+            if unused:
+                self.leave()  # It never ran, and now it never will.
             raise
         return thread
 
@@ -465,11 +481,13 @@ class Service:
     def boot(self, *, restored=False):
         self._restored = restored
         if not self._lease.enter():
-            # Another reader has this profile, or this one has closed.
             with self._lock:
-                self._passive = not self._lease.sealed
+                if self._lease.sealed or self.catalog is not None:
+                    return  # This reader has closed, or has started since. It stays as it is.
+                # Another reader has this profile.
+                self._passive = True
                 try:
-                    self._cfg = self._configuration() if self._passive else self._cfg
+                    self._cfg = self._configuration()
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     self._cfg = {}
                 self._error = "This library is still open elsewhere in Uoink. Try again shortly."
@@ -528,12 +546,20 @@ class Service:
                     ready = not self._stop.is_set() and not self._closed and self._listener is None
                     if ready:
                         self._listener = listener
+                        # Told to serve in the same step. Whoever takes the
+                        # listener off the record never waits for this thread.
+                        go.set()
         except RuntimeError:
-            pass  # No thread to serve it. Like a busy port, it is tried again later.
+            # No thread to serve it. Like a busy port, it is tried again later.
+            self._error = "The private reader could not start. Your pairing is safe. Choose Resume sharing to try again."
+            self._code = "start_failed"
         finally:
+            go.set()  # Before anything else here, so the serving thread ends whatever happens next.
             if not ready:
-                listener.server_close()
-            go.set()
+                try:
+                    listener.server_close()
+                except OSError:
+                    pass  # It never served anything, and nothing more can be done with it.
         if ready:
             self._error = self._code = None
         return ready
@@ -629,6 +655,8 @@ class Service:
             try:
                 self.sync(stop)
             except Exception:
+                if self._lease.sealed:
+                    return  # The reader closed meanwhile. That is not a failed update.
                 self._error = "Could not update the connected library. Check the devices and retry."
                 self._code = "sync_failed"
             if stop.is_set():
@@ -685,7 +713,9 @@ class Service:
             return self.status()
         try:
             if self._passive:
-                self._boot()  # It has the profile now. Start from what the file says today.
+                with self._lock:
+                    if self._passive:  # Two calls can arrive together. One of them starts it.
+                        self._boot()  # It has the profile now. Start from what the file says today.
             return self._manage(action, data)
         finally:
             self._lease.leave()
