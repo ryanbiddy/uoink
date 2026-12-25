@@ -83,6 +83,7 @@ class Sched:
 
     def thread(self, run, name):
         task = Task(self, run, name)
+        task.reader = getattr(self.world, "spawning", None)  # Whose thread this is, if a reader is starting it.
         self.tasks.append(task)
         return task
 
@@ -372,7 +373,7 @@ class World:
         self.root, self.monkeypatch = root, monkeypatch
         self.bound, self.conns, self.done, self.errors, self.readers = {}, [], [], [], []
         self.withdrawn, self.closed, self.counts = [], {}, collections.Counter()
-        self.writer, self.file_step, self.fail_rate = None, 0, 0.0
+        self.writer, self.file_step, self.fail_rate, self.checked, self.spawning = None, 0, 0.0, 0, None
         self.phones, self.computer = ["P" * 43], "C" * 43
         statefile = root / "connected" / "device.json"
         statefile.parent.mkdir(parents=True, exist_ok=True)
@@ -387,7 +388,10 @@ class World:
         patch(connected, "_event", lambda: Event(self.sched))
         patch(connected, "_nap", lambda: self.sched.point("give a closing reader time"))
         patch(connected, "_clock", lambda: self.sched.step * 0.01)
-        patch(connected, "_SETTLE", 0.4)
+        # How long a close or a claim waits for old threads. With none at all,
+        # only the lease stands between an old reader's leftovers and the next reader.
+        patch(connected, "_SETTLE", self.sched.rng.choice([0.0, 0.03, 0.4]))
+        patch(connected._Lease, "spawn", self._spawning(connected._Lease.spawn))
         patch(connected, "_Listener", Listener)
         patch(connected, "storage", Storage(self, connected.storage))
         patch(connected, "Catalog", Catalogs(self))
@@ -400,6 +404,15 @@ class World:
         patch(workbench, "_new_reader", lambda backend: self.reader())
         self.backend = SimpleNamespace(DATA_ROOT=root, log=logging.getLogger("test"))
         self.starting = None
+
+    def _spawning(self, spawn):
+        def spawning(lease, target, *args, name):
+            self.spawning = next(reader for reader in self.readers if reader._lease is lease)
+            try:
+                return spawn(lease, target, *args, name=name)
+            finally:
+                self.spawning = None
+        return spawning
 
     def _watched(self, method, attribute):
         def watched(service, *args):
@@ -488,6 +501,13 @@ class World:
                     raise Broken("reader %d did something (%s, step %d) after reader %d had started"
                                  % (reader.number, kind, step, order[-1].number))
                 order.append(reader)
+        if len(self.done) > self.checked:
+            step, reader, kind = self.done[-1]
+            for task in self.sched.tasks:
+                if task.is_alive() and task.reader not in (None, reader):
+                    raise Broken("reader %d did something (%s, step %d) while a thread of reader %d (%s) was alive"
+                                 % (reader.number, kind, step, task.reader.number, task.name))
+            self.checked = len(self.done)
 
 
 def _operations(world, rng):
@@ -521,8 +541,11 @@ def _operations(world, rng):
     return chosen
 
 
+CURRENT = [None]  # The world of the run in progress, for anything that needs to find it.
+
+
 def _run(seed, root, monkeypatch, fail_rate=0.0):
-    world = World(seed, root, monkeypatch)
+    world = CURRENT[0] = World(seed, root, monkeypatch)
     sched = world.sched
     workbench.boot(world.backend)  # Before anything is scheduled: the helper starts with the pairing on file.
     world.fail_rate = fail_rate
