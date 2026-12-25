@@ -9,7 +9,7 @@
 <p align="center">
   A free desktop app that saves YouTube and podcast transcripts on your computer as Markdown files.<br>
   Search a few words to find the timestamp, or ask Claude, Cursor or Codex to find it for you.<br>
-  Full YouTube saves can include screenshots. It saves Reddit threads and web pages too.
+  Full YouTube saves can include screenshots. It saves X posts, Reddit threads and web pages too.
 </p>
 
 <p align="center">
@@ -88,14 +88,14 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 | Source | What Uoink keeps |
 |---|---|
 | **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
-| **Podcasts** | A transcript made on your computer, from an Apple Podcasts episode link or a show's back catalog. Following a feed only lists new episodes until you choose **Turn On Standing Capture** for it |
-| **X posts and videos** | Not working in 3.21.0, because X closed the public lookup Uoink used. X Articles, the long ones with a title, still save when you open one in Chrome and click **Uoink this article** |
+| **Podcasts** | A transcript made on your computer, from an Apple Podcasts episode link or a show's back catalog. Following a feed only lists episodes until you choose **Turn On Standing Capture** for it, which starts with up to 25 recent ones |
+| **X posts and videos** | One public post per link: its text, author and link, and a transcript if a video has speech. The save says when X cut the text short or the rest of a thread wasn't checked. Save a long post from its open tab to keep it whole, and an X Article with **Uoink this article**. Needs 3.22.0; earlier versions stop with "X returned HTTP 403" |
 | **Reddit** | The thread and its top comments |
 | **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
 | **Whole shows** | A YouTube channel, playlist or podcast feed, up to 5,000 episodes, with the time and disk space shown first |
 
-You can also import YouTube Watch Later and Reddit saves, and [share links from your phone](docs/relay.md). Uoink can still read your X bookmarks list, but saving the posts in it fails for now.
+You can also import YouTube Watch Later, X bookmarks and Reddit saves, and [share links from your phone](docs/relay.md).
 
 <p align="center">
   <img src="docs/store/screenshots/01-uoink-button-on-youtube.png" width="410" alt="The Uoink button under a YouTube video">
@@ -109,7 +109,7 @@ You can also import YouTube Watch Later and Reddit saves, and [share links from 
 | **Claude Desktop** | Click **Connect** in setup, or run `uoink connect claude-desktop --write`. The [Claude bundle](docs/mcpb-bundle.md) is available under **More options**. |
 | **ChatGPT desktop and Codex** | Click **Connect** in setup, or run `uoink connect codex --write`. Restart the app to load your local library tools. |
 | **Claude Code** | `uoink connect claude-code --write`, or the plugin: `claude plugin marketplace add ryanbiddy/uoink-agent-kit` |
-| **Cursor** | `uoink connect cursor --write` uses the core set: 36 tools in 3.21.0, 42 on `main`. |
+| **Cursor** | `uoink connect cursor --write` uses the 42-tool core set. |
 | **VS Code and more** | `uoink connect --list` lists 48 clients and integrations. Use `uoink connect <client>` to preview a recipe. |
 | **Any agent with a shell** | The `uoink` command: `uoink search "working memory" --limit 5` |
 | **Web chats and phones** | Use **Copy for Claude** or **Copy for ChatGPT** on a save, then paste into your chat. |
@@ -118,7 +118,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 ## For agents and developers
 
-- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 42 tools (36 in 3.21.0) or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
+- **MCP server:** a local MCP server with 100 tools over stdio, five library resource templates and eleven prompts. Set `UOINK_MCP_TOOLSET=core` for 42 tools or `research` for the 7 research tools. [Tool reference](docs/v2-mcp.md)
 - **One launch line for any MCP client:** `"command": "uoink", "args": ["mcp"]`. [Setup by client](docs/connect-your-agent.md#one-launch-command-for-any-mcp-client)
 - **HTTP and OpenAPI:** the same tools at `http://127.0.0.1:5179/mcp/v1` (send the `X-Uoink-Token` header) and an OpenAPI 3.1 surface. Local OpenAPI-capable agents and scripts can drive the same tools through `/openapi/v1/spec.json` and `POST /tools/<name>`.
 - **CLI:** `uoink status`, `uoink search`, `uoink recent`, `uoink note`, `uoink cues <id>`. Local reads work without the app running. [CLI commands and exit codes](docs/cli.md).
@@ -183,8 +183,9 @@ sent history. UOINK_USAGE_SHARING=0 forces it off.
 See the [usage payload and counting design](docs/usage-sharing.md).
 
 Capture fetches the source you ask for. Podcast watches poll feeds you enable;
-Auto-ingest can also download new episodes. Filling in cut-off X posts through
-FxTwitter is off by default, and it fails in 3.21.0 because Uoink asks X first.
+Auto-ingest can also download new episodes. An X post is read from X's own embed
+service (`publish.x.com`). Long X posts and Articles that X cuts short use
+FxTwitter only if you turn that switch on (off by default).
 Transcription can download models with
 your consent, and **Check now** (or the daily update check, off by default) contacts GitHub
 for release information.
