@@ -7,9 +7,9 @@
 <p align="center"><b>Save what you watch. Your AI cites it to the minute.</b></p>
 
 <p align="center">
-  A free desktop app that saves YouTube and podcast transcripts on your computer as Markdown,<br>
-  with timestamps and screenshots. Search them yourself, or connect Claude, Cursor or Codex<br>
-  over MCP and ask for the line. It can save Reddit threads and web pages too.
+  A free desktop app that saves YouTube and podcast transcripts on your computer as Markdown files.<br>
+  Search a few words to find the timestamp, or ask Claude, Cursor or Codex to find it for you.<br>
+  Full YouTube saves can include screenshots. It saves Reddit threads and web pages too.
 </p>
 
 <p align="center">
@@ -88,14 +88,14 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 | Source | What Uoink keeps |
 |---|---|
 | **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
-| **Podcasts** | Feeds you follow and Apple Podcasts episode links, with new episodes transcribed on your computer if you turn that on |
-| **X posts and videos** | Not working in 3.21.0, because X closed the public lookup Uoink used. When it works: post text, video transcript, author credit and thread context. X Articles save from the open tab |
+| **Podcasts** | A transcript made on your computer, from an Apple Podcasts episode link or a show's back catalog. Following a feed only lists new episodes until you choose **Turn On Standing Capture** for it |
+| **X posts and videos** | Not working in 3.21.0, because X closed the public lookup Uoink used. X Articles, the long ones with a title, still save when you open one in Chrome and click **Uoink this article** |
 | **Reddit** | The thread and its top comments |
 | **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
 | **Whole shows** | A YouTube channel, playlist or podcast feed, up to 5,000 episodes, with the time and disk space shown first |
 
-You can also import YouTube Watch Later, X bookmarks and Reddit saves, and [share links from your phone](docs/relay.md).
+You can also import YouTube Watch Later and Reddit saves, and [share links from your phone](docs/relay.md). Uoink can still read your X bookmarks list, but saving the posts in it fails for now.
 
 <p align="center">
   <img src="docs/store/screenshots/01-uoink-button-on-youtube.png" width="410" alt="The Uoink button under a YouTube video">
