@@ -20,6 +20,7 @@ Requirements:
 import argparse
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -690,6 +691,8 @@ def caption_rate_warning(stderr, folder, prefix, track, text_only):
     if not isinstance(stderr, str) or not re.search(
             r"\b(?:HTTP(?: Error)?|status(?: code)?)\s*:?\s*429\b|\b429[: ]+Too Many Requests", stderr, re.I):
         return False
+    if track:
+        track["refused"] = True  # a readable file still counts, but nothing asks again
     # A warning for a different requested language can accompany a successful
     # download. Use a readable track from this request first.
     formats = ("vtt", "srt") if text_only else None
@@ -762,6 +765,34 @@ def read_caption_track(folder, prefix, track, duration, fetch, *, reuse=False):
     return [], None
 
 
+def _ask_again(folder, prefix, track, duration, fetch, entries):
+    """Captions that stop early: download the same track once more and keep
+    whichever goes further. A cut download is repaired here, before anything
+    is saved. A refusal or a shorter answer leaves the first one as it was, and
+    a first answer that came with a rate limit warning is not followed up."""
+    from transcript_review import falls_short, reaches_further
+    if not track or track.get("refused") or not falls_short(entries, duration):
+        return entries
+    first = _caption_paths(folder, prefix, track)
+    if not first:
+        return entries
+    # The language of the file just read, so a list of languages can't change it.
+    key = first[0].stem[len(prefix) + 1:]
+    retry = f"{prefix}.again"
+    again, _reason = read_caption_track(folder, retry, dict(track, key=key), duration, fetch)
+    better = bool(again) and reaches_further(again, (), entries, duration)
+    if better:
+        for path in first:
+            path.unlink(missing_ok=True)
+    for path in folder.glob(f"{retry}.*"):
+        if path.is_file() and not path.is_symlink():
+            if better and path.suffix in (".json3", ".vtt", ".srt"):
+                os.replace(path, path.with_name(prefix + path.name[len(retry):]))
+            else:
+                path.unlink(missing_ok=True)
+    return again if better else entries
+
+
 def capture_captions(folder, metadata, youtube, duration, fetch, *, reuse=False,
                      original_language=False, selected=None):
     tracks = original_caption_tracks(metadata) if original_language else english_caption_tracks(metadata, youtube)
@@ -783,6 +814,7 @@ def capture_captions(folder, metadata, youtube, duration, fetch, *, reuse=False,
         kind = track and track["kind"]
         prefix = {"captions": "video.manual", "auto_captions": "video.auto"}.get(kind, "video")
         entries, reason = read_caption_track(folder, prefix, track, duration, fetch)
+        entries = _ask_again(folder, prefix, track, duration, fetch, entries)
         if entries and selected is not None and track and track["key"]:
             selected["caption_language"] = track["key"].removesuffix("-orig")
         if entries or reason in stop_reasons:

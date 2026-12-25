@@ -4914,8 +4914,8 @@ def _save_output(completed_fields=None):
         "code": _field(nullable, "Failure code, including video_failed when only the post text was saved. Null on a complete or queued save."),
         "queued": _field("boolean", "Whether this save is waiting in the queue."),
         "partial": _field("boolean", "Whether the post text was saved and its video failed."),
-        "completeness": _field("string", "How much usable content the saved row contains. unknown: an "
-                               "older save the index can't judge. none: nothing is saved for this link.",
+        "completeness": _field("string", "How much usable content the saved row contains. unknown: captions "
+                               "that may stop early, or an older save the index can't judge. none: nothing is saved for this link.",
                                enum=["complete", "partial", "empty", "unknown", "none"]),
         "missing": _field("array", "Content missing from this save.", items={"type": "string"}),
         "partial_reason": _field("string", "What was saved and what failed."),
@@ -5131,7 +5131,8 @@ OUTPUT_SCHEMAS["add_allowed_site"]["properties"]["ok"]["const"] = False
 for _name, _key in (("find_mentions", "mentions"), ("query_by_facets", "yoinks"),
                     ("list_recent_uoinks", "yoinks")):
     OUTPUT_SCHEMAS[_name]["properties"][_key]["items"]["properties"] = {
-        "completeness": _field("string", "How much of this item was saved.",
+        "completeness": _field("string", "How much of this item was saved. unknown: captions that may stop "
+                               "early, or an older save the index can't judge.",
                                enum=["complete", "partial", "empty", "unknown"]),
         "missing": _field("array", "Content known to be missing from the save.", items={"type": "string"}),
     }
@@ -5149,7 +5150,7 @@ OUTPUT_SCHEMAS["get_transcript"]["properties"].update({
     "held_count": _field("integer", "Number of saved lines held back by default."),
     "transcribed_by": _field("string", "Library hits only: captions or whisper, how the saved copy was made."),
     "slug": _field("string", "Library hits only: the saved item's slug."),
-    "caption_coverage": _field("object", "Library hits only, when the saved captions stop before 90% of a video ten minutes or longer: state (cut_short or ends_early), reach_seconds, covered_seconds, duration_seconds and a note. The transcript covers only the start; why repeats the note."),
+    "caption_coverage": _field("object", "Library hits only, when the saved captions stop well before the video does or leave a long hole in it: state (cut_short, ends_early or gap), reach_seconds, covered_seconds, duration_seconds and a note. Don't treat the transcript as whole; why repeats the note."),
     "whisper_model": _field("string", "Whisper results only: the local model used."),
     "segments": _field("array", "With include_timestamps: cues with start, end (seconds) and text. Included held cues also carry held_line and held_reason.", items={"type": "object"}),
 })
@@ -7084,9 +7085,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                      "items": {"type": "string", "minLength": 1, "maxLength": 2048}},
             "shelf": {"type": "string", "description": "Limit matches to this shelf (case-insensitive)."},
             "complete_only": {"type": "boolean", "description": "Count a link as missing unless it has a complete save. "
-                              "Older saves the index can't judge (complete: null) still count as saved."},
+                              "Saves that can't be judged (complete: null) still count as saved: captions "
+                              "that may stop early, and older saves."},
             "strict": {"type": "boolean", "description": "Like complete_only, and also count links whose saves "
-                       "the index can't judge as missing."},
+                       "can't be judged as missing. Use it when every word matters."},
         }, ["urls"]),
         handler=uoink_has, rate_limiter=_RateLimiter(60),
     ),

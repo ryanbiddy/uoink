@@ -1,6 +1,6 @@
 """Follow-ups to caption coverage: every local reader tells the same truth.
 
-A 30-minute video whose captions stop at 0:39 is ``partial``. Research, HTTP
+A 30-minute video whose captions stop at 0:39 is not ``complete``. Research, HTTP
 replies, the dashboard and the CLI's text output must not turn that back into
 "complete". A save again that would replace transcript.txt or the Markdown
 stops, and writes nothing, when either changed while it ran. Media and
@@ -232,15 +232,15 @@ def test_text_output_says_where_the_captions_stop(lab, argv):
 # --- 6. The rule's edges and the background tick -----------------------------
 
 @pytest.mark.parametrize("duration", [600, 601, 700, 1234, 1800, 3599, 7200])
-def test_the_quarter_and_ninety_percent_edges_are_exact(duration):
+def test_the_quarter_and_last_minute_edges_are_exact(duration):
     def state(reach):
         fact = transcript_review.caption_coverage({
             "transcript_source": "captions", "duration_seconds": duration,
-            "transcript": [{"start": 0, "end": reach, "text": "talk"}]})
+            "transcript": [{"start": s, "end": min(s + 9, reach), "text": "talk"} for s in range(0, int(reach) + 1, 9)]})
         return (fact or {}).get("state")
-    quarter, ninety = duration / 4, duration * 9 / 10
+    quarter, minute = duration / 4, duration - 60
     assert state(quarter) == "ends_early" and state(quarter - 0.01) == "cut_short"
-    assert state(ninety) is None and state(ninety - 0.01) == "ends_early"
+    assert state(minute) == "ends_early" and state(minute + 0.01) is None
 
 
 def test_the_coverage_tick_is_not_starved_by_the_engagement_scan(monkeypatch):

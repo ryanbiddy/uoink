@@ -478,21 +478,31 @@ def tidy(server, *, apply=False, restore=None):
 
 
 # ---------------------------------------------------------------------------
-# Caption coverage: how far a saved caption track reaches into its media.
+# Caption coverage: does the saved track reach the end of its media?
 # ---------------------------------------------------------------------------
 # A caption download can stop early and still parse (a cut file, or a track
-# the platform is still writing). A truncated download loses the end of the
-# track, never its middle, so the rule looks at how far the track reaches.
-# Non-speech labels the review held back ([Music], ♪ ♪) are part of the track
-# and count. A cue with no end reaches its start. Covered seconds (merged cue
-# time) are reported but never decide: sparse speech is real in concerts,
-# demos and lectures. Local speech recognition hears the whole file, so only
-# caption tracks are judged.
-COVERAGE_MIN_SECONDS = 600     # shorter media: an early end is too often real
-# Reach under 25% of the media: cut_short (partial). From 25% to under 90%:
-# ends_early (complete, with a note). 90% or more: no note.
-LIMITED_STATES = ("cut_short", "ends_early")  # reported with a note
-PARTIAL_STATES = ("cut_short",)  # the save reads partial, missing its transcript
+# the platform is still writing). Real speech can also end early. Nothing a
+# save holds tells the two apart, so captions with an unexplained end are not
+# called complete: they read "unknown", with the place where they stop.
+#
+# Unexplained means one of:
+# * cut_short / ends_early: the media goes on for a minute or more, or for
+#   over a quarter of its length, after the last caption (under / from 25%).
+# * gap: five minutes or more, and over a quarter of the media, with no
+#   caption between two captions or before the first one.
+# * no_length: the length is missing, or the captions run far past it.
+# * live: saved during a live stream or right after it, before the track settles.
+# * sampled: local transcription heard only sections of the media.
+#
+# Local transcription of the whole file heard its end, so it is never judged
+# by reach. Sound labels the review held back ([Music]) are part of the track.
+TAIL_SECONDS, TAIL_SHARE, TAIL_LEAST = 60, 4, 5   # a minute, or over 1/4 and five seconds
+GAP_SECONDS, GAP_SHARE = 300, 4
+CUE_SECONDS = 60               # the most a short cue can cover
+COVERAGE_WHOLE = {"state": "whole"}
+LIMITED_STATES = ("cut_short", "ends_early", "gap")  # reported with a note
+PARTIAL_STATES = ("cut_short",)  # research counts the source as partial, not ready
+UNKNOWN_STATES = (*LIMITED_STATES, "no_length", "live", "sampled")  # never "complete"
 
 
 def _seconds(value):
@@ -505,8 +515,17 @@ def _seconds(value):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def caption_spans(entries):
-    """(start, end) of every cue with text, from dict rows or (start, end, text)."""
+def cue_end(start, end, length):
+    """How far one cue really covers. A short text stretched over the rest of
+    the media (an open end time, a watermark) covers at most a minute. Older
+    saves merged thousands of words into one cue: about three characters a
+    second is slower than any speech, so those keep their whole span."""
+    return min(end, start + max(CUE_SECONDS, length / 3))
+
+
+def caption_spans(entries, *, labels=False):
+    """(start, end) of every cue with text, from dict rows or (start, end, text).
+    ``labels`` keeps each stated end: "[Music]" can last for half an hour."""
     spans = []
     for entry in entries if isinstance(entries, (list, tuple)) else ():
         if isinstance(entry, dict):
@@ -515,28 +534,35 @@ def caption_spans(entries):
             start, end, text = entry[0], entry[1], entry[2]
         else:
             continue
-        if not str(text or "").strip():
+        text = str(text or "").strip()
+        if not text:
             continue
         start, end = _seconds(start), _seconds(end)
         start = end if start is None else start
         if start is not None:
-            spans.append((start, end if end is not None and end >= start else start))
+            end = end if end is not None and end >= start else start
+            spans.append((start, end if labels else cue_end(start, end, len(text))))
     return spans
 
 
-def caption_extent(entries):
-    """(reach, covered) seconds of a track, or None without a timed cue."""
-    spans = sorted(caption_spans(entries))
-    if not spans:
+def caption_extent(rows, held=()):
+    """(reach, covered, (gap start, gap length)) of a track in seconds, or
+    None without a timed spoken cue."""
+    spoken = caption_spans(rows)
+    if not spoken:
         return None
-    covered, (low, high) = 0.0, spans[0]
-    for start, end in spans[1:]:
-        if start > high:
-            covered += high - low
-            low, high = start, end
-        else:
-            high = max(high, end)
-    return max(end for _, end in spans), covered + high - low
+    last = max(start for start, _ in spoken)
+    # A label that starts among the words may be a watermark over the whole file.
+    labels = [(start, end if start >= last else min(end, start + CUE_SECONDS))
+              for start, end in caption_spans(held, labels=True)]
+    covered = reach = 0.0
+    gap = (0.0, 0.0)
+    for start, end in sorted([*spoken, *labels]):
+        if start - reach > gap[1]:
+            gap = (reach, start - reach)
+        covered += max(0.0, end - max(start, reach))
+        reach = max(reach, end)
+    return reach, covered, gap
 
 
 def track_rows(sidecar):
@@ -549,25 +575,74 @@ def track_rows(sidecar):
     return rows, held
 
 
+def tail_state(reach, duration):
+    """"cut_short" or "ends_early" when the media goes on unexplained, else None."""
+    tail = duration - reach
+    if tail < TAIL_LEAST or (tail < TAIL_SECONDS and tail * TAIL_SHARE <= duration):
+        return None
+    return "ends_early" if reach * 4 >= duration else "cut_short"
+
+
+def past_the_end(reach, duration):
+    """Captions far longer than the media: one of the two belongs to another cut."""
+    return reach > duration * 1.1 + TAIL_SECONDS
+
+
+def still_live(metadata):
+    """The source was live, or had just ended, when this was saved."""
+    return isinstance(metadata, dict) and (metadata.get("live_status") in ("is_live", "post_live")
+                                           or metadata.get("is_live") is True)
+
+
+def coverage_fact(sidecar):
+    """What the index stores about a save with words: COVERAGE_WHOLE, or why
+    Uoink can't say that the words reach the end. None without words."""
+    rows, held = track_rows(sidecar) if isinstance(sidecar, dict) else ([], [])
+    if not any(str(row.get("text") or "").strip() for row in rows):
+        return None  # the transcript is missing, not short
+    source = sidecar.get("transcript_source")
+    if source not in (None, "captions"):
+        asr = sidecar.get("asr_fallback")
+        sampled = isinstance(asr, dict) and asr.get("coverage") == "sampled_sections"
+        return {"state": "sampled"} if sampled else dict(COVERAGE_WHOLE)
+    if source is None and (sidecar.get("source_type") in ("episode", "podcast") or sidecar.get("transcript_model")):
+        return dict(COVERAGE_WHOLE)  # Uoink transcribed the whole episode itself
+    if sidecar.get("saved_while_live") is True or still_live(sidecar):
+        return {"state": "live"}
+    duration, extent = _seconds(sidecar.get("duration_seconds")), caption_extent(rows, held)
+    if not duration or not extent or past_the_end(extent[0], duration):
+        return {"state": "no_length"}
+    reach, covered, (gap_start, gap) = extent
+    state = tail_state(reach, duration)
+    if state is None and gap >= GAP_SECONDS and gap * GAP_SHARE > duration:
+        state = "gap"
+    if state is None:
+        return dict(COVERAGE_WHOLE)
+    return {"state": state, "reach_seconds": round(reach, 1), "covered_seconds": round(min(covered, reach), 1),
+            "duration_seconds": duration,
+            **({"gap_start": round(gap_start, 1), "gap_end": round(gap_start + gap, 1)} if state == "gap" else {})}
+
+
 def caption_coverage(sidecar):
-    """How far a saved caption track reaches, or None when it covers its media
-    or is not a caption track of media ten minutes or longer."""
-    if not isinstance(sidecar, dict) or sidecar.get("transcript_source") != "captions":
-        return None
-    duration = _seconds(sidecar.get("duration_seconds"))
-    if not duration or duration < COVERAGE_MIN_SECONDS:
-        return None
-    rows, held = track_rows(sidecar)
-    if not caption_spans(rows):
-        return None  # no spoken words: the transcript is missing, not short
-    reach, covered = caption_extent([*rows, *held])
-    # Whole quarters and tenths, so an exact boundary never lands on the wrong
-    # side by a rounding error: 90% or more has no note, 25% or more ends early.
-    if reach * 10 >= duration * 9:
-        return None
-    state = "ends_early" if reach * 4 >= duration else "cut_short"
-    return {"state": state, "reach_seconds": round(reach, 1),
-            "covered_seconds": round(min(covered, reach), 1), "duration_seconds": duration}
+    """The fact when the captions stop early or leave a hole, else None."""
+    fact = coverage_fact(sidecar)
+    return fact if fact and fact["state"] in LIMITED_STATES else None
+
+
+def falls_short(entries, duration):
+    """A fresh caption download that ends early, for a save that can ask again."""
+    duration, extent = _seconds(duration), caption_extent(entries)
+    return bool(duration and extent and tail_state(extent[0], duration))
+
+
+def reaches_further(entries, held, other, duration):
+    """These words go further than ``other`` in the same media and leave out
+    no more of it. ``other`` may be empty."""
+    duration = _seconds(duration)
+    mine, theirs = caption_extent(entries, held), caption_extent(other)
+    if not mine or (duration and past_the_end(mine[0], duration)):
+        return False
+    return theirs is None or (mine[0] > theirs[0] + 1 and mine[1] >= theirs[1])
 
 
 def _clock(seconds):
@@ -587,10 +662,12 @@ def coverage_field(fact):
     shown = {"state": fact["state"], "reach_seconds": reach, "covered_seconds": covered,
              "duration_seconds": duration}
     at = f"{_clock(reach)} of {_clock(duration)}"
-    if fact["state"] == "cut_short":
-        note = f"The captions stop at {at}, so most of the video has no transcript. The download may have stopped early."
+    gap = [_seconds(fact.get(key)) for key in ("gap_start", "gap_end")]
+    if fact["state"] == "gap" and None not in gap:
+        note = f"There are no captions from {_clock(gap[0])} to {_clock(gap[1])} of {_clock(duration)}."
     else:
-        note = f"The captions end at {at}."
+        note = f"The captions stop at {at}."
+    note += " Uoink can't tell whether words are missing."
     return dict(shown, note=note)
 
 

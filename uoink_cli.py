@@ -119,9 +119,10 @@ def parser():
     has.add_argument("urls", nargs="*", metavar="URL")
     has.add_argument("--file", type=Path, help="read one link per line")
     has.add_argument("--shelf", help="only match items on this shelf")
-    has.add_argument("--complete", action="store_true", help="count a link as missing until it has a complete save")
+    has.add_argument("--complete", action="store_true", help="count a link as missing when its save has a known gap")
     has.add_argument("--strict", action="store_true",
-                     help="like --complete, and also count older saves Uoink can't judge as missing")
+                     help="like --complete, and also count saves Uoink can't judge as missing, "
+                     "such as captions that may stop early")
     check = command("check", help="look up links before saving: is each one there, what is it, "
                     "and is it already saved. Saves nothing.",
                     description="Look up each link without saving it. YouTube lookups wait their turn "
@@ -2108,6 +2109,7 @@ def human(payload, *, index=None):
                 item = result["items"][0]
                 lines.append("saved | {} | {} [{}]".format(*(terminal_label(item[k] or "") for k in
                                                              ("shelf", "title", "item_id")))
+                             + (" | completeness unknown" if item.get("completeness") == "unknown" else "")
                              + (" | " + terminal_label(item["caption_coverage"]["note"])
                                 if item.get("caption_coverage") else ""))
             else:

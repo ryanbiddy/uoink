@@ -24,7 +24,8 @@ def isolated_agent_client(monkeypatch):
 def test_agent_strict_save(strict, tool):
     r = tools.call_tool(tool, {"url":URL, "detail":"captions", "shelf":"Foam"})
     assert r["ok"] and r["detail"] == "captions" and not r["queued"], r
-    assert r["completeness"] == "complete" and "Foam" in r["shelves"]
+    # The fixture's captions end at 0:06 of 30:00, so the save can't be called complete.
+    assert r["completeness"] == "unknown" and "Foam" in r["shelves"]
     assert r["item_id"] == "showep00001" and r["transcript_source"] == "captions"
     assert r["caption_language"] == "en"
     if tool == "uoink_video":

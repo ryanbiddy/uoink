@@ -312,7 +312,7 @@ def test_failed_uploaded_track_tries_the_listed_automatic_track(extraction, fail
         if language == "en-CA":
             raise failure
         Path(str(template).replace("%(ext)s", "en-orig.srt")).write_text(
-            "1\n00:00:00,000 --> 00:00:01,000\nAutomatic words.\n", encoding="utf-8")
+            "1\n00:00:00,000 --> 00:00:58,000\nAutomatic words.\n", encoding="utf-8")
 
     extraction.caption_files = captions
     result = extraction.run()
@@ -338,7 +338,7 @@ def test_bad_json_downloads_same_auto_track_as_text(extraction):
         else:
             assert "--force-overwrites" in cmd, "yt-dlp must replace a broken text file"
             Path(str(template).replace("%(ext)s", "en-orig.srt")).write_text(
-                "1\n00:00:01,000 --> 00:00:03,000\nThe fallback words.\n", encoding="utf-8")
+                "1\n00:00:01,000 --> 00:00:58,000\nThe fallback words.\n", encoding="utf-8")
 
     extraction.caption_files = captions
     result = extraction.run()
@@ -380,7 +380,7 @@ def test_manual_ttml_only_still_uses_yt_dlp_srt_conversion(extraction):
         if "--convert-subs" in cmd:
             assert cmd[cmd.index("--convert-subs") + 1] == "srt"
             Path(str(template).replace("%(ext)s", "en-CA.srt")).write_text(
-                "1\n00:00:00,000 --> 00:00:02,000\nA human caption.\n", encoding="utf-8")
+                "1\n00:00:00,000 --> 00:00:58,000\nA human caption.\n", encoding="utf-8")
         else:
             Path(str(template).replace("%(ext)s", "en-CA.ttml")).write_text(
                 '<tt><body><p begin="0s" end="2s">A human caption.</p></body></tt>', encoding="utf-8")

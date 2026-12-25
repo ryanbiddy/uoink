@@ -1,0 +1,290 @@
+"""When may Uoink call a saved transcript complete?
+
+Never while the media goes on after the last caption and nothing explains why.
+Each case here came from the design review or from real saves: short clips, a
+length that is missing or belongs to another cut, a live stream, sampled local
+transcription, cues that overlap or stretch, and a second download that must
+never lose words. Media and captions are fixtures. Nothing reaches the network
+and no model runs.
+"""
+import json
+import sqlite3
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import corpus_contract
+import library_lookup
+import server
+import shelf_router
+import transcript_review
+import yt_extract
+import tests.test_transcript_only_capture as fixture_media
+from tests.test_caption_truth_followups import call, folder, lab, row, track  # noqa: F401
+from tests.test_light_and_complete import video_env, video_fixture  # noqa: F401
+from tests.test_light_queue_resume import add, library, sidecar  # noqa: F401
+from tests.test_transcript_only_capture import URL
+
+ID, LONG = "showep00001", 1800
+
+
+def words(end, start=0, step=10):
+    return [{"start": t, "end": min(t + step - 1, end), "text": "tide evidence"} for t in range(start, end, step)]
+
+
+def state(cues, duration=LONG, held=(), **side):
+    return transcript_review.coverage_fact({
+        "transcript_source": "captions", "duration_seconds": duration, "transcript": cues,
+        "held_transcript_lines": [{"line": n, "reason": "non_speech", "segment": cue}
+                                  for n, cue in enumerate(held, 1)], **side})["state"]
+
+
+# --- The rule ----------------------------------------------------------------
+
+@pytest.mark.parametrize("cues, side, expected", [
+    # Short clips: a minute is too coarse, so over a quarter of the clip counts.
+    (words(30), {"duration": 60}, "ends_early"), (words(50), {"duration": 60}, "whole"),
+    # A length that is missing, or that the captions run far past.
+    (words(39), {"duration": None}, "no_length"), (words(4920, 3600), {"duration": 1326}, "no_length"),
+    (words(1850), {}, "whole"),
+    # A track is still being written during a live stream and right after it.
+    (words(1790), {"saved_while_live": True}, "live"), (words(1790), {"live_status": "post_live"}, "live"),
+    (words(1790), {"live_status": "was_live"}, "whole"),
+    # Local transcription heard the end of the file, unless it heard only sections.
+    (words(39), {"transcript_source": "asr"}, "whole"),
+    (words(1790), {"transcript_source": "asr", "asr_fallback": {"coverage": "sampled_sections"}}, "sampled"),
+    # Uoink transcribes a whole podcast episode itself; a long outro is no gap.
+    (words(1500), {"source_type": "episode", "transcript_source": None}, "whole"),
+    (words(1500), {"source_type": "video", "transcript_source": None}, "ends_early"),
+    # Overlapping cues and one short cue stretched over the rest of the video.
+    ([*words(39), {"start": 5, "end": 1795, "text": "Subscribe"}], {}, "cut_short"),
+    # One merged cue with thousands of words, as an older Uoink saved it.
+    ([{"start": 0, "end": 1795, "text": "word " * 3000}], {}, "whole"),
+    # A sponsor read or an end card after half an hour without a caption.
+    ([*words(39), {"start": 1780, "end": 1790, "text": "Thanks for watching"}], {}, "gap"),
+])
+def test_what_counts_as_reaching_the_end(cues, side, expected):
+    side = dict(side)
+    assert state(cues, side.pop("duration", LONG), **side) == expected
+
+
+def test_labels_explain_a_quiet_tail_but_a_watermark_does_not():
+    assert state(words(39), held=[{"start": 40, "end": 1798, "text": "[Music]"}]) == "whole"
+    assert state(words(39), held=[{"start": 0, "end": 1798, "text": "[Music]"}]) == "cut_short"
+
+
+def test_a_gap_says_where_it_is_and_keeps_the_public_fields():
+    cues = [*words(39), {"start": 1780, "end": 1790, "text": "Thanks for watching"}]
+    shown = transcript_review.coverage_field(transcript_review.caption_coverage(
+        {"transcript_source": "captions", "duration_seconds": LONG, "transcript": cues}))
+    assert shown["note"].startswith("There are no captions from 0:39 to 29:40 of 30:00.")
+    corpus_contract._validate_caption_coverage(shown)  # no new key reaches an HTTP client
+
+
+@pytest.mark.parametrize("fact", [{"state": "no_length"}, {"state": "live"}, {"state": "sampled"}])
+def test_reasons_without_numbers_read_unknown_and_show_no_note(fact):
+    meta = {"has_transcript_words": True, "caption_coverage": fact,
+            "transcript_source": "asr" if fact["state"] == "sampled" else "captions"}
+    found = library_lookup.item_completeness(
+        {"source_type": "video", "health_score_json": None, "metadata_json": json.dumps(meta)})
+    assert found == {"completeness": "unknown", "missing": []}
+
+
+# --- Saves -------------------------------------------------------------------
+
+def answers(env, monkeypatch, *tracks, info=None):
+    """yt-dlp answers each caption download with the next of ``tracks`` (an SRT
+    text, or "429"). The last one repeats. Returns the download commands."""
+    env.unpatched = staticmethod(getattr(env, "unpatched", server._run_subprocess))
+    fake, asked = env.unpatched, []
+
+    def run(cmd, **kwargs):
+        cmd = [str(part) for part in cmd]
+        if "--dump-single-json" in cmd and info:
+            done = fake(cmd, **kwargs)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({**json.loads(done.stdout), **info}), "")
+        if "--write-subs" in cmd or "--write-auto-subs" in cmd:
+            answer = tracks[min(len(asked), len(tracks) - 1)]
+            asked.append(cmd)
+            env.behaviour["subs"] = answer if answer in ("429", "none", "bot") else "write"
+            monkeypatch.setattr(fixture_media, "SRT", answer)
+        return fake(cmd, **kwargs)
+    monkeypatch.setattr(server, "_run_subprocess", run)
+    return asked
+
+
+def reach(env):
+    return max(cue["end"] for cue in sidecar(env)["transcript"])
+
+
+def completeness(env):
+    found, = library_lookup.lookup_library([URL], data_root=env.root)["results"]
+    return found["items"][0]["completeness"]
+
+
+def full(env):
+    code, reply = call("capture", URL, "--full")
+    assert code == 0, reply
+
+
+def test_a_cut_download_is_repaired_before_it_is_saved(lab, monkeypatch):
+    asked = answers(lab, monkeypatch, track(4), track(179))
+    full(lab)
+    assert len(asked) == 2 and reach(lab) == 1789 and completeness(lab) == "complete"
+    assert not list(folder(lab).rglob("*.again.*"))
+
+
+def test_a_whole_track_is_downloaded_once(lab, monkeypatch):
+    asked = answers(lab, monkeypatch, track(179))
+    full(lab)
+    assert len(asked) == 1 and completeness(lab) == "complete"
+
+
+@pytest.mark.parametrize("second", [track(4), track(2), "429", "none"], ids=["same", "shorter", "refused", "empty"])
+def test_a_second_download_that_is_no_better_changes_nothing(lab, monkeypatch, second):
+    asked = answers(lab, monkeypatch, track(4), second)
+    full(lab)
+    assert len(asked) == 2 and reach(lab) == 39 and completeness(lab) == "unknown"
+    assert not sidecar(lab).get("captions_skipped_reason")
+    assert not list(folder(lab).rglob("*.again.*"))
+
+
+def test_the_second_download_keeps_the_kind_and_the_language(tmp_path):
+    """The first answer was the en-GB file of a list of languages. The second
+    request names it, and a longer track in another language is not an answer."""
+    asked = []
+
+    def fetch(track, prefix, text_only):
+        asked.append((track["kind"], track["key"], prefix))
+        if len(asked) == 1:
+            (tmp_path / f"{prefix}.en-GB.srt").write_text(cues(4), encoding="utf-8")
+        else:
+            (tmp_path / f"{prefix}.fr.srt").write_text(cues(179), encoding="utf-8")
+    cues = track
+    entries, kind, reason = yt_extract.capture_captions(tmp_path, {"id": ID}, True, LONG, fetch)
+    assert (entries[-1][1], kind, reason) == (39, "captions", None)
+    assert asked == [("captions", None, "video.manual"), ("captions", "en-GB", "video.manual.again")]
+    assert [p.name for p in tmp_path.iterdir()] == ["video.manual.en-GB.srt"]
+
+
+def test_a_full_save_again_never_loses_words(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    kept = sidecar(lab)["transcript"]
+    for worse in (track(4), "none", "429"):
+        answers(lab, monkeypatch, worse)
+        call("capture", URL, "--full")
+        assert sidecar(lab)["transcript"] == kept and completeness(lab) == "complete"
+
+
+def test_a_full_save_again_takes_a_longer_track(lab, monkeypatch):
+    answers(lab, monkeypatch, track(4))
+    full(lab)
+    assert completeness(lab) == "unknown"
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    assert reach(lab) == 1789 and completeness(lab) == "complete"
+
+
+def test_cut_captions_never_replace_a_whole_local_transcript(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    path = Path(row(lab)["sidecar_path"])
+    side = dict(json.loads(path.read_text(encoding="utf-8")), transcript_source="asr", caption_kind=None,
+                transcript=[{"start": 0, "end": 900, "text": "local words"}, {"start": 900, "end": 1500, "text": "end"}])
+    path.write_text(json.dumps(side), encoding="utf-8")
+    answers(lab, monkeypatch, track(4))
+    full(lab)
+    assert [cue["text"] for cue in sidecar(lab)["transcript"]] == ["local words", "end"]
+
+
+def test_a_video_cut_to_another_length_takes_the_new_track(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    answers(lab, monkeypatch, track(4), info={"duration": 900})
+    full(lab)
+    assert reach(lab) == 39 and completeness(lab) == "unknown"
+
+
+@pytest.mark.parametrize("fresh, end", [(track(179), 1789), (track(4), 39), ("none", 39)])
+def test_light_to_full_asks_again_when_the_words_fall_short(lab, monkeypatch, fresh, end):
+    answers(lab, monkeypatch, track(4))
+    lab.save_video("agent_light")
+    asked = answers(lab, monkeypatch, fresh)
+    full(lab)
+    assert asked and reach(lab) == end
+    assert completeness(lab) == ("complete" if end == 1789 else "unknown")
+
+
+def test_a_live_stream_reads_unknown_until_it_is_saved_again(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179), info={"live_status": "post_live"})
+    full(lab)
+    assert sidecar(lab)["saved_while_live"] is True and completeness(lab) == "unknown"
+    answers(lab, monkeypatch, track(179), info={"live_status": "was_live"})
+    full(lab)
+    assert "saved_while_live" not in sidecar(lab) and completeness(lab) == "complete"
+
+
+# --- Saves from before the rule ----------------------------------------------
+
+def forget(env, fact="absent"):
+    """The row as an older Uoink left it: no fact, or null."""
+    with env.idx.write_transaction() as db:
+        change = "json_remove(metadata_json, '$.caption_coverage')" if fact == "absent" else (
+            "json_set(metadata_json, '$.caption_coverage', NULL)")
+        db.execute(f"UPDATE yoinks SET metadata_json={change}")
+
+
+@pytest.mark.parametrize("fact", ["absent", "null"])
+@pytest.mark.parametrize("cues, expected", [(4, "unknown"), (179, "complete")])
+def test_an_older_row_is_judged_at_once_and_then_scanned(lab, monkeypatch, fact, cues, expected):
+    answers(lab, monkeypatch, track(cues))
+    full(lab)
+    forget(lab, fact)
+    assert completeness(lab) == expected  # from the last indexed cue, before any scan
+    page = [{"video_id": ID}]
+    library_lookup.add_search_completeness(lab.idx, page)
+    assert page[0]["completeness"] == expected
+    audited, = library_lookup.audit_library()["items"]
+    assert audited["completeness"] == expected
+    assert server._run_caption_coverage_backfill_tick()["updated"] == 1
+    assert server._run_caption_coverage_backfill_tick()["scanned"] == 0
+    assert completeness(lab) == expected
+
+
+def test_a_short_clip_from_before_the_rule_is_scanned_too(lab, monkeypatch):
+    answers(lab, monkeypatch, track(4), info={"duration": 120})
+    full(lab)
+    forget(lab)
+    assert completeness(lab) == "unknown"
+    assert server._run_caption_coverage_backfill_tick()["updated"] == 1
+    assert json.loads(row(lab)["metadata_json"])["caption_coverage"]["state"] == "ends_early"
+
+
+# --- Shelves and connected copies --------------------------------------------
+
+def test_another_shelf_never_downloads_an_unknown_save_again(lab, monkeypatch):
+    asked = answers(lab, monkeypatch, track(4))
+    assert call("capture", URL, "--full", "--shelf", "Tides")[0] == 0
+    before = len(asked)
+    assert server._reuse_capture_shelf({"url": URL, "shelf": "Pools"}, ("video",)) is not None
+    assert len(asked) == before and {"Tides", "Pools"} <= set(sidecar(lab)["shelves"])
+
+
+def test_a_connected_copy_does_not_overrule_a_local_unknown(tmp_path):
+    """The shared copy of a local save says nothing about its captions' reach."""
+    (tmp_path / "connected").mkdir()
+    (tmp_path / "connected" / "device.json").write_text(json.dumps({"device": "a" * 32}), encoding="utf-8")
+    key = shelf_router.lookup_key(URL)
+    shared = {"item_id": ID, "title": "Tides", "url": URL, "kind": "video", "saved": "2026-01-01", "shelves": ["Tides"],
+              "completeness": "complete", "missing": []}
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE connected_items (item_id TEXT, saved TEXT, hidden INTEGER, summary TEXT)")
+        db.execute("INSERT INTO connected_items VALUES (?, '2026-01-01', 0, ?)", (ID, json.dumps(shared)))
+        for mine, shown in (("unknown", "unknown"), ("complete", "complete")):
+            matches = {key: [{"item_id": ID, "completeness": mine, "missing": []}]}
+            library_lookup._add_connected(tmp_path, db, matches, None)
+            found, = matches[key]
+            assert found["connected"] and found["completeness"] == shown
+    db.close()

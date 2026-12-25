@@ -427,7 +427,8 @@ Return shape:
 `completeness` and `missing` describe the saved item with the same values as
 single-save results: `complete`, `partial`, `empty` or `unknown`, and gaps
 such as `transcript`, `body`, `thread` or `video`. `unknown` with an empty
-`missing` list means the index can't judge an older save.
+`missing` list means that a video's captions may stop early (often with a
+`caption_coverage` note), or that the index can't judge an older save.
 `search_uoinks`, `search_clips`, `search_library`, `find_mentions` and
 `query_by_facets` add the same pair to every hit. If a semantic search
 uses an older running helper that omits these fields, the new client keeps

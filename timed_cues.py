@@ -421,8 +421,8 @@ def _envelope_schema(data: dict) -> dict:
 
 
 _COVERAGE_SCHEMA = {"type": "object", "description": (
-    "Present when the saved captions of a video ten minutes or longer stop before 90% of it: state "
-    "(cut_short in the first quarter, which makes the item partial, or ends_early), reach_seconds, "
+    "Present when the saved captions stop well before the video does, or leave a long hole in it, so the "
+    "item is not complete: state (cut_short in the first quarter, ends_early later, or gap), reach_seconds, "
     "covered_seconds, duration_seconds and a note. Cues exist only up to reach_seconds.")}
 
 

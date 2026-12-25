@@ -2536,9 +2536,11 @@ def publish_transcript(conn, video_id: str, *, cues, media_block, artifacts, tic
                 # How far captions reach follows the new track (Transcribe
                 # again, Restore). transcript_review is pure: no model or network.
                 import transcript_review  # noqa: WPS433
-                if "caption_coverage" in metadata or (transcript_review._seconds(
-                        sidecar.get("duration_seconds")) or 0) >= transcript_review.COVERAGE_MIN_SECONDS:
-                    metadata["caption_coverage"] = transcript_review.caption_coverage(sidecar)
+                fact = transcript_review.coverage_fact(sidecar)
+                if fact:
+                    metadata["caption_coverage"] = fact
+                else:
+                    metadata.pop("caption_coverage", None)
                 conn.execute("UPDATE yoinks SET metadata_json=? WHERE video_id=?",
                              (json.dumps(metadata, ensure_ascii=False), video_id))
         conn.commit()
