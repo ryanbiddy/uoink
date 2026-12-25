@@ -13,7 +13,14 @@ This is the test that would show the design wrong. At every line:
 - Nothing the closed reader does to the pairing file or the port comes after
   the first thing another reader does to them.
 - When the stopped thread goes on, it finishes, the closed reader's count
-  reaches zero, and the dashboard can open a reader.
+  reaches zero, the owner's call is told nothing it should not be, and the
+  dashboard can open a reader.
+
+The threads swept: an owner pausing, removing the phone, resuming and
+disconnecting, an update, the first call to a reader that was waiting for the
+profile, the handler thread of a phone's request, and the serving thread.
+Only lines that a normal run reaches are swept, not the lines that run after
+something fails.
 
 What is not promised, and not checked: that the port is free or the pairing
 file final at the moment close() returns. The next reader waits for the count
@@ -35,7 +42,11 @@ from uoink_core.connected import Service
 from test_connected_library import capture, machine
 from test_connected_transport import A, Proxy, _beside, _drain, _raw_request
 
-OWNER = ("pause", "revoke_phone", "resume")
+OWNER = ("pause", "revoke_phone", "resume", "disable", "sync", "promotion")
+WITH_AN_ANSWER_UNDER_WAY = ("pause", "revoke_phone", "disable")
+STARTS_PAUSED = ("resume", "accept")
+# What an owner's call may be told when the reader closes beside it.
+REFUSALS = ("unavailable", "disabled", "disconnect_pending")
 READER, LISTENER, LEASE = connected._Reader, connected._Listener, connected._Lease
 SWEPT = {
     "pause": [(Service, name) for name in ("manage", "_manage", "_save", "_grant", "_cut", "_shut", "_halt")]
@@ -44,6 +55,13 @@ SWEPT = {
                     + [(LEASE, "enter"), (LEASE, "leave")],
     "resume": [(Service, name) for name in ("manage", "_manage", "_save", "_grant", "_start", "_listen")]
               + [(LEASE, "enter"), (LEASE, "leave"), (LEASE, "spawn")],
+    "disable": [(Service, name) for name in ("manage", "_manage", "_save", "_grant", "_cut", "_shut", "_halt")]
+               + [(LEASE, "enter"), (LEASE, "leave")],
+    # An update, called the way the sync worker calls it.
+    "sync": [(Service, "sync"), (Service, "_sync"), (LEASE, "enter"), (LEASE, "leave")],
+    # A reader that was waiting for the profile is started by the first call after it is free.
+    "promotion": [(Service, name) for name in ("manage", "_boot", "_start", "_listen", "_grant", "_cut")]
+                 + [(LEASE, name) for name in ("enter", "leave", "spawn", "_holds", "_holder", "_same")],
     # The handler thread that takes the phone's request.
     "search": [(LISTENER, "process_request_thread"), (READER, "do_POST"), (Service, "receive"), (Service, "_holder"),
                (READER, "_reply"), (READER, "_send"), (Service, "sending"), (Service, "finished"), (Service, "_gone")],
@@ -96,7 +114,7 @@ class _Lines:
 class _World:
     """One library sharing with one paired phone, owned by the workbench."""
 
-    def __init__(self, root, paused):
+    def __init__(self, root, paused, waiting=False):
         self.machine = machine(root, "a")
         capture(self.machine)
         self.proxy = Proxy()
@@ -110,6 +128,15 @@ class _World:
         self.port = self.reader.port
         if paused:
             self.reader.manage("pause", {})
+        self.first = self.reader
+        if waiting:
+            # A second reader finds the profile taken and waits. The first then
+            # closes, so the next call to the second one has to start it.
+            self.reader = Service(self.machine.idx, self.machine.root, self.machine.roots, port=0,
+                                  send=self.proxy, auto=False)
+            self.reader.boot()
+            assert self.reader._passive and self.first.close() is True
+            self.proxy.hosts = {A: self.reader}
         self.backend = SimpleNamespace(DATA_ROOT=self.machine.root, _get_index=lambda: self.machine.idx,
                                        _isolated_binding=lambda: None, log=logging.getLogger("test"))
         self.before = (workbench._reader, workbench._pairing_was_missing, connected.PORT, connected._SETTLE)
@@ -121,6 +148,7 @@ class _World:
         try:
             workbench.close()
             self.reader.close()
+            self.first.close()
         finally:
             workbench._reader, workbench._pairing_was_missing, connected.PORT, connected._SETTLE = self.before
             self.machine.idx.close()
@@ -189,25 +217,40 @@ def _out_of_turn(effects):
     return False
 
 
+def _call(world, action):
+    """Make the owner's call and return what it was told, as the dashboard would see it."""
+    if action == "sync":
+        try:
+            world.reader.sync()
+        except connected.LinkError as error:
+            return 400, {"code": error.code, "error": str(error)}
+        return 200, {}
+    name, params = {"promotion": ("status", {}), "disable": ("disable", {"confirm": True})}.get(action, (action, {}))
+    return _ask(world.backend, name, **params)
+
+
 def _run(world, action, lines, answer):
     """Start the action with `lines` tracing the thread that does it. Returns the
     thread to wait for, and the phone's connection if there is one."""
     client = None
     if action in OWNER:
-        if action != "resume":
+        if action in WITH_AN_ANSWER_UNDER_WAY:
             # The phone has an answer under way while the owner acts.
             answer.arm()
             client = _raw_request(world.reader, "search", {"query": "lighthouse"}, world.key)
             assert answer.reached.wait(10)
+        told = []
 
         def traced():
             sys.settrace(lines)
             try:
-                _ask(world.backend, action)
+                told.append(_call(world, action))
             finally:
                 sys.settrace(None)
 
-        return _beside(traced), client
+        thread = _beside(traced)
+        thread.told = told
+        return thread, client
     if action == "accept":
         # Only the serving thread is traced. Resuming creates it. It may stop
         # at one of its first lines, with the resume that started it still running.
@@ -241,7 +284,7 @@ def _run(world, action, lines, answer):
 
 
 def _lines_of(tmp_path, action, answer):
-    world = _World(tmp_path / ("lines-" + action), action in ("resume", "accept"))
+    world = _World(tmp_path / ("lines-" + action), action in STARTS_PAUSED, action == "promotion")
     try:
         lines = _Lines(_codes(SWEPT[action]), only=ONLY.get(action))
         thread, client = _run(world, action, lines, answer)
@@ -257,7 +300,7 @@ def _lines_of(tmp_path, action, answer):
 
 def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects):
     """Everything that was wrong when the reader closed beside a thread stopped at `where`."""
-    world, wrong = _World(tmp_path / ("%s-%d" % (action, number)), action in ("resume", "accept")), []
+    world, wrong = _World(tmp_path / ("%s-%d" % (action, number)), action in STARTS_PAUSED, action == "promotion"), []
     reader = world.reader
     lines = _Lines(_codes(SWEPT[action]), where, ONLY.get(action))
     try:
@@ -271,15 +314,22 @@ def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects
         returned = None if closing.is_alive() else time.monotonic()
         if not returned and not may_wait:
             wrong.append("close waited for a thread that held nothing it needs")
-        if returned and not reader._lease.drained():
-            # The stopped thread still counts as working for the closed reader.
+        if returned:
+            # The dashboard asks again at once, whatever the closed reader's
+            # count says. If the count is wrong and a reader opens here, what
+            # the stopped thread does next shows up below as out of turn.
+            counted = not reader._lease.drained()
             status, reply = _ask(world.backend, "status")
             waiting = workbench._reader
-            if (status, reply.get("warning_code"), reply.get("enabled")) != (200, "unavailable", False) \
-                    or waiting is None or waiting.port or waiting.catalog is not None:
-                wrong.append("another reader was opened while this one had a thread running: %r" % (reply,))
-            if _ask(world.backend, "pause")[1].get("code") != "unavailable":
-                wrong.append("a reader that was only waiting for the profile acted on it")
+            if counted:
+                # The stopped thread still counts as working for the closed reader.
+                if (status, reply.get("warning_code"), reply.get("enabled")) != (200, "unavailable", False) \
+                        or waiting is None or waiting.port or waiting.catalog is not None:
+                    wrong.append("another reader was opened while this one had a thread running: %r" % (reply,))
+                if _ask(world.backend, "pause")[1].get("code") != "unavailable":
+                    wrong.append("a reader that was only waiting for the profile acted on it")
+            elif status != 200:
+                wrong.append("the profile was free and the dashboard could not open a reader: %r" % (reply,))
         answer.go.set()
         lines.go.set()
         if not closing.done(15):
@@ -287,6 +337,9 @@ def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects
         returned = returned or time.monotonic()
         if thread and not thread.done(15):
             wrong.append("the stopped thread did not finish: %r" % (thread.error,))
+        for status, reply in getattr(thread, "told", ()):
+            if status != 200 and reply.get("code") not in REFUSALS:
+                wrong.append("the owner's call was told something it should not be: %r" % (reply,))
         if client:
             _drain(client)
         if not reader._lease.drained(10):
@@ -305,7 +358,7 @@ def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects
         world.end()
 
 
-@pytest.mark.parametrize("action", ["pause", "revoke_phone", "resume", "search", "accept"])
+@pytest.mark.parametrize("action", ["pause", "revoke_phone", "resume", "disable", "sync", "promotion", "search", "accept"])
 def test_closing_beside_a_thread_stopped_at_any_line(action, tmp_path, monkeypatch, library_writes, effects):
     answer = _Answer(monkeypatch)
     places = _lines_of(tmp_path, action, answer)
