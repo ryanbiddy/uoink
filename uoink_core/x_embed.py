@@ -135,6 +135,8 @@ def with_links(payload: dict, found: dict) -> tuple[dict, str | None]:
     for short in short_links(payload):
         address = found.get(short)
         if not address:
+            if short not in labelled:
+                quoted = None  # this link may be the quote, or the last one
             continue
         post = _STATUS_LINK_RE.fullmatch(address)
         kind = (post.group(3) or "").lower() if post else ""

@@ -46,7 +46,8 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
     post (read the same way, once), and an Article link is recognised.
   - Media links are the ones the embed labels `pic.twitter.com`, or that
     point back at the post. A pasted link to another post's video is a link.
-  - Saving again merges field by field (`_with_saved_evidence`): what the new
+  - Saving again merges field by field (`_over`, also used when
+    FxTwitter completes an embed): what the new
     answer has wins, what it lacks stays. New words replace the saved ones
     unless X marked them cut off and the saved words go on from there.
   - The first FxTwitter switch still asks only about cut-off posts and

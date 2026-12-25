@@ -239,12 +239,20 @@ def test_x_video_downloads_do_not_force_the_closed_lookup():
     assert not any("syndication" in part for part in server.YTDLP_CMD)
 
 
-def test_fxtwitter_media_replaces_the_embeds_nameless_entries():
-    bare = x_evidence.shape({"id_str": ID, "text": "a", "mediaDetails": [{"type": "video"}]}, x_embed.PROVIDER)
-    real = x_evidence.shape({"id": ID, "text": "a", "media": {"videos": [{"url": "https://video.twimg.com/a.mp4"}]}},
-                            "FxTwitter")
-    media = x_evidence.merge(x_evidence.without_unnamed_media(bare, real), real)["media"]
-    assert [m["url"] for m in media] == ["https://video.twimg.com/a.mp4"]
+def test_media_from_two_records_is_combined():
+    def named(kind, url, **more):
+        return {"type": kind, "url": url, **more}
+    combine = x_evidence.combine_media
+    video = named("video", "https://video.twimg.com/a.mp4")
+    photo = named("photo", "https://pbs.twimg.com/media/a.jpg", alt_text="A pier")
+    other = named("photo", "https://pbs.twimg.com/media/b.jpg")
+    assert combine([{"type": "video"}], [video]) == [video] == combine([video], [{"type": "video"}])
+    assert combine([{"type": "video"}], [photo]) == [photo, {"type": "video"}]
+    bare = named("photo", photo["url"] + "?name=orig", alt_text=None)
+    assert [(m["alt_text"], m["type"]) for m in combine([bare], [photo])] == [("A pier", "photo")]
+    assert combine([other], [photo, other]) == [other, photo]
+    assert combine([named("gif", video["url"])], [{"type": "video"}])[0]["type"] == "gif"
+
 
 
 # ---- found in review: what a second, thinner answer must not undo ------------
@@ -377,3 +385,98 @@ def test_a_slow_link_never_outlasts_the_budget(refused, monkeypatch):
     refused["embed"][ID] = embed(ID, " ".join(tco(f"l{n}") for n in range(6)))
     x_extractor.fetch_embed_json(ID, timeout=9)
     assert clock[0] <= 9 and asked
+
+
+def lose_the_lookup(net, *, fx=None):
+    """X refuses every lookup; the last post of the fixture thread has an embed."""
+    last = THREAD["syndication"][LAST]
+    net["syndication"] = {i: forbidden() for i in net["syndication"]}
+    net["embed"][LAST] = embed(LAST, last["text"], handle=last["user"]["screen_name"], name=last["user"]["name"])
+    author = {"screen_name": last["user"]["screen_name"], "name": last["user"]["name"]}
+    net["fx"] = {LAST: {"id": LAST, "text": last["text"], "author": author, **(fx or {})}}
+
+
+def test_a_parent_without_an_author_keeps_the_earlier_posts(net, helper):  # noqa: F811
+    first = tools.call_tool("uoink_x", {"url": LAST_URL})
+    lose_the_lookup(net, fx={"replying_to": {"status": THREAD["ids"][-2]}})
+    net["thread_body"] = {"code": 404}
+    switch(net, True)
+    again = tools.call_tool("uoink_x", {"url": LAST_URL})
+    assert again["posts_saved"] == first["posts_saved"] > 1
+
+
+def test_a_thread_answer_without_its_list_checked_nothing(net, helper):  # noqa: F811
+    first = tools.call_tool("uoink_x", {"url": LAST_URL})
+    lose_the_lookup(net)
+    net["thread_body"] = {"code": 200, "status": net["fx"][LAST], "author": net["fx"][LAST]["author"]}
+    switch(net, True)
+    again = tools.call_tool("uoink_x", {"url": LAST_URL})
+    assert again["posts_saved"] == first["posts_saved"] and again["later_posts_checked"] is False
+
+
+def test_an_edit_beats_a_cached_fxtwitter_copy(refused, helper):  # noqa: F811
+    old, new = ("The last train leaves the city at " + time for time in ("10:00", "9:30"))
+    refused["embed"][ID] = embed(ID, old)
+    refused["fx"][ID] = {"id": ID, "text": old, "likes": 5,
+                         "author": {"screen_name": "harbor_notes", "name": "Harbor Notes"}}
+    refused["thread_body"] = {"code": 200, "status": refused["fx"][ID], "thread": [refused["fx"][ID]],
+                              "author": refused["fx"][ID]["author"]}
+    switch(refused, True)
+    first = tools.call_tool("uoink_x", {"url": URL})
+    assert saved_posts(helper, first["item_id"])[1][0]["text_completeness"] == "complete"
+    refused["embed"][ID] = embed(ID, new)
+    post = saved_posts(helper, tools.call_tool("uoink_x", {"url": URL})["item_id"])[1][0]
+    assert post["text"] == new and post["engagement"]["likes"] == 5
+
+
+@pytest.mark.parametrize("old, new, gone", [
+    ("Read " + tco("a"), "Read " + tco("b"), "example.org/a"),
+    ("The tide tables for the whole year are here", tco("b"), "tide tables")])
+def test_an_edited_link_replaces_the_old_one(refused, helper, old, new, gone):  # noqa: F811
+    refused["short"].update({"https://t.co/a": "https://example.org/a", "https://t.co/b": "https://example.org/b"})
+    refused["embed"][ID] = embed(ID, old)
+    tools.call_tool("uoink_x", {"url": URL})
+    refused["embed"][ID] = embed(ID, new)
+    saved = tools.call_tool("uoink_x", {"url": URL})
+    _side, posts, markdown = saved_posts(helper, saved["item_id"])
+    assert [link["expanded_url"] for link in posts[0]["expanded_links"]] == ["https://example.org/b"]
+    assert "example.org/b" in markdown and gone not in markdown
+
+
+def test_a_video_the_embed_names_survives_a_photo_only_supplement(refused):
+    refused["embed"][ID] = embed(ID, "Watch " + tco("vid", "pic.twitter.com/vid"))
+    refused["short"]["https://t.co/vid"] = f"https://twitter.com/harbor_notes/status/{ID}/video/1"
+    refused["fx"][ID] = {"id": ID, "text": "Watch", "author": {"screen_name": "harbor_notes"},
+                         "media": {"photos": [{"type": "photo", "url": "https://pbs.twimg.com/media/a.jpg"}]}}
+    refused["thread_body"] = {"code": 404}
+    switch(refused, True)
+    result = x_extractor.extract_x_thread(URL)
+    assert x_extractor.video_post_url(result["metadata"], URL) == URL
+
+
+def test_an_unread_last_link_never_makes_an_earlier_one_the_quote(refused):
+    refused["embed"][ID] = embed(ID, "See " + tco("post") + " and " + tco("story"))
+    refused["embed"][QUOTED] = embed(QUOTED, "A long story about the harbor. " * 8 + "And then…", handle="tide_clock")
+    refused["short"]["https://t.co/post"] = f"https://twitter.com/tide_clock/status/{QUOTED}"
+    refused["short"]["https://t.co/story"] = urllib.error.URLError("timed out")
+    switch(refused, True, thread=False)
+    result = x_extractor.extract_x_thread(URL)
+    assert result["metadata"]["x_capture"]["posts"][0]["quote"] is None
+    assert not [url for url in refused["calls"] if "fxtwitter" in url]
+
+
+def test_a_lookup_answer_with_only_an_id_is_a_refusal(net):  # noqa: F811
+    net["syndication"][ID] = {"id_str": ID}
+    net["embed"][ID] = embed(ID, "the words")
+    assert x_extractor.fetch_post_json(ID)["text"] == "the words"
+
+
+def test_an_old_save_with_missing_fields_never_breaks_a_new_one(refused, helper):  # noqa: F811
+    refused["embed"][ID] = embed(ID, "Read this " + tco("quote"))
+    refused["embed"][QUOTED] = embed(QUOTED, "The tide clock", handle="tide_clock")
+    refused["short"]["https://t.co/quote"] = f"https://twitter.com/tide_clock/status/{QUOTED}"
+    fresh = x_extractor.extract_x_thread(URL)["metadata"]["x_capture"]["posts"][0]
+    bare = {"id": ID, "text": "Read this", "quote": {"id": QUOTED, "text": "The tide clock"}}
+    merged = x_extractor._with_saved_text(fresh, bare)
+    assert (merged or fresh)["quote"]["author"]["handle"] == "tide_clock"
+    assert x_extractor._over(bare, {"id": ID})["text"] == "Read this"

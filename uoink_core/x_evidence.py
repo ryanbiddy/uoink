@@ -276,11 +276,11 @@ def shape(payload, provider="syndication"):
     if payload.get("type") == "tombstone" or payload.get("__typename") == "TweetTombstone":
         result["text_completeness"] = "unknown"
         result["unavailable_reason"] = payload.get("reason") or "unavailable"
-    result["quote_status"] = _quote_status(result.get("quote"))
+    result["quote_status"] = quote_status(result.get("quote"))
     return sanitize_urls(result)
 
 
-def _quote_status(quote):
+def quote_status(quote):
     if not quote:
         return "unknown"
     if quote.get("unavailable_reason") and not quote.get("text"):
@@ -316,7 +316,7 @@ def merge(left, right):
     for key in ("quote",):
         if left.get(key) and right.get(key):
             out[key] = merge(left[key], right[key])
-    out["quote_status"] = _quote_status(out.get("quote"))
+    out["quote_status"] = quote_status(out.get("quote"))
     out["media_status"] = "captured" if out["media"] else "unknown"
     out["provider_status"].update(right["provider_status"])
     return out
@@ -325,6 +325,11 @@ def merge(left, right):
 def _sources(post):
     providers = post.get("providers") if isinstance(post, dict) else None
     return {p for p in providers if isinstance(p, str)} if isinstance(providers, list) else set()
+
+
+def from_lookup(post):
+    """True for a post X's full public lookup answered for."""
+    return "syndication" in _sources(post)
 
 
 def from_embed(post):
@@ -340,15 +345,40 @@ def embed_only(post):
     return from_embed(post) and "FxTwitter" not in _sources(post)
 
 
-def without_unnamed_media(embed, more):
-    """The embed's media entries name a kind but no file. Drop them once
-    another record of the post lists the real ones."""
-    out = deepcopy(embed)
-    if more.get("media"):
-        out["media"] = [m for m in out["media"] if m.get("url")]
-    quote, other = out.get("quote"), more.get("quote")
-    if quote and other and other.get("id") == quote.get("id") and other.get("media"):
-        quote["media"] = [m for m in quote["media"] if m.get("url")]
+def _media_kind(value):
+    kind = value.get("type")
+    return "video" if kind in {"video", "gif", "animated_gif"} else kind
+
+
+def _same_media(left, right):
+    def address(value, key):
+        return str(value.get(key) or "").split("?", 1)[0]
+    return _media_kind(left) == _media_kind(right) and any(
+        address(left, key) and address(left, key) == address(right, key) for key in ("url", "id", "poster"))
+
+
+def combine_media(new, old):
+    """The media of one post from two records, ``new`` first. The same file
+    is one entry with every detail either has. A list shorter than the other
+    is topped up. The embed names a kind but no file, so its entry stays only
+    while neither record has a file of that kind."""
+    named = [m for m in old if m.get("url")]
+    out = [deepcopy(m) for m in new if m.get("url")]
+    rest = []
+    for value in named:
+        match = next((i for i, mine in enumerate(out) if _same_media(mine, value)), None)
+        if match is None:
+            rest.append(value)
+        else:
+            out[match] = _retain(out[match], value)
+    def count(values, kind):
+        return sum(_media_kind(m) == kind for m in values)
+    for value in rest:
+        if count(out, _media_kind(value)) < count(named, _media_kind(value)):
+            out.append(deepcopy(value))
+    for value in [*new, *old]:
+        if not value.get("url") and not count(out, _media_kind(value)):
+            out.append(deepcopy(value))
     return out
 
 
@@ -385,10 +415,10 @@ def disclosures(post):
             notes.append(f"Quoted post {_one_line(quote['id'])} unavailable: {_one_line(quote['unavailable_reason'])}.")
     if not post["media"]:
         notes.append("Media availability is unknown.")
-    elif not any(m.get("url") for m in post["media"]):
-        kinds = sorted({str(m.get("type")) for m in post["media"]})
+    kinds = sorted({str(m.get("type")) for m in post["media"] if not m.get("url")})
+    if kinds:
         notes.append(f"X's embed says the post has a {' and a '.join(kinds)} but gives no file address.")
-    else:
+    if any(m.get("url") for m in post["media"]):
         notes.append("Media URLs saved as descriptors. Media files were not downloaded by this capture.")
         if any(m["type"] == "photo" and m.get("alt_text") is None for m in post["media"]):
             notes.append("Some photo alt text is unavailable.")

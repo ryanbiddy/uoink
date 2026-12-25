@@ -351,7 +351,8 @@ def fetch_post_json(tweet_id: str, *, timeout: float = 20, links: bool = True) -
     started = _chain_clock()
     try:
         data = fetch_syndication_json(tweet_id, timeout=timeout)
-        if _clean_post_id(data.get("id_str") or data.get("id")) != str(int(tweet_id)):
+        if (_clean_post_id(data.get("id_str") or data.get("id")) != str(int(tweet_id))
+                or not isinstance(data.get("text"), str)):
             raise XFetchError("X answered without the post.", "unavailable")
         return data
     except XFetchError as refused:
@@ -839,7 +840,9 @@ def _clean_thread_entry(entry, *, include_quote=True) -> dict | None:
 def _thread_posts(payload: dict, tweet_id: str) -> list[dict]:
     """The clean X status records of a thread answer, each once, the
     answer's own status first (so no entry can stand in for it)."""
-    entries = payload.get("thread") if isinstance(payload.get("thread"), list) else []
+    entries = payload.get("thread")
+    if not isinstance(entries, list):
+        return []  # a real answer lists the post itself, even when it stands alone
     focal = _clean_thread_entry(payload.get("status"))
     if not focal or focal["id"] != tweet_id:
         return []
@@ -897,9 +900,12 @@ def _merge_full_text(syndication: dict, status: dict | None, provider: str, *,
     status_id = str((status or {}).get("id_str") or (status or {}).get("id") or "")
     if isinstance(status, dict) and is_post_id(expected_id) and status_id == expected_id:
         more = x_evidence.shape(status, provider)
-        if x_evidence.embed_only(evidence):
-            evidence = x_evidence.without_unnamed_media(evidence, more)
-        evidence = x_evidence.merge(evidence, more)
+        if x_evidence.from_embed(evidence):
+            merged = _over(evidence, more)
+            merged["created_at"] = evidence.get("created_at") or more.get("created_at")
+            evidence = merged
+        else:
+            evidence = x_evidence.merge(evidence, more)
     else:
         evidence = x_evidence.sanitize_urls(evidence)
         evidence["provider_status"][provider] = failure
@@ -1667,44 +1673,83 @@ def _continues(fresh: dict, saved: dict) -> bool:
 _LEADING_HANDLES_RE = re.compile(r"^(?:@\w+\s+)+")  # a reply's own @handles
 
 
-def _with_saved_evidence(fresh: dict, saved: dict) -> dict:
-    """A post read through X's embed, over an earlier save of it. The embed
-    lists no counts, files or parent, a link that did not answer hides a
-    video or a quote, and an FxTwitter answer can be thin. So what the fresh
-    copy has wins and what it lacks stays. Its words win too, unless X marked
-    them cut off and the saved words go on from there."""
-    out = x_evidence.merge(fresh, saved)
-    new, old = (_LEADING_HANDLES_RE.sub("", x_fulltext.normalize(p.get("text") or "")) for p in (fresh, saved))
-    if not new or (fresh.get("text_completeness") == "truncated" and _continues(fresh, saved)):
-        words = saved
-    elif new == old and fresh.get("text_completeness") != "complete":
-        words = saved
-    else:
-        words = fresh
+_TCO_LINK_RE = re.compile(r"https?://t\.co/[A-Za-z0-9]+")
+_POST_LINK_RE = re.compile(r"/status/\d+(?:/(?:photo|video)/\d+)?$")
+
+
+def _own_links(post: dict) -> set:
+    """The t.co links the author wrote. X also puts one after the words for
+    a photo, a video or a quoted post; not every copy of a post shows those."""
+    listed = {str(link.get("url")): str(link.get("expanded_url") or "") for link in post.get("expanded_links") or []}
+    return {link for link in (*_TCO_LINK_RE.findall(post.get("text") or ""), *listed)
+            if _TCO_LINK_RE.fullmatch(link) and not _POST_LINK_RE.search(listed.get(link, ""))}
+
+
+def _keeps_words(fresh: dict, other: dict) -> bool:
+    """True when ``fresh`` says what the post says now, False when ``other``
+    has the same words in a fuller or verified copy. X's current answer
+    decides, unless X marked it cut off and ``other`` goes on from there."""
+    if not (fresh.get("text") or "").strip():
+        return False
+    if fresh.get("text_completeness") == "truncated":
+        return not _continues(fresh, other)
+    new, old = (_LEADING_HANDLES_RE.sub("", x_fulltext.normalize(p.get("text") or "")) for p in (fresh, other))
+    return new != old or fresh.get("text_completeness") == "complete" or bool(
+        _TCO_LINK_RE.search(fresh.get("text") or "") and _own_links(fresh) - _own_links(other)) or bool(
+        {link for link in _own_links(other) if link in (other.get("text") or "")} - _own_links(fresh))
+
+
+_EMPTY_POST = {"text": "", "text_completeness": "unknown", "text_completeness_reason": "", "capture_provider": "unknown",
+               "providers": [], "provider_status": {}, "author": {}, "media": [], "engagement": {}, "expanded_links": []}
+
+
+def _whole(post: dict) -> dict:
+    """A copy with every field a merge reads; an old sidecar can lack some."""
+    out = copy.deepcopy(post)
+    for key, empty in _EMPTY_POST.items():
+        if not isinstance(out.get(key), type(empty)):
+            out[key] = copy.deepcopy(empty)
+    return out
+
+
+def _over(fresh: dict, other: dict) -> dict:
+    """``fresh``, X's answer now, completed by another record of the same
+    post: an earlier save, or FxTwitter's answer (which can be minutes old).
+
+    The answers that are left since 2026-12-18 are thin. The embed lists no
+    counts, files or parent, a link that did not answer hides a video or a
+    quote, and an FxTwitter answer can lack fields. So nothing missing from
+    ``fresh`` is taken as gone: every field it has wins, every field it lacks
+    is filled. Only the words and the links in them can shrink (an edit)."""
+    fresh, other = _whole(fresh), _whole(other)
+    new_quote, old_quote = fresh.pop("quote", None), other.pop("quote", None)
+    out = x_evidence.merge(fresh, other)
+    mine = _keeps_words(fresh, other)
     for key in _TEXT_KEYS:
-        out[key] = copy.deepcopy(words.get(key))
-    # A link the author edited out goes; links appended to the words are X's.
-    out["expanded_links"] = [
-        link for link in x_evidence.union(fresh.get("expanded_links") or [], saved.get("expanded_links") or [])
-        if new == old or words is saved or link in (fresh.get("expanded_links") or [])
-        or str(link.get("url")) in (fresh.get("text") or "")]
+        out[key] = copy.deepcopy((fresh if mine else other).get(key))
+    links = x_evidence.union(fresh.get("expanded_links") or [], other.get("expanded_links") or [])
+    if mine and x_fulltext.normalize(fresh["text"]) != x_fulltext.normalize(other.get("text") or "") or (
+            mine and _own_links(fresh) != _own_links(other)):
+        # An edit: what the old words and links carried goes with them.
+        links = [link for link in links if link in (fresh.get("expanded_links") or [])
+                 or str(link.get("url")) in fresh["text"]]
+        for key in ("entities", "raw_text"):
+            out[key] = copy.deepcopy(fresh.get(key) or {})
+    out["expanded_links"] = links
     for key, value in (fresh.get("engagement") or {}).items():
         if value is not None:
             out["engagement"][key] = value
-    held = [[m for m in p.get("media") or [] if m.get("url")] or (p.get("media") or []) for p in (fresh, saved)]
-    # An entry with a file address beats any number of nameless ones.
-    out["media"] = copy.deepcopy(max(held, key=lambda media: (any(m.get("url") for m in media), len(media))))
+    out["media"] = x_evidence.combine_media(fresh.get("media") or [], other.get("media") or [])
     out["media_status"] = "captured" if out["media"] else fresh.get("media_status")
-    new_quote, old_quote = fresh.get("quote"), saved.get("quote")
-    if isinstance(new_quote, dict) and isinstance(old_quote, dict):
-        same = str(new_quote.get("id")) == str(old_quote.get("id"))
-        out["quote"] = _with_saved_evidence(new_quote, old_quote) if same else copy.deepcopy(new_quote)
-        out["quote_status"] = (fresh if not same or out["quote"].get("text") == new_quote.get("text")
-                               else saved).get("quote_status")
-    out["created_at"] = saved.get("created_at") or fresh.get("created_at")
-    if not fresh.get("missing_parent"):
-        out["missing_parent"] = copy.deepcopy(saved.get("missing_parent"))
-    out["providers"] = x_evidence.union(saved.get("providers") or [], fresh.get("providers") or [])
+    if (isinstance(new_quote, dict) and isinstance(old_quote, dict)
+            and str(new_quote.get("id")) == str(old_quote.get("id"))):
+        out["quote"] = _over(new_quote, old_quote)
+    else:
+        quote = new_quote if isinstance(new_quote, dict) else old_quote
+        out["quote"] = _whole(quote) if isinstance(quote, dict) else None
+    out["quote_status"] = x_evidence.quote_status(out["quote"])
+    out["missing_parent"] = copy.deepcopy(fresh.get("missing_parent") or other.get("missing_parent"))
+    out["provider_status"] = {**(other.get("provider_status") or {}), **(fresh.get("provider_status") or {})}
     return out
 
 
@@ -1713,8 +1758,10 @@ def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
     it continues the fresh words (a post X cut short this time), or has the
     same words already marked complete. None when the fresh copy stands (an
     edited post takes its new words)."""
-    if x_evidence.from_embed(fresh):
-        merged = _with_saved_evidence(fresh, saved)
+    if fresh.get("providers") and not x_evidence.from_lookup(fresh):
+        merged = _over(fresh, saved)
+        merged["created_at"] = saved.get("created_at") or fresh.get("created_at")
+        merged["providers"] = x_evidence.union(saved.get("providers") or [], fresh.get("providers") or [])
         kept = [key for key in merged if key not in ("providers", "provider_status")
                 and merged[key] != fresh.get(key)]
         return merged if kept else None
@@ -1769,10 +1816,11 @@ def keep_fuller(result: dict, saved: dict | None) -> dict:
     ids = sorted(fresh, key=int)
     root = fresh[ids[0]]
     stop = root.get("missing_parent") if isinstance(root.get("missing_parent"), dict) else {}
-    # X's embed never names a parent, and a post never gets a different one, so
-    # a first post with no known parent says nothing about the earlier posts.
-    keep_earlier = (x_evidence.from_embed(root) and not root.get("in_reply_to_id")) or (
-        stop.get("reason") in _KEEP_EARLIER_ON and not stop.get("gone"))
+    # A post never gets a different parent. After X's embed, which names none,
+    # only a gone post or another author's says the earlier posts don't belong.
+    keep_earlier = not stop.get("gone") and (
+        stop.get("reason") in _KEEP_EARLIER_ON
+        or (x_evidence.from_embed(root) and stop.get("reason") != "outside same-author scope"))
     checked = bool(meta.get("later_posts_checked"))
     merged, changed = dict(fresh), False
     for raw in old_posts:
