@@ -5,6 +5,7 @@ import subprocess
 import pytest
 import index as index_mod
 import server
+from uoink_reliability import TranscriptEntry
 from tests.test_dashboard_media_detail_truth import NODE_DASHBOARD_HARNESS
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -44,8 +45,29 @@ def test_outside_path_is_rejected_before_metadata(item,tmp_path,monkeypatch):
     assert code in (400,403) and data['ok'] is False
     assert observed==[]
 
+def test_a_long_video_opens_with_its_transcript_and_screenshots(item):
+    """Two hours at an ordinary speaking pace, as the capture writes it: every
+    word timed, every line linked. That file is about 3 MB."""
+    path,register,request=item
+    pace,line=60/150,6
+    entries=[]
+    for first in range(0,2*60*150,line):
+        words=[{'word':'thread','start':round(n*pace,3),'end':round((n+1)*pace,3)} for n in range(first,first+line)]
+        entries.append(TranscriptEntry(words[0]['start'],words[-1]['end'],' '.join(w['word'] for w in words),words))
+    saved={'video_id':'saved-media','url':'https://www.youtube.com/watch?v=abcdef12345','title':'A long talk','duration_seconds':7200,
+           'screenshots':[{'path':f'screenshots/{n:04d}.jpg','timestamp_seconds':n*36} for n in range(200)]}
+    saved['transcript']=server._transcript_entries_with_links(saved,entries)
+    path.write_text(json.dumps(saved,ensure_ascii=False,indent=2),encoding='utf8')
+    assert path.stat().st_size>2*1024*1024
+    code,data=request()
+    assert code==200,data
+    lines=data['details']['transcript']
+    assert len(lines)==3000 and lines[-1]['end']==7200 and lines[-1]['text']==entries[-1][2]
+    assert len(data['details']['screenshots'])==200
+
 def test_read_bound_is_bytes_when_file_grows(item,monkeypatch):
     path,register,request=item
+    monkeypatch.setattr(server,'MAX_SIDECAR_BYTES',2*1024*1024)
     big=json.dumps({'title':'\u20ac'*800000},ensure_ascii=False).encode('utf8')
     assert len(big)>server.MAX_SIDECAR_BYTES and len(big.decode('utf8'))<server.MAX_SIDECAR_BYTES
     original = server.open_regular
