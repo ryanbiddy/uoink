@@ -320,6 +320,8 @@ def read_pasted_feed(url: str, *, limit: int, **open_options) -> dict:
     except (ET.ParseError, OSError, http.client.HTTPException) as exc:
         raise ValueError("Couldn't read the podcast feed. Check its address and try again.") from exc
     except source_subscriptions.ServiceError as exc:
+        if isinstance(exc, ValueError):
+            raise  # page_extractor.LinkRefused keeps the rule's code
         raise ValueError(str(exc)) from exc
 
 

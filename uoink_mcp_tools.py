@@ -4071,7 +4071,7 @@ def sources_call(tool_name: str, args: Any, *, transport: str = "registry",
             if url:
                 _b()._feed_link_rules(url, link_actor)
         except _pe.LinkRefused as exc:
-            return mod.error_envelope("unsupported_source", str(exc), details={"reason": exc.result["code"]})
+            return mod.error_envelope(exc.code if exc.by_site_rule else "unsupported_source", str(exc))
     try:
         context = _sources_context(transport)
         result = fn(context, dict(args))

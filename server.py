@@ -16682,10 +16682,7 @@ def _fetch_podcast_feed(url, headers):
     """A scheduled or manual check of a followed show. The block list applies
     each time, so blocking a site also stops the feeds already followed there."""
     rules = page_extractor.LinkRules(_get_index(), actor=page_extractor.ACTOR_USER)
-    try:
-        rules.check(url)
-    except page_extractor.LinkRefused as exc:
-        raise source_subscriptions.ServiceError(exc.result["code"], str(exc)) from exc
+    rules.check(url)
     return source_subscriptions.default_http_fetch(
         url, headers, podcast_limit=source_subscriptions.PODCAST_ENTRIES_PER_POLL, **rules.fetch_options)
 
@@ -24849,7 +24846,7 @@ class Handler(BaseHTTPRequestHandler):
             result = _follow_podcast_link(feed_url, poll_interval_min=interval, auto_ingest=auto_ingest,
                                           display_name=body.get("display_name"), actor=self._page_capture_actor())
         except page_extractor.LinkRefused as e:
-            return self._send_json(403, e.result)
+            return self._send_json(403 if e.by_site_rule else 400, e.result)
         except ValueError as e:
             return self._send_json(400, {"ok": False, "error": str(e)})
         except Exception as e:
@@ -24932,8 +24929,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             log.exception("/podcasts/feeds/poll failed")
             return self._send_json(500, {"ok": False, "error": str(e)})
-        status = 200 if result.get("ok") else 400
-        return self._send_json(status, result)
+        refused = result.get("error_code") in page_extractor.SITE_RULE_CODES
+        return self._send_json(200 if result.get("ok") else 403 if refused else 400, result)
 
     def _handle_podcast_storage(self):
         global _podcast_storage_scan
@@ -25162,6 +25159,8 @@ class Handler(BaseHTTPRequestHandler):
         except suggestions.SuggestionError as exc:
             status = 404 if exc.code == "not_found" else 502 if exc.code == "fetch_failed" else 422
             return self._send_json(status, {"ok": False, "error": str(exc)})
+        except page_extractor.LinkRefused as exc:
+            return self._send_json(403 if exc.by_site_rule else 400, exc.result)
         except ValueError as exc:
             return self._send_json(400, {"ok": False, "error": str(exc)})
         except Exception:
@@ -27667,6 +27666,7 @@ class Handler(BaseHTTPRequestHandler):
             "unsupported_source": 400, "not_found": 404, "source_archived": 409,
             "stale_revision": 409, "stale_cursor": 409, "idempotency_conflict": 409,
             "user_intent_required": 403, "invalid_user_intent": 403,
+            **dict.fromkeys(page_extractor.SITE_RULE_CODES, 403),
             "rate_limited": 429, "storage_busy": 503, "service_unavailable": 503,
         }.get(code, 500)
 
@@ -29835,9 +29835,10 @@ class Handler(BaseHTTPRequestHandler):
                                        "caption_kind": kind, "comments": _light_comments(metadata),
                                        "long_video_mode": "agent_light"}
         except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
+            if getattr(e, "by_site_rule", False):  # a redirect to a refused site
+                return self._send_json(403, {**e.result, "url": canonical, "platform": platform})
             return self._send_json(400, {
                 "ok": False, "error": f"URL refused or unreachable: {e}",
-                **({"code": e.code} if getattr(e, "code", None) in page_extractor.SITE_RULE_CODES else {}),
                 **source_subscriptions.capture_network_facts(e), "url": canonical, "platform": platform})
         except subprocess.CalledProcessError as e:
             detail = friendly_error(e) if callable(globals().get(

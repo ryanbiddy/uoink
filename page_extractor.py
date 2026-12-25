@@ -1105,11 +1105,11 @@ SITE_RULE_CODES = ("host_blocked", "host_not_allowed", "port_not_allowed")
 _LINK_RULES = contextvars.ContextVar("uoink_link_rules", default=None)
 
 
-class LinkRefused(ValueError):
-    """The site rules refuse a link. result is the reply to send."""
+class LinkRefused(ValueError, source_subscriptions.ServiceError):
+    """The site rules refuse a link or its redirect. result is the reply to send."""
 
     def __init__(self, result: dict):
-        super().__init__(result["error"])
+        source_subscriptions.ServiceError.__init__(self, result["code"], result["error"])
         self.result = result
         self.by_site_rule = result["code"] in SITE_RULE_CODES  # otherwise the address itself is unusable
 
@@ -1132,15 +1132,10 @@ class LinkRules:
         if refusal:
             raise LinkRefused(refusal)
 
-    def _check_redirect(self, target: str) -> None:
-        refusal = self.policy.admit(target)
-        if refusal:
-            raise source_subscriptions.ServiceError(refusal["code"], refusal["error"])
-
     @property
     def fetch_options(self) -> dict:
         """Keyword arguments for source_subscriptions.public_http_open."""
-        return {"check_public_redirect": self._check_redirect,
+        return {"check_public_redirect": self.check,
                 "check_addresses": None if self.policy.granted_by_caller else self.policy.address_check}
 
     @contextlib.contextmanager
