@@ -25,7 +25,7 @@ from provenance import well_formed
 from tests.test_reddit_extractor import RAW
 from tests.test_shelf_hand_set import helper  # noqa: F401
 from tests.test_title_safe_names import _fake_media, library  # noqa: F401
-from tests.test_x_agent_threads import net  # noqa: F401
+from tests.test_x_agent_threads import net, x_items  # noqa: F401
 
 HALF = "Low tide \ud83d at noon"
 FIXED = "Low tide \ufffd at noon"
@@ -35,7 +35,7 @@ WAVE = "\U0001F30A"
 def saved_files(row):
     """The files must be valid UTF-8 and carry the repaired words."""
     texts = [Path(row[key]).read_text(encoding="utf-8") for key in ("corpus_path", "sidecar_path")]
-    assert all("Low tide" in text and "\\ud83d" not in text for text in texts), texts
+    assert all(FIXED in text or json.dumps(FIXED)[1:-1] in text for text in texts), texts
     return json.loads(texts[1])
 
 
@@ -68,6 +68,25 @@ def test_video(library, helper, monkeypatch, capsys, detail):  # noqa: F811
     saved_files(row)
 
 
+def test_video_comments(tmp_path, monkeypatch):
+    folder = tmp_path / "clip"
+    folder.mkdir()
+    (folder / "clip.md").write_text(f"# Clip\n\n{server.COMMENTS_START_MARK}\nLoading\n{server.COMMENTS_END_MARK}\n", encoding="utf-8")
+    (folder / "clip.json").write_text(json.dumps({"comments": []}), encoding="utf-8")
+
+    def fetch(cmd, **kwargs):
+        (folder / "abcdefghijk_yoink_comments.info.json").write_text(json.dumps({
+            "comments": [{"id": "c1", "text": HALF, "author": HALF, "like_count": 3}]}), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    monkeypatch.setattr(server, "_run_subprocess", fetch)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path)
+    monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url: url)
+    server._comments_worker("https://www.youtube.com/watch?v=abcdefghijk", folder, folder / "clip.md")
+    saved = json.loads((folder / "clip.json").read_text(encoding="utf-8"))
+    assert saved["comments_status"] == "fetched" and saved["comments"][0]["text"] == FIXED
+    assert FIXED in (folder / "clip.md").read_text(encoding="utf-8")
+
+
 def test_playlist_listing(library, monkeypatch):  # noqa: F811
     monkeypatch.setattr(server, "_run_subprocess", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps({
         "title": HALF, "entries": [{"id": "abcdefghij1", "title": HALF}, {"id": "abcdefghij2", "title": "Dawn"}]}), ""))
@@ -84,12 +103,38 @@ def test_list_from_another_site(monkeypatch):
     assert list_imports.http_get_json("https://hn.algolia.com/api/v1/items/1") == {"title": FIXED}
 
 
+def test_a_staged_saves_list(tmp_path):
+    source = list_imports.SOURCE_WATCH_LATER
+    link = "https://www.youtube.com/watch?v="
+    staged = list_imports.stage_saves(tmp_path, source, [{"url": link + "abcdefghijk", "title": HALF, "folder": HALF}],
+                                      filename=f"{HALF}-videos.csv", folder=HALF)
+    list_imports.append_stage_items(tmp_path, staged["url"], source, [{"url": link + "abcdefghij2", "title": HALF}],
+                                    folder=HALF)
+    text = next(tmp_path.rglob("*.json")).read_text(encoding="utf-8")
+    assert staged["count"] == 1 and "abcdefghij2" in text and "\ufffd" in text
+
+
+def test_an_upload_cut_inside_an_emoji_gets_it_back(tmp_path):
+    rows = f"folder,video id\nTides {WAVE[0]},abcdefghijk\nLow \ud83d,abcdefghij2\n"
+    wide = rows.encode("utf-16-le", "surrogatepass")
+    cut = rows.index(WAVE) * 2 + 2  # between the two halves
+    first, rest = (part.decode("utf-16-le", "surrogatepass") for part in (wide[:cut], wide[cut:]))
+    assert first.endswith("\ud83c") and rest.startswith("\udf0a")
+    upload = list_imports.append_upload_chunk(tmp_path, first)
+    list_imports.finish_upload(tmp_path, rest, upload["upload_id"], filename="saves.csv")
+    stage = next(p for p in tmp_path.rglob("*.json")).read_text(encoding="utf-8")
+    assert f"Tides {WAVE}" in stage and "Low \ufffd" in stage
+
+
 def test_x_post_and_a_repeat_save(net, helper):  # noqa: F811
     post = "2131393448515105075"
     net["syndication"][post] = {"id_str": post, "text": HALF, "user": {"screen_name": "h", "name": HALF}}
+    ids = set()
     for _ in range(2):
         saved = tools.call_tool("uoink_x", {"url": f"https://x.com/h/status/{post}"})
         assert saved["ok"], saved
+        ids.add(saved["item_id"])
+    assert len(ids) == len(x_items(helper)) == 1
     saved_files(helper.get_yoink(saved["item_id"]))
 
 

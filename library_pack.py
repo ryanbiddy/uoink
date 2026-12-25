@@ -358,11 +358,15 @@ def _saved_facts(row, sidecar, reader):
     published = next((day for value in (row.get("published_day"), sidecar.get("published_at"),
                                         sidecar.get("upload_date"))
                       if isinstance(value, str) and (day := published_day(value))), None)
-    views = sidecar.get("view_count")
+    meta = lookup._object(row.get("metadata_json"))
+    views = next((v for v in (sidecar.get("view_count"), meta.get("view_count")) if type(v) is int and v >= 0), None)
     saved = row.get("yoinked_at")
-    return {"channel": text(row.get("channel")) or text(row.get("author")),
-            "published": published or published_day_from_metadata(row.get("metadata_json")),
-            "views_when_saved": views if type(views) is int and views >= 0 else None,
+    # An older save can hold these in only one of its records.
+    channel = next((name for record in (row, sidecar, meta) for key in ("channel", "author")
+                    if (name := text(record.get(key)))), None)
+    return {"channel": channel,
+            "published": published or published_day_from_metadata(meta),
+            "views_when_saved": views,
             "saved": published_day(saved[:10]) if isinstance(saved, str) else None}
 
 

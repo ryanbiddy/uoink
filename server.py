@@ -8952,7 +8952,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
             _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
             _start_hook_after_comments()
             return
-        info = json.loads(info_files[0].read_text(encoding="utf-8"))
+        info = well_formed(json.loads(info_files[0].read_text(encoding="utf-8")))
         raw_comments = info.get("comments") or []
         if not raw_comments:
             _replace_comments_section(yoink_path,

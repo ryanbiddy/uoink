@@ -108,6 +108,26 @@ def test_flat_export_says_who_when_and_how_many_views(pack, library, tmp_path):
     assert next(i for i in packed["items"] if i["item_id"] == "abcdefghijk")["views_when_saved"] == 4052
 
 
+def test_flat_export_finds_facts_in_any_record_and_skips_odd_ones(pack, library, tmp_path):
+    _, _, db = library
+    _, old = video(library)
+    held = json.loads(old.read_text(encoding="utf-8"))
+    old.write_text(json.dumps({**held, "channel": "Stored", "published_at": "9999-12-31T23:59:00-08:00"}),
+                   encoding="utf-8")
+    _, odd = video(library, "zyxwvutsrqp")
+    odd.write_text(json.dumps({**held, "channel": ["x"], "author": 7, "view_count": True, "published_at": {},
+                               "upload_date": 20260304}), encoding="utf-8")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL")
+        db._conn.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json,'$.view_count',132) "
+                         "WHERE video_id='abcdefghijk'")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "flat", flat=True)
+    assert result["ok"] and result["exported_count"] == 2
+    facts = {item["item_id"]: (item["channel"], item["published"], item["views_when_saved"])
+             for item in result["items"]}
+    assert facts == {"abcdefghijk": ("Stored", None, 132), "zyxwvutsrqp": (None, None, None)}
+
+
 def test_pack_refuses_existing_output_and_invalid_budget(pack, library, tmp_path):
     video(library)
     output = tmp_path / "existing"

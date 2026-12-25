@@ -393,7 +393,7 @@ def parse_save_items(source: str, values: Iterable[Any]) -> list[dict]:
     out = _SaveItems()
     seen: set[str] = set()
     for value in values:
-        item = _save_item(source, value)
+        item = _save_item(source, well_formed(value))
         if not item or item["item_key"] in seen:
             continue
         if len(out) == SAVES_STAGE_MAX:
@@ -551,6 +551,7 @@ def stage_saves(data_root: Path, source: str, items: list[dict], *, filename=Non
     """Atomically stage a bounded list; keep the newest 20 lists. ``folder``
     (an X bookmark folder) or a Takeout playlist file name becomes each
     item's shelf unless the item names its own."""
+    filename, folder = well_formed([filename, folder])
     parsed = parse_save_items(source, items)
     if not parsed:
         raise ImportListError("Found nothing to import in that file.", "empty_file")
@@ -578,7 +579,7 @@ def append_stage_items(data_root: Path, token: str, source: str, items: Iterable
         if source != data["source"]:
             raise ImportListError("source must match the staged saves list.", "invalid_items")
         parsed = parse_save_items(source, items)
-        _default_folder(parsed, folder_name(folder))
+        _default_folder(parsed, folder_name(well_formed(folder)))
         merged = list(data["items"])
         seen = {item["item_key"] for item in merged}
         truncated = bool(data.get("truncated") or getattr(items, "truncated", False) or parsed.truncated)
@@ -609,7 +610,9 @@ def append_upload_chunk(data_root: Path, text: str, upload_id=None) -> dict:
     """Append UTF-8 text to a bounded upload, keeping at most five parts."""
     if not isinstance(text, str):
         raise ImportListError("csv_text must be a string.", "invalid_items")
-    chunk = text.encode("utf-8")
+    # A client can cut a chunk inside an emoji. Keep both halves as sent, so
+    # they join again when the upload is read (well_formed in stage_saves_text).
+    chunk = text.encode("utf-8", "surrogatepass")
     new = upload_id is None
     if new:
         upload_id = secrets.token_hex(8)
@@ -649,7 +652,7 @@ def finish_upload(data_root: Path, text: str, upload_id=None, *, source=None, fi
         path = _upload_part_path(data_root, upload_id)
         with _stage_lock:
             try:
-                if path.stat().st_size + len(text.encode("utf-8")) > SAVES_FILE_MAX_BYTES:
+                if path.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > SAVES_FILE_MAX_BYTES:
                     raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
                 with path.open("rb") as stream:
                     prefix = stream.read(SAVES_FILE_MAX_BYTES + 1)
@@ -657,13 +660,14 @@ def finish_upload(data_root: Path, text: str, upload_id=None, *, source=None, fi
                 raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
             finally:
                 path.unlink(missing_ok=True)
-        text = prefix.decode("utf-8") + text
+        text = prefix.decode("utf-8", "surrogatepass") + text
     return stage_saves_text(data_root, text, source=source, filename=filename)
 
 
 def stage_saves_text(data_root: Path, text: str, source=None, filename=None) -> dict:
     if not isinstance(text, str):
         raise ImportListError("csv_text must be a string.", "invalid_items")
+    text = well_formed(text)
     if len(text.encode("utf-8")) > SAVES_FILE_MAX_BYTES:
         raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
     if source is None:
