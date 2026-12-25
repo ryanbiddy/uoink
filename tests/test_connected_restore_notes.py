@@ -13,6 +13,7 @@ import pytest
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
 from test_connected_restore import OTHER, Released, meet, run_as
 from test_connected_transport import A, B, linked  # noqa: F401
+from uoink_core import connected_store
 from uoink_core.connected_store import Catalog
 
 # The other computer, the restored computer before its restore, and after it.
@@ -95,3 +96,30 @@ def test_changing_the_note_again_brings_both_back_together(machines, linked, tmp
         VIDEO, "change_note", {"id": note, "text": "third wording"})
     meet(other, restored)
     assert notes(other) == notes(restored) == ["third wording"]
+
+
+def test_after_a_restore_a_clock_that_is_behind_loses_no_newer_note(
+        machines, linked, tmp_path, monkeypatch):  # noqa: F811
+    """The first change can be skipped, as in 3.21.0. The newer note stays and later changes arrive."""
+    other, restored, _proxy = linked
+    capture(machines[0])
+    link = other.manage("invite", {"kind": "computer"})["link"]
+    restored.manage("join", {"link": link, "confirm": True})
+    meet(other, restored)
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    machines[1].idx._conn.backup(backup)
+    restored.catalog.edit(VIDEO, "note", "written after the backup")
+    meet(other, restored)
+    backup.backup(machines[1].idx._conn)
+    backup.close()
+    run_as(restored, Catalog)
+
+    past = connected_store._now() - 86_400_000
+    monkeypatch.setattr(connected_store, "_now", lambda: past)
+    restored.catalog.edit(VIDEO, "note", "first after the restore")
+    meet(other, restored)
+    restored.catalog.edit(VIDEO, "note", "second after the restore")
+    meet(other, restored)
+    assert "written after the backup" in notes(other)
+    assert "second after the restore" in notes(other)
+    assert {"first after the restore", "second after the restore"} <= set(notes(restored))

@@ -162,8 +162,9 @@ and starts a new pairing. The archive can include edits from both computers.
 
 You can put an older `index.db` back on a paired computer without pairing again.
 Changes made after the restore reach the other computer, even if it still runs
-3.21.0. Uoink numbers each change from the computer's clock, so a new change
-always comes after the ones the other computer has already read.
+3.21.0, as long as the restored computer's clock is right. Uoink numbers each
+change from that clock, so a new change comes after the ones the other computer
+has already read.
 
 The two computers can still show different versions of what you changed on the
 restored computer after the backup was made. The other computer keeps the later
@@ -174,10 +175,18 @@ on either computer.
 
 If the restored computer made changes after the restore with 3.21.0 or with a
 clock that was behind, the other computer may have skipped them. They stay on
-the restored computer. Make the change again, or disconnect both computers and
-pair again. Uoink doesn't send the restored history again on its own, because an
-older note could then replace a newer one on both computers. The rule for which
-version should win after a restore is still to be decided.
+the restored computer. Make the change again there. Don't disconnect to fix
+this: disconnecting removes the connected notes on both computers, and Uoink
+can't import the file it saves them to. Uoink doesn't send the restored history
+again on its own, because an older note could then replace a newer one on both
+computers. The rule for which version should win after a restore is still to be
+decided.
+
+There is one exception. Sharing checks this library for changes about every 90
+seconds while it's on. If the backup was made before Uoink had checked your last
+transcript, shelf or pin change, the restored computer sends that change as if
+you had just made it, and it can replace a later one on the other computer.
+Let the computers finish an update before you make a backup.
 
 - An older backup doesn't count as a delete. The other computer keeps copies and
   edits that the backup doesn't have. They don't return to the restored computer.
