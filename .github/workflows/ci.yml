@@ -343,7 +343,12 @@ jobs:
       - name: Run the OpenRouter cookbook tests (offline, no key)
         shell: bash
         run: |
+          set -o pipefail  # Without it, tee would hide a failing test.
           python -m unittest discover -s cookbook/openrouter/tests -v 2>&1 | tee "$RUNNER_TEMP/cookbook.log"
+          # Python 3.11 calls a run that found no tests a success.
+          if ! grep -q "^Ran [1-9]" "$RUNNER_TEMP/cookbook.log"; then
+            echo "No cookbook test ran"; exit 1
+          fi
           # Linux has everything the tests need, so a skip there means a broken setup.
           if [ "$RUNNER_OS" = Linux ] && grep -q "^OK (skipped" "$RUNNER_TEMP/cookbook.log"; then
             echo "A cookbook test was skipped on Linux"; exit 1
