@@ -57,7 +57,9 @@ def net(monkeypatch, helper):  # noqa: F811
                    **THREAD["syndication"]}
     fx = {LONG["tweet_id"]: LONG["fxtwitter_status"], **THREAD["fxtwitter_posts"]}
     state = {"calls": [], "syndication": syndication, "fx": fx, "on_syndication": None,
-             "thread_ids": list(THREAD["ids"]), "thread_extra": [], "thread_body": None}
+             "thread_ids": list(THREAD["ids"]), "thread_extra": [], "thread_body": None,
+             # X's embed answers by post id, and where each t.co link points.
+             "embed": {}, "short": {}}
 
     def urlopen(request, timeout=None, **_kwargs):
         url = request.full_url
@@ -87,6 +89,20 @@ def net(monkeypatch, helper):  # noqa: F811
                 body["thread"] += state["thread_extra"]
                 body["author"] = state["fx"][post_id]["author"]
             return _Resp(body)
+        if url.startswith(x_extractor.OEMBED_URL):
+            link = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["url"][0]
+            answer = state["embed"].get(link.rsplit("/", 1)[-1])
+            if answer is None:
+                raise urllib.error.HTTPError(url, 404, "fixture", {}, None)
+            if isinstance(answer, BaseException):
+                raise answer
+            return _Resp(answer)
+        if url.startswith("https://t.co/"):
+            target = state["short"].get(url)
+            if isinstance(target, BaseException):
+                raise target
+            raise urllib.error.HTTPError(url, 301 if target else 404, "fixture",
+                                         {"Location": target} if target else {}, None)
         pytest.fail(f"unexpected request {url}")
     monkeypatch.setattr(x_extractor, "_urlopen", urlopen)
     switch(state, False)

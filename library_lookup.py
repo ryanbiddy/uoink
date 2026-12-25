@@ -374,16 +374,21 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                          text_cut_off=None, notice=None)
         if row["source_type"] == "x_thread":
             import x_extractor
+            from uoink_core import x_evidence
             posts = _object(metadata.get("x_capture")).get("posts") or []
             reply.update(tweets_captured=len(posts), posts_saved=metadata.get("posts_saved", len(posts)),
                          text_cut_off=metadata.get("text_cut_off"), cut_off_reason=metadata.get("cut_off_reason"),
                          later_posts_checked=bool(metadata.get("later_posts_checked")))
             last = posts[-1] if posts and isinstance(posts[-1], dict) else {}
+            shared = next((post for post in posts if isinstance(post, dict)
+                           and post.get("id") == x_extractor.tweet_id_from_url(url)), last)
             reply["notice"] = x_extractor.cut_off_notice(
                 reply["cut_off_reason"], fxtwitter=bool(metadata.get("fxtwitter_thread")),
                 fxtwitter_thread=metadata.get("fxtwitter_thread"), later_posts_checked=reply["later_posts_checked"],
                 may_have_later=last.get("id") == x_extractor.tweet_id_from_url(url) and
-                _object(last.get("engagement")).get("replies") != 0)
+                _object(last.get("engagement")).get("replies") != 0,
+                embed="only" if x_evidence.embed_only(shared) else None,
+                links_unread=shared.get("media_status") == "unread links")
     if generic:
         reply.update(mode="generic", platform=side.get("platform"), host=side.get("host"),
                      transcript_segments=len(side.get("transcript") or []), has_thumbnail=bool(side.get("thumbnail_url")))

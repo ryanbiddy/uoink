@@ -35,6 +35,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- X saves work again. X closed its public post lookup to apps on December 18, 2026, so
+  every text and video save of an X post failed with "X returned HTTP 403." Uoink now
+  falls back to X's own embed of the post for the words, author, time and quoted post,
+  and yt-dlp's normal lookup for the video. The embed holds one post, so the save says
+  when the rest of a thread is missing. Saving an old link again keeps the fuller saved
+  post, and says so when X shows different words now.
+- A deleted, protected or suspended X post returns `not_found` instead of `fetch_failed`.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.

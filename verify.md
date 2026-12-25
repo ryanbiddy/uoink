@@ -125,6 +125,9 @@ the example.
   The shelf lookup returned `saved: false`, `items: []`. The post fetch
   failed before video capture. No video or transcript was verified.
   A text save with `partial: true` would also leave video unproven.
+  With the X embed fallback and yt-dlp's default X lookup, the same link saves
+  its post and its 26-second video (`ok: true`, `partial: false`). That run was
+  a light save without `--full`, on Windows only.
 - On unchanged `034d5108`, Windows Python 3.13 in a virtual environment
   gave `4 failed, 14118 passed, 248 skipped, 1 xfailed`. The helper PID
   differed from the launcher PID, two `whole_helper_relaunch` checks failed

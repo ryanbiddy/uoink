@@ -223,7 +223,8 @@ def shape(payload, provider="syndication"):
     if isinstance(note_text, str) and len(note_text) > len(text):
         text = note_text.strip()
     truncated = bool(payload.get("truncated") or (note and not note_text))
-    truncated = truncated or _ends_with_ellipsis(text)
+    # X's embed carries its own mark (x_embed.parse): an author can end on dots.
+    truncated = truncated or (provider != "X embed" and _ends_with_ellipsis(text))
     completeness = "truncated" if truncated else (
         "complete" if provider == "FxTwitter" and (isinstance(payload.get("text"), str) or raw_text) else "unknown")
     reason = ("response marks omitted text" if payload.get("truncated") or (note and not note_text)
@@ -329,6 +330,29 @@ def merge(left, right):
     return out
 
 
+def _sources(post):
+    providers = post.get("providers") if isinstance(post, dict) else None
+    return {p for p in providers if isinstance(p, str)} if isinstance(providers, list) else set()
+
+
+def from_lookup(post):
+    """True for a post X's full public lookup answered for."""
+    return "syndication" in _sources(post)
+
+
+def from_embed(post):
+    """True for a post that came through X's embed (x_embed), whatever
+    completed it later. Something missing from it says nothing about the post."""
+    sources = _sources(post)
+    return "X embed" in sources and "syndication" not in sources
+
+
+def embed_only(post):
+    """True for a post known only from X's embed: one post, with no word on
+    its parent, its counts or its media files."""
+    return from_embed(post) and "FxTwitter" not in _sources(post)
+
+
 def expanded_text(post):
     links = {}
     for link in post["expanded_links"]:
@@ -362,7 +386,10 @@ def disclosures(post):
             notes.append(f"Quoted post {_one_line(quote['id'])} unavailable: {_one_line(quote['unavailable_reason'])}.")
     if not post["media"]:
         notes.append("Media availability is unknown.")
-    else:
+    kinds = sorted({str(m.get("type")) for m in post["media"] if not m.get("url")})
+    if kinds:
+        notes.append(f"X's embed says the post has a {' and a '.join(kinds)} but gives no file address.")
+    if any(m.get("url") for m in post["media"]):
         notes.append("Media URLs saved as descriptors. Media files were not downloaded by this capture.")
         if any(m["type"] == "photo" and m.get("alt_text") is None for m in post["media"]):
             notes.append("Some photo alt text is unavailable.")
@@ -373,6 +400,8 @@ def disclosures(post):
     unresolved = set(re.findall(r"https?://t\.co/[A-Za-z0-9]+", expanded_text(post)))
     if unresolved:
         notes.append("Some shortened links could not be expanded from the response.")
+    if embed_only(post):
+        notes.append("X's embed does not name earlier or later posts in the thread.")
     missing_metrics = [key for key, value in post["engagement"].items() if value is None]
     if missing_metrics:
         notes.append("Engagement unavailable: " + ", ".join(missing_metrics) + ".")
@@ -441,6 +470,8 @@ def capture(posts, scope=SCOPE):
     limits = (list(THREAD_LIMITS) if scope == THREAD_SCOPE else
               ["Only the shared post and earlier same-author posts are captured.",
                "Replies below the shared post and other authors' replies are outside this capture."])
+    if posts and embed_only(posts[0]):
+        limits.append("X's embed names no earlier posts, so any in the thread are missing.")
     return {"schema_version": 1, "scope": scope, "posts": [sanitize_urls(p) for p in posts],
             "limits": limits}
 
