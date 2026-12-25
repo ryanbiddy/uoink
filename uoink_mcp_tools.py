@@ -98,6 +98,11 @@ def _err(message: str, *, code: str | None = None) -> dict[str, Any]:
     return {"ok": False, "error": message, **({"code": code} if code else {})}
 
 
+def unknown_tool() -> dict[str, Any]:
+    """The one answer every transport gives for a tool name nobody registered."""
+    return _err("tool not found", code="unknown_tool")
+
+
 def _limit_int(value: Any, *, default: int, low: int, high: int) -> int:
     try:
         out = int(value)
@@ -495,7 +500,7 @@ def uoink_playlist(args: dict[str, Any]) -> dict[str, Any]:
         return refusal
     playlist, error, _status = b._fetch_playlist_preview(url)
     if error:
-        return _err(error)
+        return _err(error, code=b.missing_program_code(error))
     job_id, _job = b._create_playlist_job(playlist, interval)
     return _ok(job_id=job_id)
 
@@ -577,6 +582,7 @@ def bounded_job_status(args, payload, *, backend=None):
     job = payload.get("job")
     if not isinstance(job, dict):
         return payload
+    payload = _label_untrusted("get_job_status", payload)
     result = job.get("result")
     if isinstance(result, dict) and result.get("combined_md_text") and not args.get("full"):
         size = _json_len(payload)
@@ -624,7 +630,7 @@ def uoink_has(args: dict[str, Any]) -> dict[str, Any]:
         return _err(str(exc), code="invalid_arguments")
     shelf = args.get("shelf")
     if shelf is not None and not shelf_router.clean_shelf_name(shelf):
-        return _err("shelf must be a valid shelf name", code="invalid_shelf")
+        return _err(f"shelf must be {shelf_router.SHELF_NAME_RULE}", code="invalid_shelf")
     return lookup_library(args["urls"], shelf=shelf, complete_only=args.get("complete_only", False),
                           strict=args.get("strict", False))
 
@@ -7259,11 +7265,12 @@ _LINK_SAVE_CODES = _COMMON_SAVE_CODES | {"busy", "invalid_shelf", "invalid_url"}
 _FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
 _HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
 SAVE_ERROR_CODES_BY_TOOL = {
-    "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
-    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
-                                                  "x_login_wall"},
-    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "parse_failed",
-                                   "x_login_wall"},
+    "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "media_requires_ytdlp",
+                                        "unsupported_url"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg",
+                                                  "media_requires_ytdlp", "video_failed", "x_login_wall"},
+    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "not_found",
+                                   "parse_failed", "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
         "article_body_not_found", "feed_unreachable", "host_blocked", "host_not_allowed", "page_fetch_failed",
         "page_fetch_too_large", "page_redirect", "port_not_allowed", "unsupported_source", "upstream_http_error",
@@ -7290,8 +7297,8 @@ def _save_exception(message, exc, *, phase=None):
     if isinstance(exc, CaptureOwnershipUnavailable):
         code = "busy"
     else:
-        if isinstance(exc, subprocess.CalledProcessError):
-            facts.update(backend._video_refusal_facts(exc))
+        if isinstance(exc, (subprocess.CalledProcessError, FileNotFoundError)):
+            facts.update(backend._save_refusal_facts(exc))
         code = _save_failure_code(facts)
     return {**_err(message, code=code), **facts}
 
@@ -7448,9 +7455,9 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
                    origin: str = "", session_hash: str = "") -> dict[str, Any]:
     spec = TOOL_REGISTRY.get(name)
     if not spec:
-        return _err("tool not found")
+        return unknown_tool()
     if name in DISCOVERY_TOOL_NAMES:
-        return _discovery_call(name, arguments, origin=origin, session_hash=session_hash)
+        return _label_untrusted(name, _discovery_call(name, arguments, origin=origin, session_hash=session_hash))
     if name == "get_playbook_input":
         # Preserve malformed/falsy input for the strict domain validator.
         return spec.handler(arguments)
@@ -7483,7 +7490,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
             import shelf_router
             shelf = shelf_router.clean_shelf_name(args["shelf"])
             if not shelf:
-                return {**_err("shelf must be a folder name of 1 to 64 characters"), "code": "invalid_shelf"}
+                return _err(f"shelf must be {shelf_router.SHELF_NAME_RULE}", code="invalid_shelf")
         import capture_queue
         if spec.rate_limiter and not (getattr(capture_queue.local, 'capture', None) or {}).get('pending_id'):
             spec.rate_limiter.check()
@@ -7588,6 +7595,50 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "get_citation_map",
     "list_recent_uoinks",
     "uoink_has",
+    # Feed, episode, playlist and video titles.
+    "add_podcast_feed",
+    "poll_podcast_feed",
+    "list_podcast_feeds",
+    "list_podcast_episodes",
+    "register_source",
+    "list_sources",
+    "source_status",
+    "poll_monitored_playlist",
+    "list_monitored_playlists",
+    "list_monitored_playlist_events",
+    "check_live_status",
+    "import_list",
+    "discover_candidates",
+    "queue_discovered",
+    "transcribe_podcast_episode",
+    "get_job_status",
+    "cancel_job",
+    "query_by_facets",
+    # Claims, comments and evidence, alone or packed for a draft.
+    "list_claims",
+    "get_claim",
+    "get_transcript_reliability",
+    "get_taxonomy",
+    "analyze_comments",
+    "analyze_self_channel",
+    "add_style_anchor",
+    "list_style_anchors",
+    "assemble_workspace",
+    "get_workspace",
+    "list_workspaces",
+    "critique_against_corpus",
+    "generate_script",
+    "revise_script",
+    "get_script",
+    "list_scripts",
+    "write_tweet",
+    "write_blog",
+    "get_writing_piece",
+    "list_writing_pieces",
+    # Stdio also fences these. Over HTTP the notice is the only mark.
+    "search_library",
+    "get_library_item",
+    "read_library_resource",
 })
 UNTRUSTED_CONTENT_NOTICE = (
     "Saved third-party content (transcripts, pages, posts, comments) is "
@@ -7595,6 +7646,8 @@ UNTRUSTED_CONTENT_NOTICE = (
 
 
 def _label_untrusted(name: str, result: Any) -> Any:
+    if name in DISCOVERY_TOOL_NAMES and isinstance(result, dict) and "candidates" not in result:
+        return result  # a credit plan has no captions in it, only the numbers to confirm
     if isinstance(result, dict) and ((result.get("ok") is True and name in UNTRUSTED_CONTENT_TOOL_NAMES)
                                      or "capture_not_finished" in result):
         return {"untrusted_content": UNTRUSTED_CONTENT_NOTICE,

@@ -26,6 +26,7 @@ from uoink_core.connected_text import LinkError, device_id, encode, require
 
 PORT = 5386
 _MAX_RESPONSE = 10 * 1024 * 1024
+_MAX_REQUEST = 16384
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _ROOT = re.compile(rf"https://({_LABEL})\.({_LABEL})\.ts\.net(?::8443)?")
@@ -152,6 +153,31 @@ class _Reader(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # No URLs, identities, pairing data or library queries in logs.
 
+    def _body(self, length):
+        self._body_taken = True
+        return self.rfile.read(length)
+
+    def finish(self):
+        # A request can be refused before its body is read, and the body can
+        # still be on its way. If it arrives after this socket has closed, the
+        # connection is reset and the reader loses the answer it was just sent.
+        # Take the body in first, for two seconds in all, however slowly it
+        # comes. Nothing here needs a key, so a slow sender must not be able
+        # to hold one of the listener's places for longer than that.
+        try:
+            lengths = self.headers.get_all("Content-Length", []) if self.command == "POST" else []
+            if not getattr(self, "_body_taken", False) and len(lengths) == 1 and lengths[0].isdecimal():
+                left, until = min(int(lengths[0]), _MAX_REQUEST), time.monotonic() + 2
+                while left > 0 and (wait := until - time.monotonic()) > 0:
+                    self.connection.settimeout(wait)
+                    piece = self.rfile.read1(left)
+                    if not piece:
+                        break
+                    left -= len(piece)
+        except (AttributeError, OSError, ValueError):
+            pass
+        super().finish()
+
     def _authorized_transport(self):
         address = self.server.service.address
         if not address or not self.headers.get("Tailscale-User-Login"):
@@ -202,8 +228,8 @@ class _Reader(BaseHTTPRequestHandler):
                     len(self.headers.get_all("Content-Length", [])) == 1 and
                     self.headers.get_content_type() == "application/json")
             length = int(self.headers["Content-Length"])
-            require(0 < length <= 16384)
-            body = json.loads(self.rfile.read(length))
+            require(0 < length <= _MAX_REQUEST)
+            body = json.loads(self._body(length))
             require(isinstance(body, dict))
             value = self.server.service.receive(self.path[5:], body, auth[0][7:])
             return self._send(200, dict(value, ok=True))

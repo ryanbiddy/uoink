@@ -47,7 +47,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 _HELPER_STARTED_MONOTONIC = time.monotonic()
 
@@ -423,7 +423,9 @@ MAX_BODY_BYTES = 64 * 1024            # 64KB POST body cap
 MAX_SCREENSHOTS = 200                  # cap per video
 PLAYLIST_VIDEO_CAP = 10                # v2 Playlist Mode first-ship cap
 MAX_SERVED_FILE_BYTES = 10 * 1024 * 1024
-MAX_SIDECAR_BYTES = 2 * 1024 * 1024           # 2MB saved-metadata sidecar cap
+# Saved-details cap, the same as the other places that read this file. An hour
+# of speech with word timings is about 2 MB, so a smaller cap hides long videos.
+MAX_SIDECAR_BYTES = 64 * 1024 * 1024
 # UI re-haul Reader: how many saved comments /yoinks/<id>/details returns,
 # and how much of each comment's text.
 READER_COMMENT_LIMIT = 100
@@ -2830,6 +2832,12 @@ def _redact_error_paths(line: str) -> str:
     return "".join(pieces)
 
 
+def _hide_url(match) -> str:
+    """Hide a URL. Uoink's own install link holds nothing private and is the fix."""
+    url = match.group().rstrip("\"'),.;:!?]}>")
+    return ("<install link>" if url == INSTALL_HELP_URL else "<url>") + match.group().removeprefix(url)
+
+
 def _sanitize_error(msg: str, *, max_len: int = 200,
                     preserve_lines: bool = False) -> str:
     """Strip paths, userinfo URLs and keys before storing or returning errors.
@@ -2851,12 +2859,10 @@ def _sanitize_error(msg: str, *, max_len: int = 200,
         # credential goes with its URL, and a URL never turns into a partial
         # path placeholder.
         cleaned = _USERINFO_URL_RE.sub("<url>", line)
-        cleaned = _URL_SANITIZE_RE.sub(
-            lambda m: "<url>" + m.group().removeprefix(m.group().rstrip("\"'),.;:!?]}>")),
-            cleaned)
+        cleaned = _URL_SANITIZE_RE.sub(_hide_url, cleaned)
         cleaned = _redact_error_credentials(cleaned)
         cleaned = _KEY_SANITIZE_RE.sub("[redacted]", cleaned)
-        cleaned = _redact_error_paths(cleaned)
+        cleaned = _redact_error_paths(cleaned).replace("<install link>", INSTALL_HELP_URL)
         lines.append(re.sub(r"[ \t]+", " ", cleaned).strip())
     # Queue summaries stay on one line; machine details retain the line
     # boundaries used by the extension to find the last yt-dlp ERROR: line.
@@ -2949,17 +2955,14 @@ def _test_anthropic_key(api_key: str) -> tuple[bool, str | None, int | None]:
 # --user install puts yt-dlp.exe in %APPDATA%\Python\PythonXX\Scripts which
 # isn't on PATH by default on Windows, so a bare "yt-dlp" call fails.
 #
-# v3.2 fix for v3.1.3 QA-42 (X/Twitter "Bad guest token"):
-# Twitter rotated their anonymous guest-token contract. The bundled yt-dlp
-# release supports a workaround that uses the syndication API
-# instead of the guest-token-gated GraphQL endpoint. We have to opt in
-# explicitly via --extractor-args. The arg is a no-op for other
-# platforms, so we bake it into the canonical command instead of
-# threading platform-detection through every yt-dlp call site.
-# Reference: yt-dlp's twitter:api extractor-arg, values are
-#   {legacy, syndication, graphql}.
-YTDLP_CMD = [sys.executable, "-m", "yt_dlp",
-              "--extractor-args", "twitter:api=syndication"]
+# X videos use yt-dlp's own default lookup. From v3.2 to 3.21 this command
+# forced twitter:api=syndication, a workaround for a broken guest token. X
+# closed that endpoint to apps on 2026-12-18 (HTTP 403 for every post).
+#
+# -P keeps the folder Uoink was started in off the child's import path. An MCP
+# client or terminal can start Uoink inside any folder, and a bare -m would
+# import a yt_dlp.py found there.
+YTDLP_CMD = [sys.executable, "-P", "-m", "yt_dlp"]
 if sys.platform == "darwin":
     YTDLP_CMD.extend(_platform.ytdlp_media_args())
 # Ignore any personal yt-dlp config file on every platform. The Mac app bundle
@@ -3590,7 +3593,7 @@ def _media_has_audio(media_path: Path,
     """Return whether audio exists, or None when the probe is inconclusive."""
     try:
         result = _run_subprocess(
-            [_platform.media_binary("ffprobe"), "-v", "error", "-select_streams", "a",
+            [_platform.media_binary("ffprobe"), "-v", "error", *_platform.MEDIA_FILES_ONLY, "-select_streams", "a",
              "-show_entries", "stream=index", "-of", "json", str(media_path)],
             cancel_event=cancel_event,
             check=True,
@@ -3731,7 +3734,7 @@ def _resolve_video_transcript(
                         path = audio_path.parent / f"chunk-{number:03d}.wav"
                         _run_subprocess(
                             [_platform.media_binary("ffmpeg"), "-v", "error", "-nostdin", "-y",
-                             "-ss", str(offset), "-i", str(audio_path), "-t", str(length),
+                             "-ss", str(offset), *_platform.MEDIA_FILES_ONLY, "-i", str(audio_path), "-t", str(length),
                              "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
                              "-c:a", "pcm_s16le", str(path)],
                             cancel_event=cancel_event, check=True,
@@ -3934,6 +3937,8 @@ def _download_reliability_audio(url: str, tmp_dir: Path,
         [
             *YTDLP_CMD,
             *(["--no-check-formats", "--no-write-thumbnail"] if light else []),
+            # yt-dlp's repair step runs ffprobe with no limit on what it may read.
+            *([] if _is_youtube_ytdlp_call([*YTDLP_CMD, url]) else ["--fixup", "never"]),
             "-f", (f"bestaudio[language={original_audio}][format_note*=original][format_note!*=dub]"
                    if original_audio else "bestaudio" if light else "bestaudio/best"),
             "-o", str(tmp_dir / "audio.%(ext)s"),
@@ -7265,7 +7270,7 @@ def _screenshot_ffmpeg_command(video_file: Path, interval: int,
     return [
         _platform.media_binary("ffmpeg") if _platform.sys.platform == "darwin" else "ffmpeg",
         "-loglevel", "error", "-y",
-        "-i", str(video_file),
+        *_platform.MEDIA_FILES_ONLY, "-i", str(video_file),
         # round=up takes the frame at 0, interval, 2*interval..., which is what
         # the shot labels say. The default (near) took the frame half an
         # interval later, and none at all from a clip shorter than half the
@@ -7541,7 +7546,7 @@ def _run_child(executable: str, *args: str, cancel_event: threading.Event | None
             )
         return cp
 
-    if cmd[1:3] == ["-m", "yt_dlp"] and _is_youtube_ytdlp_call(cmd):
+    if "yt_dlp" in cmd and _is_youtube_ytdlp_call(cmd):
         with _youtube_network_slot(cancel_event):
             try:
                 return run()
@@ -10043,7 +10048,8 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
                                                     row["video_id"], str(sidecar_path)))
     with open_regular(DESKTOP_ROOT, corpus) as stream:
         md = stream.read()
-    return {"ok": True, "reused": True, "title": sidecar.get("title"), "folder": str(folder),
+    return {"ok": True, "reused": True, "title": sidecar.get("title"), "item_id": sidecar.get("video_id"),
+            "folder": str(folder),
             "video_slug": folder.name, "yoink_md": md, "corpus_md_paste": None,
             "topic": sidecar.get("topic"), "requested_long_video_mode": "agent_light", **saved_video_fields(sidecar)}
 
@@ -11330,6 +11336,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         "corpus_md_paste": paste_md,
         "screenshot_count": len(shots),
         "title": title,
+        # The library's own id for this save, whatever the site. Callers open
+        # the item by this and never by its link or title.
+        "item_id": video_id,
         "video_slug": video_slug,
         # Keep caption_count literal for session/UI compatibility; ASR rows
         # are exposed separately instead of being mislabeled as captions.
@@ -11398,17 +11407,68 @@ _RATE_LIMIT_BACKOFF_SEC = (5 * 60, 20 * 60, 60 * 60)
 _RATE_LIMIT_INITIAL_BACKOFF_SEC = _RATE_LIMIT_BACKOFF_SEC[0]
 
 
-def _missing_media_program(e: FileNotFoundError) -> str:
-    # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
-    name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
-    return name if name in ("yt-dlp", "ffmpeg") else "yt-dlp or ffmpeg"
+_YTDLP_MISSING_RE = re.compile(r"No module named '?yt_dlp'?\)?\s*$")
+_FFMPEG_MISSING_RE = re.compile(
+    r"\b(ffmpeg|ffprobe) (?:is not installed|(?:is )?not found|could not be found)", re.IGNORECASE)
+_PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp or ffmpeg|yt-dlp|ffmpeg|ffprobe) on this machine")
+
+
+def missing_media_program(e: BaseException) -> str | None:
+    """The one program whose absence stopped this save, or None.
+
+    Every message and code asks here, so they cannot disagree. A program is
+    named only when nothing else went wrong: any other ERROR line (a video that
+    is gone, blocked or new to us) is the reason instead, whatever its order."""
+    if isinstance(e, FileNotFoundError):
+        # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
+        name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
+        return name if name in ("yt-dlp", "ffmpeg", "ffprobe") else None
+    if isinstance(e, subprocess.CalledProcessError):
+        # yt-dlp runs as "python -m yt_dlp", so without it Python itself starts
+        # and exits. When yt-dlp needs ffmpeg and has none, its ERROR says so.
+        output = _subprocess_output(e)
+        errors = _error_lines(output)
+        if not errors and any(_YTDLP_MISSING_RE.search(line) for line in output.splitlines()
+                              if not line.lstrip().upper().startswith("WARNING")):
+            return "yt-dlp"
+        named = [_FFMPEG_MISSING_RE.search(line) for line in errors]
+        return named[-1][1].lower() if named and all(named) else None
+    return None
+
+
+def missing_program_facts(e: BaseException) -> dict:
+    """The code and the message for a failure a missing program caused. Empty
+    for every other failure."""
+    program = missing_media_program(e)
+    # A failed launch has an error number and no file name: Windows never says
+    # which program it was. Any other missing file is not a program.
+    if not program and not (isinstance(e, FileNotFoundError) and e.errno is not None and not e.filename):
+        return {}
+    message = _missing_program_message(program)
+    return {"code": missing_program_code(message), "error": message}
+
+
+def missing_program_code(message: str | None) -> str | None:
+    """The code that goes with a stored or returned missing-program sentence."""
+    named = _PROGRAM_NAMED_RE.search(message or "")
+    if not named:
+        return None
+    return {"yt-dlp": "media_requires_ytdlp", "yt-dlp or ffmpeg": "failed"}.get(named[1], "media_requires_ffmpeg")
+
+
+def _missing_file_message(e: FileNotFoundError) -> str:
+    return missing_program_facts(e).get("error") or "Uoink couldn't find a file it needed. Details are tucked below."
+
+
+def _missing_program_message(program: str | None) -> str:
+    return (f"Uoink can't find {program or 'yt-dlp or ffmpeg'} on this machine. "
+            f"Install {'it' if program else 'both'} from {INSTALL_HELP_URL}, then try again.")
 
 
 def _legacy_friendly_error_unused(e: BaseException) -> str:
     """Translate raw exceptions into copy the user can act on."""
     if isinstance(e, FileNotFoundError):
-        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
-                f"Install both, then try again. See {INSTALL_HELP_URL}")
+        return _missing_file_message(e)
 
     if isinstance(e, subprocess.CalledProcessError):
         stderr = (e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes)
@@ -11496,6 +11556,14 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
             facts["retry_after_seconds"] = max(floor, int(min(_youtube_bot_check_until - now,
                                                                YOUTUBE_BOT_CHECK_COOLDOWN_SEC)))
     return facts
+
+
+def _save_refusal_facts(e: BaseException) -> dict:
+    """The code, and any wait, for a save that yt-dlp or a missing program stopped."""
+    missing = missing_program_facts(e)
+    if missing:
+        return {"code": missing["code"]}
+    return _video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}
 
 
 def _youtube_block_detail(e: BaseException) -> str:
@@ -11653,11 +11721,23 @@ def _plain_error_from_text(text: str) -> str:
         return "This video is private or unavailable in your region."
     if "is live" in lower or "premiere" in lower:
         return f"{source} is still live. Try again once the broadcast becomes a replay."
+    named = _PROGRAM_NAMED_RE.search(text)
+    if named:
+        return _missing_program_message(None if " or " in named[1] else named[1])
+    # The connection never got as far as the site: no DNS, no route, or a proxy
+    # or firewall in the way. The dashboard's translateMachineMessage has the same list.
+    if any(signal in lower for signal in (
+            "getaddrinfo", "dns resolution failed", "failed to resolve", "name or service not known",
+            "name resolution", "nodename nor servname", "no address associated",
+            "unable to connect to proxy", "network is unreachable", "no route to host",
+            "failed to establish a new connection", "actively refused it",
+            "connection refused", "connection timed out")):
+        return f"Uoink couldn't reach {source.replace('The', 'the')}. Check your internet connection, then try again."
     if "ffmpeg" in lower:
         return "The source came down, but the local media step tripped. Details are tucked below."
     if "whisperx" in lower or "whisper" in lower:
         return "The local transcript step tripped. Details are tucked below."
-    if "can't find yt-dlp" in lower or "can't find ffmpeg" in lower or "no such file" in lower:
+    if "no such file" in lower:
         return "Uoink can't find a local media helper. Details are tucked below."
     if source == "X" and ("http error 404" in lower
                           or "not all metadata or media" in lower
@@ -11684,13 +11764,19 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, ExtractionPhaseError):
         return str(e)
     if isinstance(e, FileNotFoundError):
-        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
-                f"Install both from {INSTALL_HELP_URL}, then try again.")
+        return _missing_file_message(e)
     if isinstance(e, subprocess.CalledProcessError):
+        missing = missing_program_facts(e)
+        if missing:
+            return missing["error"]
+        # Another reason stopped this run, so the sentence must not turn to a
+        # program yt-dlp also mentions.
+        output = "\n".join(line for line in _subprocess_output(e).splitlines() if not _FFMPEG_MISSING_RE.search(line))
         # Classification returns fixed UI copy; keep paths/tool names available
         # here without logging the same raw diagnostic a second time.
-        return _plain_error_from_text(str(e) + "\n" + _subprocess_output(e))
-    if isinstance(e, RuntimeError):
+        return _plain_error_from_text(str(e) + "\n" + output)
+    # The address check runs before the downloader and raises its own error.
+    if isinstance(e, RuntimeError) or str(e).startswith("DNS resolution failed"):
         return _plain_error_from_text(str(e))
     return "Uoink couldn't finish this one. Details are tucked below."
 
@@ -11792,7 +11878,8 @@ def _normalize_youtube_url(raw: str) -> str | None:
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
-        elif u.path.startswith("/embed/"):
+        elif u.path.startswith(("/embed/", "/live/")):
+            # /live/<id> is the link YouTube shares for a stream and its replay.
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
@@ -12172,6 +12259,20 @@ _CAPTURE_SOURCES = {
 }
 
 
+def _is_youtube_page(raw: str) -> bool:
+    """A YouTube address that names no video or playlist. Community posts
+    carry their own text and keep the web page route; so do RSS feeds."""
+    try:
+        parts = urlparse(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in _YOUTUBE_HOSTS | {"music.youtube.com"}:
+        return False
+    # A song on YouTube Music names a video, so it isn't "a page, not a video".
+    return not parts.path.startswith(("/feeds/", "/post/") + (("/watch",) if host == "music.youtube.com" else ()))
+
+
 def _classify_capture_url(raw: str) -> dict:
     """Classify a pasted URL into one capture source. Returns a dict the
     dashboard can render straight into a chip and route from:
@@ -12232,6 +12333,13 @@ def _classify_capture_url(raw: str) -> dict:
     hn_id = hn_extractor.item_id(text)
     if hn_id:
         return _result("hn_thread", hn_extractor.ITEM_URL + hn_id)
+    if _is_youtube_page(text):
+        # A home, channel, search or subscriptions page. Read as an article
+        # it is an empty shell, and /feed/... is not a podcast feed.
+        return {"ok": False, "source": "unsupported", "label": "Not a video link",
+                "endpoint": None, "payload_key": None, "canonical": text,
+                "note": "That's a YouTube page, not a video. Open the video, then copy "
+                "the link from the address bar. To follow a channel, add it under Sources."}
     apple_ids = podcasts.apple_link_ids(text)
     if apple_ids:
         return _result("podcast_episode" if apple_ids[1] is not None else "podcast_feed",
@@ -13724,7 +13832,7 @@ def _fetch_playlist_preview(url: str) -> tuple[dict | None, str | None, int]:
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             json.JSONDecodeError, OSError) as e:
         log.warning("playlist preview failed: %s", e)
-        return None, "yt-dlp playlist preview failed", 200
+        return None, missing_program_facts(e).get("error") or "yt-dlp playlist preview failed", 200
 
     entries = [e for e in (data.get("entries") or []) if isinstance(e, dict)]
     videos = []
@@ -18608,7 +18716,8 @@ def _dismiss_reconnect(name, release):
         _atomic_write_text(path, json.dumps(data), root=root)
 
 
-def _setup_status_payload():
+def _setup_status_payload(item_id=None):
+    """Setup's three facts, plus the one save setup is asking about."""
     from uoink_client_apps import reconnect_key
     root = _settings_path().parent
     extension, seen = setup_status.evidence(root)
@@ -18617,8 +18726,10 @@ def _setup_status_payload():
     for receipt in seen:
         key = uoink_usage.CLIENTS.get(receipt["name"].lower())
         receipt["label"] = labels.get(key, receipt["label"])
-    return {"extension": extension, "saves": _get_index().setup_saves(),
-            "ai": {"seen": seen, "detected": detected}}
+    idx = _get_index()
+    return {"extension": extension, "saves": idx.setup_saves(),
+            "ai": {"seen": seen, "detected": detected},
+            **({"item": idx.setup_item(item_id)} if item_id else {})}
 
 
 def _connect_ai_client(name: str) -> dict:
@@ -19213,6 +19324,28 @@ def _pending_long_video_mode(pending_id: int, *, remove: bool = False) -> str:
             int(pending_id), LONG_VIDEO_MODE_FULL)
 
 
+def _queue_row_outcome(idx, pending_id: int) -> dict | None:
+    """One queue row for the caller that queued it: where it stands, why it
+    failed, and the library item its receipt names. A receipt with no item says
+    so. Looking the link up could name another save of the same link."""
+    row = idx.get_pending(pending_id)
+    if row is None:
+        return None
+    outcome = {"pending_id": pending_id, "status": row["status"], "error": None, "item": None}
+    if row["status"] == "failed":
+        outcome["error"] = row.get("last_error")
+    elif row["status"] == "succeeded":
+        try:
+            receipt = json.loads(row.get("result_json") or "{}")
+        except ValueError:
+            receipt = {}
+        item_id = receipt.get("item_id") or receipt.get("video_id") if isinstance(receipt, dict) else None
+        saved = idx.get_yoink(item_id) if item_id else None
+        if saved and not saved.get("deleted_at"):
+            outcome["item"] = {"id": saved["video_id"], "title": saved.get("title")}
+    return outcome
+
+
 def _pending_with_long_video_mode(row: dict) -> dict:
     import capture_queue
     shaped = dict(row)
@@ -19552,7 +19685,7 @@ def _retry_pending_one(source_class=None) -> bool:
             expected = "publishing" if idx.pending_status(pending_id) == "publishing" else "running"
             published = None
             if isinstance(result, dict) and result.get("long_video_mode"):
-                item_id = result.get("video_id")
+                item_id = result.get("item_id") or result.get("video_id")
                 if not item_id and result.get("video_slug"):
                     row = idx.get_by_slug(result["video_slug"])
                     item_id = row["video_id"] if row else None
@@ -20737,8 +20870,8 @@ def _capture_x_video(handler, body: dict, url: str) -> tuple[int, dict]:
         status, video = _handler_reply(handler, handler._handle_extract, dict(body, url=url))
     except Exception as exc:
         video = {"ok": False, "error": friendly_error(exc), **source_subscriptions.capture_network_facts(exc)}
-        if isinstance(exc, subprocess.CalledProcessError):
-            video.update(_video_refusal_facts(exc))
+        if isinstance(exc, (subprocess.CalledProcessError, FileNotFoundError)):
+            video.update(_save_refusal_facts(exc))
         return 500, video
     if video.get("ok") is False and status >= 400:
         video = {"http_status": status, **video}
@@ -23149,7 +23282,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_yoink_details(bare)
         if bare == "/setup/status":
             try:
-                return self._send_json(200, _setup_status_payload())
+                item_id = parse_qs(urlparse(self.path).query).get("item", [None])[0]
+                return self._send_json(200, _setup_status_payload(item_id))
             except (OSError, sqlite3.Error):
                 return self._send_json(503, {"ok": False, "error": "Setup status is temporarily unavailable."})
         if bare == "/setup/options":
@@ -23183,7 +23317,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self._handle_reliability_get(m.group(1))
         if bare == "/queue/status":
-            return self._handle_queue_status()
+            return self._handle_queue_status(parse_qs(urlparse(self.path).query).get("pending_id"))
         if bare == "/taste/anchors":
             return self._handle_taste_anchors_get()
         if bare == "/resurface/today":
@@ -27452,7 +27586,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "error": "tool name required"})
         tools = _mcp_tools_module()
         if name not in tools.TOOL_REGISTRY:
-            return self._send_json(404, {"ok": False,
+            return self._send_json(404, {"ok": False, "code": "unknown_tool",
                                          "error": "tool not found"})
         # getattr: test doubles for the tools module predate the library
         # tools and expose only TOOL_REGISTRY (tests/test_openapi_bridge.py).
@@ -28765,8 +28899,9 @@ class Handler(BaseHTTPRequestHandler):
         if sys.platform == "darwin" and bare == "/helper/dashboard":
             settings = isinstance(body, dict) and body.get("settings") is True
             connect_ai = isinstance(body, dict) and body.get("connect_ai") is True
+            item = body.get("item") if isinstance(body, dict) and isinstance(body.get("item"), str) else ""
             return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings,
-                                                                      connect_ai=connect_ai)})
+                                                                      connect_ai=connect_ai, item=item)})
         if sys.platform == "darwin" and bare == "/helper/ui":
             from helper.mac_ui import menu_connected
             connected = isinstance(body, dict) and menu_connected(body.get("pid"))
@@ -29146,7 +29281,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
                                          "error": str(exc)})
         if err:
-            return self._send_json(status, {"ok": False, "error": err})
+            return self._send_json(status, {"ok": False, "error": err,
+                                            **({"code": code} if (code := missing_program_code(err)) else {})})
         self._send_json(200, {"ok": True, "playlist": playlist})
 
     # ---- /playlist/start ----
@@ -29165,7 +29301,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
                                          "error": str(exc)})
         if err:
-            return self._send_json(status, {"ok": False, "error": err})
+            return self._send_json(status, {"ok": False, "error": err,
+                                            **({"code": code} if (code := missing_program_code(err)) else {})})
 
         job_id, public = _create_playlist_job(playlist, interval)
         self._send_json(200, {"ok": True, "job_id": job_id, "job": public})
@@ -29570,13 +29707,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "restored_at": _now_iso()})
 
     # ---- /queue/status ----
-    def _handle_queue_status(self):
+    def _handle_queue_status(self, wanted=None):
         """Snapshot of the rate-limit retry queue (Sprint 19 / C4):
         per-status counts, the earliest retry_after, and the live
-        (non-terminal) rows for a status banner. Token-gated, 60/min."""
+        (non-terminal) rows for a status banner. Token-gated, 60/min.
+
+        ``?pending_id=N`` answers for that one row instead, however it ended.
+        The lists above are bounded and leave out some failed rows, so a row
+        missing from them says nothing about its save."""
         if not _check_queue_status_rate_limit():
             return self._send_json(429, {"ok": False, "error": "too many requests"})
         idx = _get_index()
+        if wanted:
+            pending_id, err = self._validate_pending_id({"pending_id": wanted[0]})
+            if err:
+                return self._send_json(400, {"ok": False, "error": err})
+            return self._send_json(200, {"ok": True, "row": _queue_row_outcome(idx, pending_id)})
         try:
             overview = idx.pending_counts()
             failed = idx.recent_failed_captures() if overview["counts"].get("failed") else []
@@ -29608,7 +29754,7 @@ class Handler(BaseHTTPRequestHandler):
             pending_id = int(raw)
         except (TypeError, ValueError):
             return None, "pending_id required"
-        if pending_id <= 0:
+        if not 0 < pending_id < 2 ** 63:
             return None, "pending_id invalid"
         return pending_id, None
 
@@ -30394,7 +30540,8 @@ class Handler(BaseHTTPRequestHandler):
                     "error_detail": detail,
                     "failure_phase": failure_phase,
                     **source_subscriptions.capture_network_facts(e, phase=failure_phase),
-                    **(_video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}),
+                    **(_save_refusal_facts(e) if isinstance(
+                        e, (subprocess.CalledProcessError, FileNotFoundError)) else {}),
                     "job_id": (job or {}).get("id"),
                 })
 
@@ -30813,16 +30960,14 @@ def _maybe_post_migration_toast() -> bool:
 
 
 def _existing_server_responds() -> bool:
-    """Probe /health on the loopback port. True if another Yoink is already
+    """Probe /health on the loopback port. True if another Uoink is already
     running here -- used to short-circuit a duplicate launch from the
-    Start Menu / autostart key without writing a stale PID file."""
-    try:
-        with urllib.request.urlopen(
-            f"http://{HOST}:{PORT}/health", timeout=0.5
-        ) as r:
-            return r.status == 200
-    except Exception:
-        return False
+    Start Menu / autostart key without writing a stale PID file. The answer
+    must look like Uoink's (as in uoink_supervisor.ready): another app that
+    answers 200 is a port conflict."""
+    health = _helper_health_status(timeout=0.5)
+    payload = health.get("payload") or {}
+    return bool(health["ok"] and type(payload.get("pid")) is int and "transcription_worker" in payload)
 
 
 def _bundled_interpreter(*, gui: bool) -> Path | None:
@@ -30857,9 +31002,11 @@ def _is_installed_layout() -> bool:
     return _bundled_interpreter(gui=True) is not None
 
 
-def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False) -> bool:
+def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False,
+                            item: str = "") -> bool:
     """Open the local dashboard window without making the helper re-bind."""
-    fragment = "#connect-ai" if connect_ai else "#settings" if settings else ""
+    fragment = ("#connect-ai" if connect_ai else "#settings" if settings
+                else "#item/" + quote(item[:200], safe="") if item else "")
     url = _install_isolation.helper_url("/dashboard") + fragment
     if sys.platform.startswith("linux"):
         log.info("dashboard: %s (%s)", url, reason)
@@ -30912,6 +31059,10 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
     accept()s. Worker threads stay daemonic (inherited from ThreadingHTTPServer)
     so Ctrl+C still exits promptly."""
     request_queue_size = 16
+    # HTTPServer turns address reuse on. Windows then lets any other process,
+    # including one from another account, listen on the helper's port beside it
+    # and receive the token and saves meant for it.
+    allow_reuse_address = sys.platform != "win32"
 
     def serve_forever(self, poll_interval=0.5):
         # The listener is bound and startup is complete. The first setup GET
@@ -30929,8 +31080,8 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
                 _refuse_live_listener(self.server_address)
             else:
                 self.allow_reuse_address = False
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows only
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         if sys.platform == "darwin":
             # HTTPServer calls getfqdn(), which can block boot on the runner's
             # reverse DNS. This loopback service needs no DNS-derived name.
@@ -30940,6 +31091,39 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
             self.server_port = self.server_address[1]
         else:
             super().server_bind()
+
+
+def _bind_helper(show_dashboard: bool) -> _YoinkHTTPServer:
+    """Bind the helper's port, waiting out a previous helper that is closing.
+
+    A quitting helper stops answering before it lets go of the port. The wait
+    matches the podcast worker lock below, which that helper also still holds.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return _YoinkHTTPServer((HOST, PORT), Handler)
+        except OSError as e:
+            if (getattr(e, "winerror", None) not in (10013, 10048)  # WSAEACCES, WSAEADDRINUSE
+                    or _install_isolation.current_binding() is not None
+                    or time.monotonic() >= deadline):
+                raise
+        _exit_if_already_running(show_dashboard)
+        time.sleep(0.25)
+
+
+def _exit_if_already_running(show_dashboard: bool) -> None:
+    if not _existing_server_responds():
+        return
+    if show_dashboard:
+        if sys.platform == "win32" and not os.environ.get("UOINK_SUPERVISOR_RUN_ID"):
+            # The isolated installer shortcut invokes this script directly.
+            import uoink_dashboard
+            uoink_dashboard.main()
+        else:
+            _spawn_dashboard_window(reason="existing-server")
+    log.info("Uoink server already running on http://%s:%d -- exiting", HOST, PORT)
+    sys.exit(0)
 
 
 def main(*, show_dashboard: bool = False, quiet: bool = False):
@@ -30954,16 +31138,7 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # entry can both fire on a fresh login, and a user clicking the shortcut
     # twice would otherwise spawn parallel pythonw.exe processes that all
     # try to bind 5179. Probe the canonical /health endpoint first.
-    if _existing_server_responds():
-        if show_dashboard:
-            if sys.platform == "win32" and not os.environ.get("UOINK_SUPERVISOR_RUN_ID"):
-                # The isolated installer shortcut invokes this script directly.
-                import uoink_dashboard
-                uoink_dashboard.main()
-            else:
-                _spawn_dashboard_window(reason="existing-server")
-        log.info("Uoink server already running on http://%s:%d -- exiting", HOST, PORT)
-        sys.exit(0)
+    _exit_if_already_running(show_dashboard)
 
     # v2.1: one-time Yoink->Uoink install migration. Copy-not-move and fully
     # idempotent, so this is a near-no-op on every boot after the first. Runs
@@ -31002,7 +31177,7 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # files when another instance still owns the port (and would also have
     # the wrong PID -- ours, not the live one).
     try:
-        server = _YoinkHTTPServer((HOST, PORT), Handler)
+        server = _bind_helper(show_dashboard)
     except OSError as e:
         # Port held by something we couldn't probe via /health (different
         # app, half-open socket, etc). The supervisor reports this conflict
@@ -31724,16 +31899,16 @@ def _resident_youtube_pause() -> dict:
             **({"hits": pause["hits"]} if "hits" in pause else {})}
 
 
-def _helper_health_status() -> dict:
+def _helper_health_status(*, timeout: float = 1.0) -> dict:
     """Probe the resident helper instead of assuming this CLI is the helper."""
     url = f"http://{HOST}:{PORT}/health"
-    deadline = time.monotonic() + 1.0
+    deadline = time.monotonic() + timeout
     result = {"ok": False, "url": url}
 
     def probe():
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RelayNoRedirect)
-            with opener.open(url, timeout=1.0) as response:
+            with opener.open(url, timeout=timeout) as response:
                 result["status"] = response.status
                 # bounded_http_chunks reads one extra byte to detect overflow.
                 data = b"".join(source_subscriptions.bounded_http_chunks(

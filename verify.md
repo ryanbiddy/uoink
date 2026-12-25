@@ -7,12 +7,14 @@ Keep source, installed and live results separate. Report any gap to the
 
 ## Start in a disposable library
 
-From the checkout root, activate a clean virtual environment. Follow the
-[CI workflow](.github/workflows/ci.yml) for dependencies, environment and
-commands (`stdlib-tests`, `backend-static`, `doc-accuracy` and the jobs your
-change affects). See [AGENTS.md](AGENTS.md) for focused tests. Keep automated
-tests offline. Before any test or server import, run this Windows PowerShell
-setup. Repeat it for each separate run, including the live test below.
+Run `python scripts/run_tests.py` first. It sets up its own Python, library and
+port. [AGENTS.md](AGENTS.md) says when to add `--full` and lists focused tests.
+Follow the [CI workflow](.github/workflows/ci.yml) for the other jobs your change
+affects (`backend-static`, `doc-accuracy`). Keep automated tests offline.
+
+For the live test below, or any server import outside that command, use a clean
+Python 3.11 with `requirements-test.txt` installed. Run this Windows PowerShell
+setup from the checkout root and repeat it for each separate run.
 
 ```powershell
 git rev-parse HEAD
@@ -125,6 +127,9 @@ the example.
   The shelf lookup returned `saved: false`, `items: []`. The post fetch
   failed before video capture. No video or transcript was verified.
   A text save with `partial: true` would also leave video unproven.
+  With the X embed fallback and yt-dlp's default X lookup, the same link saves
+  its post and its 26-second video (`ok: true`, `partial: false`). That run was
+  a light save without `--full`, on Windows only.
 - On unchanged `034d5108`, Windows Python 3.13 in a virtual environment
   gave `4 failed, 14118 passed, 248 skipped, 1 xfailed`. The helper PID
   differed from the launcher PID, two `whole_helper_relaunch` checks failed

@@ -43,7 +43,7 @@ def test_post_install_verification_does_not_spawn_ui() -> None:
 def test_finish_launch_starts_helper_without_dashboard() -> None:
     section = run_section()
     require("--show-dashboard" not in section, "finish launch still forces the dashboard")
-    require('Description: "Open Uoink and add the Chrome button";' in section,
+    require('Description: "Open Uoink and save a first video";' in section,
             "finish checkbox does not match the first-run task")
     require("browser button" in ISS, "finish page copy does not point at the browser setup")
 

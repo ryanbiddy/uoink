@@ -223,6 +223,7 @@ def test_mocked_extraction_persists_and_surfaces(monkeypatch, public_dns):
                 f"captioned capture must bypass ASR: {sc.get('asr_fallback')}")
 
         # Row carries the full taxonomy.
+        _assert(result["item_id"] == "tiktok_7300000000000000000", f"reply names its item: {result.get('item_id')}")
         row = idx.get_yoink("tiktok_7300000000000000000")
         _assert(row is not None, "no yoink row indexed")
         _assert(row["platform"] == "tiktok", f"row platform: {row['platform']}")

@@ -91,7 +91,7 @@ def test_http_and_stdio_share_receipts_with_indexed_latest_save(home):
     with HttpClient(home) as http, StdioClient.launch(home) as stdio:
         data = snapshot(http)
         assert data["saves"]["count"] == 1
-        assert set(data["saves"]["latest"]) == {"id", "title", "source_kind"}
+        assert set(data["saves"]["latest"]) == {"id", "title", "source_kind", "transcript"}
         assert data["saves"]["latest"]["id"] == "m2-wire"
         assert data["saves"]["latest"]["title"] == "M2 wire fixture"
         assert data["saves"]["latest"]["source_kind"]

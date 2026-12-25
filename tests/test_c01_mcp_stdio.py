@@ -369,7 +369,7 @@ def test_removed_aliases_are_rejected_and_manifest_matches():
 
     for name in REMOVED_STDIO_ALIASES:
         result = uoink_mcp_tools.call_tool(name, {})
-        _assert(result == {"ok": False, "error": "tool not found"},
+        _assert(result == {"ok": False, "error": "tool not found", "code": "unknown_tool"},
                 f"removed alias still resolves: {name} -> {result}")
 
     manifest = json.loads(

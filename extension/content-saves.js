@@ -75,6 +75,18 @@
     return (link.getAttribute && link.getAttribute("aria-label")) || link.textContent || "";
   }
 
+  // On a Reddit saves page only these containers are saves. Links written
+  // inside someone's text, or that a saved post points at, are not.
+  const REDDIT_POST = "shreddit-post[permalink], .thing[data-permalink]";
+  const REDDIT_TEXT = '.md, .usertext-body, [slot="text-body"]';
+  function savedPostId(node) {
+    let post = null;
+    // The outermost container is the save; a crosspost preview can sit inside it.
+    for (let at = node.closest?.(REDDIT_POST); at; at = at.parentElement?.closest(REDDIT_POST)) post = at;
+    // A post on someone's profile has a /user/ permalink, so read only the id.
+    const link = post && (post.getAttribute("permalink") || post.getAttribute("data-permalink"));
+    return link && link.match(/(?:\/(?:r|user|u)\/[^/]+)?\/comments\/([A-Za-z0-9]+)/)?.[1].toLowerCase();
+  }
   const MAX_ITEMS = 5000;
   const COLLECT_MS = 500;
   const SCROLL_MS = 2500;
@@ -176,11 +188,14 @@
     } else {
       const feed = document.querySelector("main") || document.querySelector("#siteTable")
         || document.querySelector("shreddit-feed") || document;
-      for (const row of feed.querySelectorAll('shreddit-post[permalink], .thing[data-permalink], a[href*="/comments/"]')) {
+      for (const row of feed.querySelectorAll(`${REDDIT_POST}, a[href*="/comments/"]`)) {
+        if (row.closest?.(REDDIT_TEXT)) continue;
         const url = normalizeRedditPermalink(row.getAttribute("permalink")
           || row.getAttribute("data-permalink") || row.getAttribute("href"));
         if (url) {
           const parts = new URL(url).pathname.split("/");
+          const saved = savedPostId(row);
+          if (saved && saved !== parts[4].toLowerCase()) continue;
           remember(`${parts[4].toLowerCase()}:${(parts[6] || "").toLowerCase()}`, url);
         }
         if (items.size >= MAX_ITEMS) break;

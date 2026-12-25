@@ -80,11 +80,13 @@ def test_aw5_real_parent_loss_terminates_the_assigned_vault_writer(tmp_path):
     ready = tmp_path / "ready.json"
     script = (
         "import json,sys,time\nfrom pathlib import Path\nimport library_mirror as m\n"
+        "m._WRITER_ADMISSION_MUTEX=sys.argv[3]\n"
         "s=m._VaultIoSession.start(sys.argv[1])\n"
         "Path(sys.argv[2]).write_text(json.dumps({'pid':s.pid,'created':s.created_ms}))\n"
         "time.sleep(30)\n"
     )
-    proc = subprocess.Popen([sys.executable, "-B", "-c", script, str(dest), str(ready)],
+    proc = subprocess.Popen([sys.executable, "-B", "-c", script, str(dest), str(ready),
+                             mirror._WRITER_ADMISSION_MUTEX],
                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     child = None

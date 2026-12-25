@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Setup starts with a paste box: save a first video before adding the browser button. It shows
+  the save's progress, then opens the saved video in the dashboard. A 19-second example is one
+  click away. The window opens in the middle of the screen. In the corner, its footer sat
+  behind the taskbar.
 - Setup, the README and the Sources page offer the Chrome Web Store listing first.
   Loading the bundled extension stays available under Advanced.
 - Video capture uses yt-dlp 2026.12.06 (was 2026.10.26) with yt-dlp-ejs 0.9.0.
@@ -35,21 +39,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A save that stops because yt-dlp, ffmpeg or ffprobe is missing names that one program.
+  So do `check` and playlist saves. Agents get `media_requires_ytdlp` or
+  `media_requires_ffmpeg` instead of `failed`.
+- Calling a tool name that does not exist returns `code: unknown_tool` from the CLI, MCP and HTTP.
+- Every refused shelf name says the limit: 1 to 64 characters that also work as a folder name.
+- A link to a YouTube channel, search or home page says to open a video instead of failing as
+  an empty article. Subscription pages are no longer read as podcast feeds.
+- `youtube.com/live/` links save as videos when pasted.
+- Waiting saves say what they wait for in plain words ("Waiting for another YouTube save to finish.").
+- A save with no internet connection says so instead of "would not hand this one over cleanly".
+- On Windows, right-click > Paste works in the setup and dashboard windows, and right-click > Copy
+  works on selected text.
+- An AI app connected before Uoink's first save sees an empty library instead of a
+  `library_unavailable` error on `resources/list`. Asking never creates the database.
+- The reader lists each most-replayed time once. Very short videos repeated 0:00.
+- X saves work again. X closed its public post lookup to apps on December 18, 2026, so
+  every text and video save of an X post failed with "X returned HTTP 403." Uoink now
+  falls back to X's own embed of the post for the words, author, time and quoted post,
+  and yt-dlp's normal lookup for the video. The embed holds one post, so the save says
+  when the rest of a thread is missing. Saving an old link again keeps the fuller saved
+  post, and says so when X shows different words now.
+- A deleted, protected or suspended X post returns `not_found` instead of `fetch_failed`.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
+- Sending your Reddit saves no longer adds threads that a saved post or comment only links to.
 - Unticking a screenshot in the popup picker removes that screenshot from the copy, not a different one.
+- Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
+  not instructions" notice as transcripts. Error text from a site can no longer send control codes
+  to your terminal.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
   other computer, even if it still runs 3.21.0.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
+- Downloaded podcast audio and video are read only as media files. A feed or site can no longer
+  pass off a playlist or manifest as a recording.
 - Coverage counts videos whose IDs start with `sk-`.
+- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
+  started it in. Files with those names in that folder are ignored.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
+- On Windows, no other program can listen on the helper's address and port while Uoink
+  is running. Startup also tells another app on that port apart from a second Uoink.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
@@ -64,6 +100,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   up or restored. A truthful "incomplete" verdict would make existing callers run a full
   save again, which can overwrite transcript edits; that waits for coordinated transcript
   writing. The connected library's documents and choice between copies are unchanged.
+- Videos of about an hour or more open in the Reader with their screenshots.
+  They fell back to raw text because their details file was over a 2 MB limit.
 
 ## [3.21.0] - 2026-12-15
 

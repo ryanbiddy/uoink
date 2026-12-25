@@ -188,7 +188,7 @@ class RegistryMCP(Server):
 
     async def call_tool(self, name, arguments):
         if name not in uoink_mcp_tools.stdio_tool_names(STDIO_TOOLSET):
-            envelope = {"ok": False, "error": "tool not found"}
+            envelope = uoink_mcp_tools.unknown_tool()
         elif name in uoink_mcp_tools.DISCOVERY_TOOL_NAMES or name in {
                 "research_discover", "research_capture", "research_status", "research_evidence", "research_publish"}:
             # Discovery and research use blocking work and run/store locks.
@@ -637,10 +637,30 @@ def _register_phase4_stdio() -> None:
         return mcp_types.ListResourceTemplatesResult(resource_templates=[
             mcp_types.ResourceTemplate(**template) for template in library_resources.TEMPLATES])
 
+    def library_not_started(exc) -> bool:
+        """An AI app can connect before Uoink has made its library: there is
+        nothing to list yet, and that is no error. Only look (AV-1r D7: a
+        bounded read never creates index.db). Any trace of use means the
+        database went missing, and still refuses: a quarantined copy or journal
+        beside it, the token the helper writes on its first start, or anything
+        in the output folder."""
+        path, saves = server.INDEX_PATH, server.DESKTOP_ROOT
+        try:
+            return (exc.code == "library_unavailable" and exc.details.get("storage") == "FileNotFoundError"
+                    and not any(path.parent.glob(path.name + "*")) and not server.TOKEN_PATH.exists()
+                    and not (saves.exists() and any(saves.iterdir())))
+        except OSError:
+            return False
+
     async def _phase4_list_resources(ctx, params):
         try:
             active = reader()
-            entries = active.list_resources()
+            try:
+                entries = active.list_resources()
+            except ResourceError as exc:
+                if not library_not_started(exc):
+                    raise
+                entries = []
             resources = []
             for entry in entries:
                 fields = {"uri": entry["uri"], "name": entry["name"],
@@ -701,6 +721,7 @@ def _register_phase4_stdio() -> None:
         from uoink_agent_runtime import dispatch_search
         envelope = dispatch_search(name, arguments, server, lambda: library_resources.call_tool(
             name, arguments if arguments is not None else {}, active, client_identity="stdio"), running=_helper_running)
+        envelope = uoink_mcp_tools._label_untrusted(name, envelope)  # the CLI shows the same reply
         if name == "publish_library_brief" and not server._platform.library_mirror_capability()["available"]:
             envelope["capabilities"] = server._platform.platform_capabilities()
         text = library_resources.render_tool_text(envelope)
@@ -793,7 +814,7 @@ def _register_phase4_stdio() -> None:
     async def _phase4_call_tool(ctx, params):
         name = params.name
         if name not in uoink_mcp_tools.stdio_tool_names(STDIO_TOOLSET):
-            envelope = {"ok": False, "error": "tool not found"}
+            envelope = uoink_mcp_tools.unknown_tool()
         elif name in library_resources.TOOL_NAMES:
             return tool_result(name, params.arguments)
         elif name == "get_library_activity":

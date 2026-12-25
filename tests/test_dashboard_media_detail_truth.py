@@ -344,11 +344,11 @@ def test_media_detail_corrupt_malformed_json(media_server):
     assert "malformed" in res.get("error", "").lower() or "bad json" in res.get("error", "").lower()
 
 
-def test_media_detail_oversized_json(media_server):
+def test_media_detail_oversized_json(media_server, monkeypatch):
     port, idx, desktop = media_server
     vid = "v_oversized_json"
-    # Create payload exceeding 2MB limit
-    big_pad = "A" * (2 * 1024 * 1024 + 1000)
+    monkeypatch.setattr(server, "MAX_SIDECAR_BYTES", 1000)
+    big_pad = "A" * server.MAX_SIDECAR_BYTES
     big_json = json.dumps({"video_id": vid, "pad": big_pad}).encode("utf-8")
     _insert_yoink_fixture(idx, desktop, vid, raw_sidecar_bytes=big_json)
 

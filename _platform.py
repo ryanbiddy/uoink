@@ -30,6 +30,13 @@ from typing import Iterable
 
 log = logging.getLogger("uoink.platform")
 
+if sys.platform == "win32":
+    # Windows looks in the current directory before PATH when a program is
+    # started by name. An MCP client or terminal can start Uoink inside any
+    # folder, so skip that folder here and in every child: yt-dlp also starts
+    # ffmpeg and ffprobe by name.
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
 # When we shell out (open / xdg-open / osascript / explorer / notify-send),
 # detach stdio so the child never blocks on a pipe and the parent doesn't
 # accumulate zombie file descriptors. SUBPROCESS_KW from server.py
@@ -113,6 +120,15 @@ def media_binary(name: str) -> str:
     return str(path)
 
 
+# Put before the input of every ffmpeg and ffprobe command that reads downloaded
+# media. ffmpeg picks a reader from a file's content, not its name, and a playlist
+# or manifest makes it open every address written inside, network shares included.
+# These readers only ever read the file itself.
+MEDIA_FILES_ONLY = ("-format_whitelist", ",".join((
+    "mov", "matroska", "webm", "mp3", "aac", "ogg", "flac", "wav", "w64", "aiff", "caf", "au",
+    "ac3", "eac3", "amr", "ape", "wv", "tta", "asf", "avi", "flv", "mpegts", "mpeg", "mpegvideo",
+    "h264", "hevc", "m4v", "ivf", "gif")))
+
 _YTDLP_SWITCHES = {
     "--dump-single-json", "--dump-json", "--no-download", "--skip-download",
     "--no-playlist", "--flat-playlist", "--no-warnings", "--no-check-formats",
@@ -124,11 +140,11 @@ _YTDLP_OPTIONS = {
     "-f", "-o", "--sub-lang", "--sub-format", "--convert-subs", "--max-filesize",
     "--playlist-end", "--playlist-items", "--extractor-retries", "--extractor-args",
     "--print", "--download-sections", "--concurrent-fragments", "--retries",
-    "--fragment-retries", "--socket-timeout",
+    "--fragment-retries", "--socket-timeout", "--fixup",
 }
 _FFMPEG_OPTIONS = {
     "-loglevel", "-v", "-ss", "-i", "-t", "-map", "-ac", "-ar", "-c:a",
-    "-protocol_whitelist", "-f", "-max_pixels", "-frames:v", "-vf", "-pix_fmt", "-q:v",
+    "-protocol_whitelist", "-format_whitelist", "-f", "-max_pixels", "-frames:v", "-vf", "-pix_fmt", "-q:v",
 }
 
 
@@ -202,7 +218,8 @@ def media_command(cmd: list[str], ytdlp_cmd: list[str]) -> MediaCommand:
             if options.count("-i") != 1:
                 raise ValueError("Expected one media input.")
         else:
-            options = _media_options(cmd[1:-1], set(), {"-v", "-select_streams", "-show_entries", "-of"})
+            options = _media_options(cmd[1:-1], set(), {"-v", "-select_streams", "-show_entries", "-of",
+                                                         "-format_whitelist"})
         return MediaCommand(binary, (*options, str(output)))
     raise ValueError("Unsupported media executable.")
 
@@ -295,12 +312,20 @@ def linux_media_tools_present() -> bool:
 def media_capability() -> dict:
     """Only a bundled runtime requires the app-owned executable self-test."""
     if sys.platform.startswith("linux") and not linux_media_tools_present():
+        missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "ffmpeg and ffprobe are required. Install them: "
+                "reason": f"{' and '.join(missing) or 'ffmpeg or ffprobe'} "
+                          f"{'are' if len(missing) > 1 else 'is'} missing from PATH. Help: https://uoink.app/install The ffmpeg package installs both: "
                           "sudo apt-get install ffmpeg (Debian/Ubuntu), "
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
                           "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}
     if sys.platform == "darwin" and mac_bundle_contents() is not None:
+        missing = []
+        for name in ("ffmpeg", "ffprobe"):
+            try:
+                media_binary(name)
+            except OSError:
+                missing.append(name)
         try:
             binaries = [media_binary(name) for name in ("ffmpeg", "ffprobe")]
             identities = tuple((p.stat().st_size, p.stat().st_mtime_ns, p.stat().st_ino)
@@ -310,8 +335,9 @@ def media_capability() -> dict:
         except OSError:
             pass
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "Bundled ffmpeg/ffprobe are missing or failed their decode self-test. "
-                          "Media extraction is unavailable."}
+                "reason": (f"Uoink's own {' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} missing. "
+                           if missing else "Uoink's own ffmpeg and ffprobe failed their decode self-test. ")
+                          + "Media extraction is unavailable. Reinstall Uoink from https://uoink.app/install"}
     return {"available": True, "code": None, "reason": None}
 
 

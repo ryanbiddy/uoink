@@ -44,6 +44,7 @@ from uoink_core.storage import checked_path, open_regular, read_export_markdown,
 ROOT = Path(__file__).resolve().parents[1]
 URL_A = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
 URL_B = "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+_COMPILED = {}
 
 
 @lru_cache(maxsize=None)
@@ -56,6 +57,12 @@ def _load(path, names, scope, *, constants=(), class_name=None):
     scope.setdefault("explicit_save", index_module.explicit_save)
     tree = _source_tree(path)
     body = tree.body
+    # Hundreds of tests ask for the same functions. Compile each set once; every
+    # caller still executes the code into its own scope.
+    key = (path, frozenset(names), frozenset(constants), class_name)
+    if key in _COMPILED:
+        exec(_COMPILED[key], scope)
+        return
     if class_name:
         body = next(n.body for n in body
                     if isinstance(n, ast.ClassDef) and n.name == class_name)
@@ -71,7 +78,8 @@ def _load(path, names, scope, *, constants=(), class_name=None):
     assert {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.ClassDef))} == set(names)
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    exec(compile(module, str(path), "exec"), scope)
+    _COMPILED[key] = compile(module, str(path), "exec")
+    exec(_COMPILED[key], scope)
 
 
 def _metadata(url, title="Weekly update", **extra):

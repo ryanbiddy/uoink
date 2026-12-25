@@ -747,6 +747,8 @@ def main() -> int:
     if one is not None and one.handed_off:
         return 0
     try:
+        from uoink_browser import allow_text_menu
+        allow_text_menu()
         window = webview.create_window(WINDOW_TITLE, target_url, width=WIDTH, height=HEIGHT,
                                        resizable=True, js_api=JsApi())
         if window is None:

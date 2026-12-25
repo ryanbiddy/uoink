@@ -2386,6 +2386,41 @@ def download_episode_audio(idx, episode_id: int, *,
                                         ytdlp_cmd, timeout_sec, resolve_url, podcast_storage(data_root))
 
 
+def _as_library_audio(staging: Path, suffix: str, run) -> Path | None:
+    """Convert a finished download to the library's audio format, or return None if there is none.
+
+    Uoink does this instead of yt-dlp's --extract-audio, which lets ffprobe open
+    whatever a feed served under an audio name. See _platform.MEDIA_FILES_ONLY."""
+    import _platform
+
+    downloads = [path for path in staging.glob("audio.*") if path.is_file() and path.stat().st_size
+                 and path.suffix != ".ytdl" and ".part" not in path.name]
+    if len(downloads) != 1:
+        return None
+    download, = downloads
+    probe = run([_platform.media_binary("ffprobe"), "-v", "error", *_platform.MEDIA_FILES_ONLY,
+                 "-select_streams", "a", "-show_entries", "stream=codec_name:format=format_name",
+                 "-of", "json", str(download)])
+    try:
+        found = json.loads(probe.stdout) if probe.returncode == 0 else {}
+    except ValueError:
+        found = {}
+    codecs = [stream.get("codec_name") for stream in found.get("streams") or []]
+    if not codecs:
+        raise ValueError("The download isn't an audio file Uoink can read.")
+    codec, encode = {".mp3": ("mp3", ["libmp3lame", "-q:a", "0"]), ".wav": ("pcm_s16le", ["pcm_s16le"])}[suffix]
+    if codecs == [codec]:
+        if download.suffix == suffix and found.get("format", {}).get("format_name") == suffix[1:]:
+            return download
+        encode = ["copy"]
+    converted = staging / f"converted{suffix}"
+    done = run([_platform.media_binary("ffmpeg"), "-nostdin", "-v", "error", "-y", *_platform.MEDIA_FILES_ONLY,
+                "-i", str(download), "-vn", "-c:a", *encode, str(converted)])
+    if done.returncode:
+        raise ValueError("Couldn't convert the recording: " + (done.stderr or "ffmpeg failed").strip()[-400:])
+    return converted
+
+
 def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd, timeout_sec, resolve_url, root):
     import _platform
 
@@ -2410,7 +2445,7 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
     if episode["status"] != EPISODE_STATUS_QUEUED:
         set_episode_status(idx, episode_id, EPISODE_STATUS_QUEUED)
 
-    # Drop the extension; yt-dlp adds the selected format after conversion.
+    # Drop the extension; yt-dlp adds the one that fits the download.
     out_stem = staging / "audio"
     cmd = list(ytdlp_cmd or [])
     if not cmd:
@@ -2423,9 +2458,7 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
     if not cmd:
         return {"ok": False, "error": "yt-dlp command not configured"}
 
-    audio_format = "mp3"
     if sys.platform == "darwin":
-        audio_format = _platform.podcast_audio_format()
         media_args = _platform.ytdlp_media_args()
         if media_args:
             # YTDLP_CMD already contains these in a bundle. Replace any supplied
@@ -2442,25 +2475,31 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
             cmd = cleaned + media_args
     args = cmd + [
         "--no-progress",
-        "--extract-audio",
-        "--audio-format", audio_format,
-        "--audio-quality", "0",   # use VBR best
+        "-f", "bestaudio/best",
+        "--fixup", "never",  # yt-dlp's repair step reads the file with ffprobe too
         "--max-filesize", str(_AUDIO_MAX_BYTES),
-        # yt-dlp replaces this extension after the postprocess.
         "-o", str(out_stem) + ".%(ext)s",
         "--",
         audio_url,
     ]
     log.info("podcast download: episode_id=%d url=%s -> %s",
               episode_id, episode["audio_url"], out_path)
+    start = subprocess.run
+    if os.name != "nt":
+        from uoink_processes import run_owned as start
+    deadline = time.monotonic() + timeout_sec
+
+    def run(command):
+        # The download and the conversion share one time limit.
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(command, timeout_sec)
+        return start(command, capture_output=True, text=True, check=False, timeout=left,
+                     **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
+
     try:
-        run = subprocess.run
-        if os.name != "nt":
-            from uoink_processes import run_owned as run
-        cp = run(
-            args, capture_output=True, text=True,
-            timeout=timeout_sec, check=False,
-        )
+        cp = run(args)
+        completed = _as_library_audio(staging, out_path.suffix, run) if cp.returncode == 0 else None
     except subprocess.TimeoutExpired:
         _record_audio_result(idx, episode_id, local_path=None,
                               size_bytes=None,
@@ -2468,14 +2507,18 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
                               status=EPISODE_STATUS_NEW)
         return {"ok": False, "episode_id": episode_id,
                 "error": "timeout"}
+    except (OSError, ValueError) as exc:
+        error = str(exc) if isinstance(exc, ValueError) else "Couldn't convert the recording."
+        _record_audio_result(idx, episode_id, local_path=None, size_bytes=None, error=error,
+                             status=EPISODE_STATUS_NEW)
+        return {"ok": False, "episode_id": episode_id, "error": error}
     if cp.returncode != 0:
         err = (cp.stderr or cp.stdout or "yt-dlp failed").strip()[-512:]
         _record_audio_result(idx, episode_id, local_path=None,
                               size_bytes=None, error=err,
                               status=EPISODE_STATUS_NEW)
         return {"ok": False, "episode_id": episode_id, "error": err}
-    completed = out_stem.with_suffix(out_path.suffix)
-    if not completed.is_file() or completed.stat().st_size == 0:
+    if completed is None or not completed.is_file() or completed.stat().st_size == 0:
         _record_audio_result(idx, episode_id, local_path=None,
                               size_bytes=None,
                               error="output file missing post-download",

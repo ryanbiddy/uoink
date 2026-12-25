@@ -1059,7 +1059,7 @@ class RepairJob:
 
     @staticmethod
     def _fetch_failure(exc: x_extractor.XFetchError, *, gone_note: str) -> dict:
-        if exc.kind == "gone":
+        if exc.kind in ("gone", "not_found"):
             return {"outcome": "gone", "note": gone_note}
         if exc.kind == "rate_limited":
             return {"outcome": "rate_limited", "retry_after": exc.retry_after}
@@ -1079,7 +1079,7 @@ class RepairJob:
             try:
                 record = self._record_fetch(tweet_id)
             except x_extractor.XFetchError as exc:
-                if exc.kind == "gone" and not (item["kind"] == "video" or len(item["tweet_ids"]) == 1):
+                if exc.kind in ("gone", "not_found") and not (item["kind"] == "video" or len(item["tweet_ids"]) == 1):
                     continue
                 return self._fetch_failure(exc, gone_note="The post is gone from X. Kept the saved text.")
             except Exception as exc:

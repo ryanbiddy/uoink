@@ -220,8 +220,11 @@ def count(group, label="count", outcome="ok"):
         if _worker is None and _worker_lock.acquire(blocking=False):
             try:
                 if _worker is None:
-                    _worker = threading.Thread(target=_drain, name="usage-counts", daemon=True)
-                    _worker.start()
+                    # Keep it only once it runs. After a failed start, the next
+                    # count tries again instead of queueing for nobody.
+                    worker = threading.Thread(target=_drain, name="usage-counts", daemon=True)
+                    worker.start()
+                    _worker = worker
             finally:
                 _worker_lock.release()
         _queue.put_nowait((_path(), group, label, "ok" if outcome == "ok" else "failed", time.time()))

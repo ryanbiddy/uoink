@@ -40,6 +40,7 @@ def test_destination_exclusion_survives_owning_thread_exit_before_lease(env):
         assert session.physically_alive() and not session._lease_written
         source='''import json,sys,os
 import library_mirror as m
+m._WRITER_ADMISSION_MUTEX=sys.argv[2]
 try:
  h,k=m._win_acquire_dest_mutex(sys.argv[1],0.25)
 except m._LockTimeout:
@@ -48,7 +49,7 @@ else:
  print(json.dumps({'acquired':True,'pid':os.getpid()}))
  m._win_release_dest_mutex(h,k)
 '''
-        child=subprocess.run([sys.executable,'-B','-c',source,str(env.vault)],capture_output=True,text=True,timeout=8)
+        child=subprocess.run([sys.executable,'-B','-c',source,str(env.vault),mirror._WRITER_ADMISSION_MUTEX],capture_output=True,text=True,timeout=8)
         assert child.returncode==0,child.stderr
         observed=json.loads(child.stdout.strip())
         observed.update(original_writer=session.writer_pid,original_writer_alive=session.physically_alive(),lease_written=session._lease_written)
