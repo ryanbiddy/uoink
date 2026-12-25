@@ -5,6 +5,8 @@ pairing credentials and request handlers are the production code.
 """
 import http.client
 import json
+import os
+import select
 import socket
 import ssl
 import struct
@@ -222,19 +224,33 @@ class _Hold:
     connection, and a test that expects an empty answer would then pass with
     the fault still present. It waits a long time instead, and the `hold`
     fixture fails the test if that time ever runs out.
+
+    `outcome` is what the held call did: ("returned", value), or the exception
+    it raised, or None if it never ran. A test checks it, so that a thread
+    which died some other way cannot stand in for the behavior under test.
     """
 
     def __init__(self, monkeypatch, owner, name, when, after):
         self.reached, self._go, self.timed_out = threading.Event(), threading.Event(), False
+        self.outcome = self.subject = None
         call = getattr(owner, name)
 
         def held(*args, **kwargs):
             wait = not self.reached.is_set() and when(*args, **kwargs)
+            if wait:
+                self.subject = args[0] if args else None
             if wait and not after:
                 self._wait()
-            result = call(*args, **kwargs)
-            if wait and after:
-                self._wait()
+            try:
+                result = call(*args, **kwargs)
+            except BaseException as error:
+                if wait:
+                    self.outcome = error
+                raise
+            if wait:
+                self.outcome = ("returned", result)
+                if after:
+                    self._wait()
             return result
 
         monkeypatch.setattr(owner, name, held)
@@ -255,6 +271,7 @@ def hold(monkeypatch):
         made.append(_Hold(monkeypatch, owner, name, when, after))
         return made[-1]
 
+    make.monkeypatch = monkeypatch
     yield make
     for held in made:
         held.release()
@@ -267,11 +284,44 @@ def _hold_answer(hold, stage):
     "ready": the library has been read and nothing is on the wire.
     "committed": the key passed its last check and no byte has left.
     "started": the status line and headers have left and the body has not.
+
+    The result's `sent()` lists the answers that the held handler wrote, as
+    (status, name of the exception that ended it or None).
     """
     if stage == "ready":
-        return hold(connected._Reader, "_send", lambda handler, code, *args, **kwargs: code == 200)
-    ok = lambda handler: b" 200 " in handler._headers_buffer[0]
-    return hold(connected._Reader, "end_headers", ok, after=stage == "started")
+        held = hold(connected._Reader, "_send", lambda handler, code, *args, **kwargs: code == 200)
+    else:
+        ok = lambda handler: b" 200 " in handler._headers_buffer[0]
+        held = hold(connected._Reader, "end_headers", ok, after=stage == "started")
+    answers, send = [], connected._Reader._send
+
+    def recorded(handler, code, *args, **kwargs):
+        try:
+            result = send(handler, code, *args, **kwargs)
+        except BaseException as error:
+            answers.append((handler, code, type(error).__name__))
+            raise
+        answers.append((handler, code, None))
+        return result
+
+    def sent(count=1):
+        until = time.monotonic() + 5
+        while True:
+            mine = [(code, error) for handler, code, error in answers if handler is held.subject]
+            if len(mine) >= count or time.monotonic() > until:
+                return mine
+            time.sleep(0.01)
+
+    hold.monkeypatch.setattr(connected._Reader, "_send", recorded)
+    held.sent = sent
+    return held
+
+
+def _was_cut(held):
+    """The handler lived to write its answer, and the reader stopped that write."""
+    answers = held.sent()  # Waits for the handler to finish, so the outcome below is final.
+    stopped = isinstance(held.outcome, OSError) or held.outcome == ("returned", None)
+    return answers == [(200, None)] and stopped and not held.timed_out
 
 
 def _phone_key(service, proxy):
@@ -279,9 +329,11 @@ def _phone_key(service, proxy):
     return proxy.request(A, "/api/claim", {"kind": "phone"}, urlsplit(invite).fragment)[1]["token"]
 
 
-def _raw_request(service, action, body, token):
+def _raw_request(service, action, body, token, *, receive_buffer=None):
     """Send one reader request and return the open socket, so a test sees every byte."""
     client = socket.socket()
+    if receive_buffer:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
     client.settimeout(5)
     client.connect(("127.0.0.1", service.port))
     payload = json.dumps(body).encode()
@@ -434,6 +486,7 @@ def test_a_phone_removed_before_its_answer_is_written_receives_nothing(machines,
     ready.release()
     status, reply = _answer(client)
     assert (status, reply["code"], set(reply)) == (403, "not_paired", {"ok", "error", "code"})
+    assert ready.sent(2) == [(200, "LinkError"), (403, None)]
 
 
 @pytest.mark.parametrize(("action", "body", "code"), [
@@ -471,7 +524,9 @@ def test_an_answer_already_started_is_cut_when_the_reader_loses_access(machines,
         a.manage(action, {})
     committed.release()
     assert _drain(client) == b""
-    assert not committed.timed_out and _no_request_on_record(a)
+    # The handler went on to write, and the write failed on the socket the reader had shut.
+    assert _was_cut(committed) and isinstance(committed.outcome, OSError)
+    assert _no_request_on_record(a)
     if action == "pause":
         a.manage("resume", {})
         assert proxy.request(A, "/api/search", {"query": "lighthouse"}, token)[1]["total"] == 1
@@ -499,7 +554,7 @@ def test_removing_a_phone_stops_an_answer_it_is_partway_through(machines, linked
     a.manage("revoke_phone", {})
     started.release()
     assert _only_the_headers(client)
-    assert not started.timed_out and _no_request_on_record(a)
+    assert _was_cut(started) and _no_request_on_record(a)
     assert proxy.request(A, "/api/search", {}, token)[0] == 403
 
 
@@ -509,7 +564,7 @@ def test_an_unrelated_change_leaves_an_answer_alone(machines, linked, hold):
     b.manage("join", {"link": a.manage("invite", {"kind": "computer"})["link"], "confirm": True})
     started.release()
     assert _answer(client)[1]["total"] == 1
-    assert _no_request_on_record(a)
+    assert started.sent() == [(200, None)] and _no_request_on_record(a)
 
 
 def test_a_closed_reader_stops_its_answers_before_another_opens(machines, linked, hold):
@@ -527,7 +582,7 @@ def test_a_closed_reader_stops_its_answers_before_another_opens(machines, linked
         assert proxy.request(A, "/api/search", {}, token)[0] == 403
         started.release()
         assert _only_the_headers(client)
-        assert not started.timed_out
+        assert _was_cut(started)
     finally:
         again.close()
 
@@ -540,8 +595,149 @@ def test_a_reader_that_hangs_up_leaves_no_request_on_record(machines, linked, ho
     committed = _hold_answer(hold, "committed")
     client = _raw_request(a, "search", {"query": "lighthouse"}, token)
     assert committed.reached.wait(5)
-    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
+    # Reset on close. The option is two shorts on Windows and two ints elsewhere.
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
     client.close()
     committed.release()
     assert _no_request_on_record(a)
     assert proxy.request(A, "/api/search", {"query": "lighthouse"}, token)[1]["total"] == 1
+
+
+def test_a_request_that_arrived_before_a_pause_is_not_answered_after_it(machines, linked, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    # The request has been read from the network. Its key has not been checked yet.
+    arriving = hold(a, "receive")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert arriving.reached.wait(5)
+    a.manage("pause", {})
+    a.manage("resume", {})
+    arriving.release()
+    status, reply = _answer(client)
+    assert (status, reply["code"], set(reply)) == (503, "paused", {"ok", "error", "code"})
+    assert isinstance(arriving.outcome, LinkError) and arriving.outcome.code == "paused"
+    assert proxy.request(A, "/api/search", {"query": "lighthouse"}, token)[1]["total"] == 1
+
+
+def test_sharing_is_off_from_the_moment_the_pause_is_saved(machines, linked, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    reading = hold(a.catalog, "search")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert reading.reached.wait(5)
+    stopping = hold(a, "_halt")
+    pausing = threading.Thread(target=a.manage, args=("pause", {}), daemon=True)
+    pausing.start()
+    assert stopping.reached.wait(5)
+    # The pause is on file. The listener is still up and this request is still running.
+    assert json.loads(a._statefile.read_bytes())["paused"] and a.port
+    reading.release()
+    status, reply = _answer(client)
+    assert (status, reply["code"]) == (503, "paused")
+    stopping.release()
+    pausing.join(5)
+    assert not pausing.is_alive() and not a.port and stopping.outcome == ("returned", None)
+
+
+@pytest.mark.parametrize("nothing_works", [False, True])
+def test_an_answer_stops_even_if_its_socket_cannot_be_shut(machines, linked, hold, monkeypatch, nothing_works):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    shutdown, detach, failed = socket.socket.shutdown, socket.socket.detach, []
+
+    def no_shutdown(sock, how):
+        if how == socket.SHUT_RDWR and not failed:
+            failed.append(sock)
+            raise OSError("The socket could not be shut.")
+        return shutdown(sock, how)
+
+    def no_detach(sock):
+        if nothing_works and failed == [sock]:
+            failed.append("detach")
+            raise OSError("The socket could not be taken away.")
+        return detach(sock)
+
+    monkeypatch.setattr(socket.socket, "shutdown", no_shutdown)
+    monkeypatch.setattr(socket.socket, "detach", no_detach)
+    committed = _hold_answer(hold, "committed")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert committed.reached.wait(5)
+    a.manage("revoke_phone", {})
+    assert len(failed) == 1 + nothing_works
+    committed.release()
+    head, _, body = _drain(client).partition(b"\r\n\r\n")
+    # With the socket still open the status line can leave. The library data cannot.
+    assert body == b"" and (head.startswith(b"HTTP/1.0 200 ") if nothing_works else head == b"")
+    assert committed.sent() == [(200, None)] and _no_request_on_record(a)
+
+
+def test_the_gate_is_free_while_an_answer_is_being_ended(machines, linked, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    committed = _hold_answer(hold, "committed")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert committed.reached.wait(5)
+    shutting = hold(socket.socket, "shutdown", lambda sock, how: how == socket.SHUT_RDWR)
+    removing = threading.Thread(target=a.manage, args=("revoke_phone", {}), daemon=True)
+    removing.start()
+    assert shutting.reached.wait(5)
+    assert not a._gate.locked()
+    closing = threading.Thread(target=a.close, daemon=True)
+    closing.start()
+    closing.join(3)
+    assert not closing.is_alive() and removing.is_alive()
+    shutting.release()
+    removing.join(5)
+    committed.release()
+    assert _drain(client) == b"" and _was_cut(committed) and not removing.is_alive()
+
+
+def test_removing_a_phone_stops_a_write_that_is_waiting_on_the_network(machines, linked, monkeypatch):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    # An answer far larger than the socket buffers, to a phone that is not reading.
+    size = 8 * 1024 * 1024
+    monkeypatch.setattr(a.catalog, "search", lambda *args, **kwargs: {"items": ["x" * size]})
+    sendall = socket.socket.sendall
+    blocked, finished, accepted, failure = threading.Event(), threading.Event(), [], []
+
+    def in_pieces(sock, data, *args):
+        if len(data) < size:
+            return sendall(sock, data, *args)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        try:
+            for start in range(0, len(data), 16384):
+                if not select.select([], [sock], [], 0)[1]:
+                    blocked.set()
+                sendall(sock, data[start:start + 16384], *args)
+                accepted.append(time.monotonic())
+        except OSError as error:
+            failure.append(error)
+            raise
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(socket.socket, "sendall", in_pieces)
+    client = _raw_request(a, "search", {}, token, receive_buffer=32768)
+    if not blocked.wait(5):
+        client.close()
+        pytest.skip("This platform took the whole answer without making the writer wait.")
+    time.sleep(0.05)
+    assert not finished.is_set()
+    a.manage("revoke_phone", {})
+    removed = time.monotonic()
+    received = len(_drain(client))
+    assert finished.wait(5)
+    # The write the handler was waiting in failed. No piece was handed over after the removal.
+    assert failure and all(moment < removed for moment in accepted)
+    assert received < size and _no_request_on_record(a)

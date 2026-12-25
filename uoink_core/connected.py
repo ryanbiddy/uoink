@@ -76,10 +76,6 @@ def _resolve(host, port):
 
 
 _DNS = threading.BoundedSemaphore(3)
-# Held while a pairing file (connected/device.json) is read at start or written.
-# A reader that closes may still be finishing one write. The next reader on the
-# same profile waits for it here, and close() itself never waits for a file.
-_PAIRING = threading.Lock()
 
 
 class _PrivateTLS(http.client.HTTPSConnection):
@@ -153,6 +149,10 @@ class _Listener(ThreadingHTTPServer):
             self.slots.release()
 
 
+class _Cut(Exception):
+    """The request stopped standing while its answer was being written."""
+
+
 def _refusal(error):
     status = {"not_paired": 403, "private_only": 403, "unknown_route": 404, "item_missing": 404,
               "paused": 503}.get(error.code, 400)
@@ -181,7 +181,7 @@ class _Reader(BaseHTTPRequestHandler):
         data = response if isinstance(response, bytes) else encode(response).encode()
         # Nothing is written before this point. An answer for a reader starts
         # only while its key still stands, and is cut if the key is withdrawn.
-        with self.server.service.sending(reader, self.connection):
+        with self.server.service.sending(reader, self.connection) as standing:
             self.send_response(code)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(data)))
@@ -192,7 +192,9 @@ class _Reader(BaseHTTPRequestHandler):
             self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; base-uri 'none'; "
                              "object-src 'none'; form-action 'none'; frame-ancestors 'none'; "
                              "img-src 'self' blob:; media-src blob:")
+            standing()
             self.end_headers()
+            standing()
             self.wfile.write(data)
 
     def _reply(self, code, response, reader):
@@ -233,7 +235,7 @@ class _Reader(BaseHTTPRequestHandler):
             # An invitation is not a reader's key. Every other answer from here
             # on, an error included, goes out only while that key still stands.
             reader = None if action == "claim" else token
-            value = service.receive(action, body, token, self.connection)
+            value = service.receive(action, body, token, self.connection, self.server)
             return self._reply(200, dict(value, ok=True), reader)
         except LinkError as error:
             return self._reply(*_refusal(error), reader)
@@ -270,14 +272,24 @@ class Service:
         # The gate. It guards who may read (_access), the requests whose key was
         # accepted (_turns), the listener, and whether this reader has stopped
         # (_stop) or closed for good (_closed). Unlike _lock it is never held
-        # during index, file or network work, so removing a reader, pausing and
-        # closing never wait behind a slow request.
+        # during index, file, socket or thread work, so removing a reader,
+        # pausing and closing never wait behind a slow request.
         self._gate = threading.Lock()
         self._access = _Access()
         self._turns = {}  # connection -> [key digest, True once its answer is being written]
         self._stop = threading.Event()
         self._closed = False
         self._listener = self._worker = None
+        # Once closed, this reader must leave alone everything the next reader
+        # on the same profile uses. Each of those is changed only while its own
+        # lock is held and only after checking, under that lock, that the reader
+        # is still open: the port (_port_use), the pairing file (_file) and the
+        # index (the catalog checks inside its write transaction). close()
+        # passes through _port_use and _file, so a bind or a write it overlaps has
+        # finished when it returns. The index lock does the same for a change
+        # already in its transaction.
+        self._port_use = threading.Lock()
+        self._file = threading.Lock()
         self.catalog = None
         self._last, self._error, self._code = {}, None, None
 
@@ -291,7 +303,7 @@ class Service:
 
     def _save(self, config):
         """Record who may read. Call with the lock held."""
-        with _PAIRING:
+        with self._file:
             # Once this reader has closed, another may open the same profile. A
             # late write from this one would undo what the owner changed there.
             require(not self._closed, *_CLOSED)
@@ -305,7 +317,8 @@ class Service:
         every request whose key it no longer holds."""
         with self._gate:
             self._access = _Access.of(config)
-            self._cut()
+            cut = self._cut()
+        self._shut(cut)
 
     def _configuration(self):
         try:
@@ -331,8 +344,7 @@ class Service:
     def boot(self, *, restored=False):
         with self._lock:
             try:
-                with _PAIRING:  # A write by the reader that just closed here has finished.
-                    cfg = self._configuration()
+                cfg = self._configuration()
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 self._error = ("Could not read the private pairing settings in connected/device.json. "
                                "Restore that file from a backup, then choose Resume sharing.")
@@ -351,30 +363,47 @@ class Service:
                 self._error = self._code = None
 
     def _listen(self):
-        try:
-            listener = _Listener(self, self._port)
-        except OSError:
-            self._error = "The private reader port is busy. Your pairing is safe. Retry after the port is free."
-            self._code = "port_busy"
-            return False
-        serving = threading.Thread(target=listener.serve_forever, args=(0.1,), name="Private library", daemon=True)
-        with self._gate:
-            # The reader may have stopped while the port was being bound. A
-            # listener installed now would outlive it and answer with old access.
-            ready = not self._stop.is_set() and self._listener is None
-            if ready:
-                serving.start()  # Started here, so whoever takes the listener can always shut it down.
-                self._listener = listener
-        if not ready:
-            listener.server_close()
-            return False
+        with self._port_use:
+            if self._stop.is_set() or self._listener is not None:
+                return False
+            try:
+                listener = _Listener(self, self._port)
+            except OSError:
+                self._error = "The private reader port is busy. Your pairing is safe. Retry after the port is free."
+                self._code = "port_busy"
+                return False
+            installed, ready = threading.Event(), False
+
+            def serve():
+                installed.wait()
+                if listener.fileno() != -1:
+                    listener.serve_forever(0.1)
+
+            try:
+                # The thread exists before the listener is on record, so whoever
+                # takes the listener can always shut it down.
+                threading.Thread(target=serve, name="Private library", daemon=True).start()
+                with self._gate:
+                    # close() may have set this since the check above. It is now
+                    # waiting for _port_use, and the port is free again before
+                    # it gets it. (Pausing cannot run here: it needs the lock
+                    # that every caller of this method holds.)
+                    ready = not self._stop.is_set()
+                    if ready:
+                        self._listener = listener
+            finally:
+                if not ready:
+                    listener.server_close()
+                installed.set()
+            if not ready:
+                return False
         self._error = self._code = None
         return True
 
     def _start(self, cfg):
         require(self._listener is None, "The reader is already active.")
         self._cfg = cfg
-        self.catalog = Catalog(self.idx, self.root, self.roots, cfg["device"])
+        self.catalog = Catalog(self.idx, self.root, self.roots, cfg["device"], live=self._open_for_writes)
         self._error = self._code = None
         self._grant(cfg)
         if cfg.get("paused"):
@@ -386,33 +415,53 @@ class Service:
         self._wake.clear()
         self._listen()
         if self._auto:
-            self._worker = threading.Thread(target=self._run, args=(stop,), name="Library sync", daemon=True)
-            self._worker.start()
+            worker = threading.Thread(target=self._run, args=(stop,), name="Library sync", daemon=True)
+            worker.start()  # Before it is on record, so that nobody joins a thread that has not started.
+            self._worker = worker
+
+    def _open_for_writes(self):
+        return not self._closed
 
     def _halt(self, *, closing=False):
         """Stop answering and listening. Sharing can start again unless `closing`.
 
-        This takes only the gate, never the lock, so it does not wait behind a
-        search, a disconnect or a sync page. Requests are retired first and the
-        port is given up after, so no later reader on this port can overlap
-        with an answer from this one.
+        This never takes the lock, so it does not wait behind a search, a
+        disconnect or a sync page. Requests are retired first and the port is
+        given up after, so no later reader on this port can overlap with an
+        answer from this one. It waits only for a bind or a pairing file write
+        that was already under way, for the listener to stop, and up to two
+        seconds for the sync worker.
         """
         with self._gate:
             self._closed = self._closed or closing
             self._stop.set()
             listener, self._listener = self._listener, None
-            self._cut()
+            cut = self._cut()
+        self._shut(cut)
         self._wake.set()
-        if listener:
-            listener.shutdown()
-            listener.server_close()
-        if self._worker and self._worker is not threading.current_thread():
-            self._worker.join(2)
+        with self._port_use:
+            # Held by a bind in progress, and by another caller that is still
+            # shutting down the listener it took. Either way the port is free
+            # when this returns.
+            if listener:
+                listener.shutdown()
+                listener.server_close()
+        if closing:
+            with self._file:
+                pass  # A pairing file write that began before closing has finished. No other can begin.
+        worker = self._worker
+        if worker and worker is not threading.current_thread():
+            worker.join(2)
 
     def close(self):
-        """Stop for good. After this returns the reader answers nobody, holds
-        no port and never writes the pairing file, so another reader can open
-        the same profile. A request still running here gets no library data."""
+        """Stop for good, so that another reader can open the same profile.
+
+        After this returns the reader answers nobody, holds no port, and makes
+        no further change to the pairing file. It starts no further change to
+        the index either, and one already inside its transaction finishes
+        before the index lets anyone else in. A request still running here gets
+        no library data.
+        """
         self._halt(closing=True)
 
     def _run(self, stop):
@@ -496,8 +545,7 @@ class Service:
             require(data.get("confirm") is True)
             with self._lock:
                 try:
-                    with _PAIRING:
-                        existing = self._configuration()
+                    existing = self._configuration()
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     raise LinkError("Check the existing pairing file first.", "pairing_unreadable") from None
                 require(not existing and not self._cfg and not self._listener,
@@ -507,7 +555,7 @@ class Service:
                     require(data.get("clear") is True,
                             "Connected copies from an earlier pairing are still here. Clear them first. "
                             "Your own edits are saved to a file before anything is removed.", "stale_copies")
-                    archive = Catalog.clear_leftovers(self.idx, self.root)
+                    archive = Catalog.clear_leftovers(self.idx, self.root, live=self._open_for_writes)
                 cfg = {"device": secrets.token_hex(16), "address": address}
                 self._save(cfg)
                 self._start(cfg)
@@ -552,7 +600,7 @@ class Service:
                         try:
                             self._save(kept)
                             self._error = self._code = None
-                        except OSError:
+                        except (OSError, LinkError):
                             pass
                     raise
                 self._save({})
@@ -642,22 +690,36 @@ class Service:
         return computer
 
     def _cut(self):
-        """Stop every request whose key no longer stands. Call with the gate held.
+        """Take every request whose key no longer stands off the record. Call
+        with the gate held, then pass the result to _shut() without it.
 
-        A request still waiting for the library is taken off the record, and
-        sending() then refuses it. An answer being written has its socket shut,
-        which fails the write in progress, so nothing more reaches the network.
+        sending() refuses a request that is off the record, and an answer that
+        is being written stops before its next part.
         """
-        for connection, (digest, writing) in list(self._turns.items()):
+        writing = []
+        for connection, (digest, started) in list(self._turns.items()):
             try:
                 self._holder(digest)
             except LinkError:
                 del self._turns[connection]
-                if writing:
-                    try:
-                        connection.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
+                if started:
+                    writing.append(connection)
+        return writing
+
+    @staticmethod
+    def _shut(connections):
+        """End answers that were being written. Shutting the socket fails a
+        write in progress, so nothing more is handed to the network."""
+        for connection in connections:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                try:
+                    # close() would wait for the handler's file objects. Taking
+                    # the descriptor away fails the handler's next write.
+                    socket.close(connection.detach())
+                except OSError:
+                    pass
 
     @contextmanager
     def sending(self, token, connection):
@@ -668,10 +730,13 @@ class Service:
         the last step before the first byte: the answer leaves only if the
         request is still on record, which means its key has stood since it was
         accepted. A refusal raises LinkError and nothing has been written.
-        After that, _cut() ends the answer if the key stops standing.
+
+        Yields a check for the writer to call before each part of the answer.
+        Once _cut() has taken the request off the record, the check stops the
+        answer there, whether or not its socket could be shut.
         """
         if token is None:
-            yield
+            yield lambda: None
             return
         digest = _digest(token)
         with self._gate:
@@ -682,8 +747,16 @@ class Service:
                 # sharing was off is not sent. The reader keeps its key and retries.
                 raise LinkError(*_PAUSED)
             turn[1] = True
+
+        def standing():
+            with self._gate:
+                if connection not in self._turns:
+                    raise _Cut()
+
         try:
-            yield
+            yield standing
+        except _Cut:
+            pass
         except OSError:
             with self._gate:
                 if connection in self._turns:
@@ -695,7 +768,9 @@ class Service:
         with self._gate:
             self._turns.pop(connection, None)
 
-    def receive(self, action, data, token, connection=None):
+    def receive(self, action, data, token, connection=None, listener=None):
+        """Answer one reader request. The handler passes its connection and the
+        listener the request arrived on."""
         digest = _digest(token)
         with self._lock:
             require(self.address, *_DENIED)
@@ -717,6 +792,9 @@ class Service:
                 return {"device": self.catalog.device, "token": issued}
             with self._gate:
                 computer = self._holder(digest)
+                # A request that arrived on a listener which has since stopped
+                # was sent before a pause, even if sharing is on again by now.
+                require(listener is None or listener is self._listener, *_PAUSED)
                 if connection is not None:
                     self._turns[connection] = [digest, False]
             if computer:

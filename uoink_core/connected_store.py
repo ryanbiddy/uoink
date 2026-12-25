@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 
 import library_lookup
 import library_pack
@@ -69,6 +70,16 @@ def _maxseq(db, actor=None, other_than=None):
 
 def _now():
     return min(int(time.time() * 1000), _MAX_FLOOR)
+
+
+@contextmanager
+def _changing(idx, live):
+    with idx.write_transaction() as db:
+        # The reader behind this change may have closed while the change waited
+        # for the index. Another reader may own these rows by now, so the check
+        # is made here, with the index held, and a refusal changes nothing.
+        require(live is None or live(), "The connected library is restarting. Try again.", "unavailable")
+        yield db
 
 
 def _write(db, actor, item_id, field, value, floor=0):
@@ -152,13 +163,20 @@ def _project(db, item_id):
 
 
 class Catalog:
-    def __init__(self, idx, root, roots, device):
+    def __init__(self, idx, root, roots, device, *, live=None):
         require(device_id(device))
         self.idx, self.root, self.roots, self.device = idx, root, roots, device
+        self._live = live
         self.reader = LibraryReader(None, data_root=root)
         self._scan = threading.Lock()
         self._floor = 0  # The highest number of ours that the peer is known to hold.
         self._resend = False
+
+    @contextmanager
+    def _writing(self):
+        """Every change this catalog makes to the index goes through here."""
+        with _changing(self.idx, self._live) as db:
+            yield db
 
     def cursor(self, actor):
         with self.idx._lock:
@@ -194,7 +212,7 @@ class Catalog:
         """
         if not self._resend:
             return
-        with self.idx.write_transaction() as db:
+        with self._writing() as db:
             seq = max(_maxseq(db, self.device), self._floor, _now())
             for row in db.execute(
                     "SELECT seq FROM connected_events mine WHERE actor=? AND NOT EXISTS ("
@@ -221,7 +239,7 @@ class Catalog:
             seen = ev["seq"]
             _check(ev["field"], ev["value"])
         require(len(encode(changes).encode()) <= _MAX_BATCH + 65536)
-        with self.idx.write_transaction() as db:
+        with self._writing() as db:
             require(not db.execute("SELECT 1 FROM connected_events WHERE actor NOT IN (?,?) LIMIT 1",
                                    (sender, self.device)).fetchone(), "Disconnect the previous computer first.")
             known = _maxseq(db, sender)
@@ -248,11 +266,11 @@ class Catalog:
                        ("connected_events", "connected_edits", "connected_scans", "connected_items"))
 
     @staticmethod
-    def clear_leftovers(idx, root):
+    def clear_leftovers(idx, root, *, live=None):
         """Rows without a pairing file. Their device key is unknown, so archive every
         version of each field the owner edited, with its author, before removing them."""
         name = None
-        with idx.write_transaction() as db:
+        with _changing(idx, live) as db:
             rows = db.execute("SELECT e.actor,e.item_id,e.field,e.value FROM connected_events e "
                               "JOIN connected_edits USING(item_id,field) WHERE field<>'source' "
                               "ORDER BY e.actor,e.seq").fetchall()
@@ -271,7 +289,7 @@ class Catalog:
         """Archive this owner's edits before removing replicas. Fail closed on write errors."""
         name = "my-edits-" + self.device + ".jsonl"
         path = self.root / "connected" / name
-        with self._scan, self.idx.write_transaction() as db:
+        with self._scan, self._writing() as db:
             if not db.execute("SELECT 1 FROM connected_edits LIMIT 1").fetchone():
                 # A retried disconnect reports the archive the interrupted one wrote.
                 name = name if path.is_file() else None
@@ -359,7 +377,7 @@ class Catalog:
             field, value = "hidden", operation == "hide"
         else:
             raise LinkError()
-        with self.idx.write_transaction() as db:
+        with self._writing() as db:
             item = _resolve(db, key)
             require(item and (operation == "restore" or not item["hidden"]), "That save is unavailable.", "item_missing")
             if operation in ("change_note", "remove_note"):
@@ -421,7 +439,7 @@ class Catalog:
             return {"indexed": indexed, "skipped": skipped}
 
     def _store(self, key, row, old, sig, data, shelves, new_pins):
-        with self.idx.write_transaction() as db:
+        with self._writing() as db:
             current = db.execute("SELECT * FROM yoinks WHERE video_id=?", (key,)).fetchone()
             if not current or row != dict(current):
                 return False  # Changed under us. Try again on the next pass.
@@ -442,7 +460,7 @@ class Catalog:
         return True
 
     def _remove(self, key):
-        with self.idx.write_transaction() as db:
+        with self._writing() as db:
             # Only the explicit Hide action may hide the peer's own capture.
             _write(db, self.device, key, "source", None, self._floor)
             db.execute("UPDATE connected_scans SET removed=1 WHERE item_id=?", (key,))
