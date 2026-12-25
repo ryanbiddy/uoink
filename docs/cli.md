@@ -369,14 +369,14 @@ Uoink can't tell captions that were cut off from a video that goes quiet: both a
 - The video goes on for a minute or more after the last caption, or for more than a quarter of its length and at least five seconds.
 - It has no captions for five minutes or more in the middle or at the start, and that hole is more than a quarter of it.
 - Its length is missing, or the captions run far past it.
-- It was saved during a live stream or right after one. Save it again once the recording is ready.
+- It was saved during a live stream or right after one, whether the words are captions or a local transcription. Save it again once the recording is ready.
 - Local transcription heard only sections of it.
 
-Captions that label the rest as sound, such as `[Music]`, explain it, and so does local transcription of the whole file. The first two cases also have `caption_coverage`: `state` (`cut_short` when the captions stop in the first quarter, `ends_early` later, or `gap`), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing." Text mode adds the note after the item.
+Captions that label the rest as sound, such as `[Music]`, explain it, and so does local transcription of the whole finished video. The first two cases also have `caption_coverage`: `state` (`cut_short` when the captions stop in the first quarter, `ends_early` later, or `gap`), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing." Text mode adds the note after the item.
 
 What this means for a script: an exit of 0 from `has --complete` says there is nothing known to save again. It doesn't say every word is there, because it accepts `unknown`. Use `--strict`, or check for `complete: true`, when you need the whole transcript. A tail shorter than a minute can still be missing from a `complete` save.
 
-For YouTube, Uoink asks for a track that stops early once more and keeps whichever answer has more of the words. It doesn't ask again after a rate limit, and it doesn't ask again on other sites. To ask for the captions of a saved video again, capture it with `--full`. The saved words stay when the new track lacks more than ten seconds of them in one place and adds less than it loses. A video whose length changed takes the new track. As before, a full save again replaces hand edits to the transcript when it takes the new track.
+For YouTube, Uoink asks for a track that stops early once more and keeps whichever answer has more of the words. It doesn't ask again after a rate limit, and it doesn't ask again on other sites. To ask for the captions of a saved video again, capture it with `--full`. Uoink compares the two tracks cue by cue, by text and time, and the saved words stay when the new track leaves out more than it adds. Sound labels don't count as words, and a corrected cue doesn't count as lost. A video whose length changed takes the new track. As before, a full save again replaces hand edits to the transcript when it takes the new track.
 
 The connected library doesn't carry `caption_coverage` yet, so a save that is only on another computer can read `complete` there.
 

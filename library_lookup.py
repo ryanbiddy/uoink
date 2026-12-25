@@ -157,9 +157,11 @@ def _words_end_state(row, meta, kind):
     state = coverage_state({"metadata_json": meta})
     fact = meta.get("caption_coverage")
     if meta.get("transcript_source") not in (None, "captions"):
-        return state if state == "sampled" else None  # a caption fact an older save left behind
+        return state if state in ("sampled", "live") else None  # not a caption fact an older save left behind
     if state or _object(fact).get("state") or "indexed_cues" not in row.keys() or not row["indexed_cues"]:
         return state
+    if transcript_review.still_live(meta):
+        return "live"
     if kind in ("episode", "podcast"):
         return None
     try:

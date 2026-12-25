@@ -68,7 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their indexed cues, then by a read-only background scan (25 rows and 32 MB per tick).
 - When a YouTube caption download stops early, Uoink asks for the same track once more and
   keeps whichever has more of the words. A full save again keeps the saved words when the
-  new captions would lose some of them, and never swaps a whole local transcript for cut
+  new captions leave out more of them than they add, and never swaps a whole local transcript for cut
   captions. A light save made full asks for captions again when its words stop early, the
   video's length changed or it was saved live.
 - The connected library's documents and choice between copies are unchanged, so a save that

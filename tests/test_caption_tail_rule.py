@@ -51,6 +51,8 @@ def state(cues, duration=LONG, held=(), **side):
     # A track is still being written during a live stream and right after it.
     (words(1790), {"saved_while_live": True}, "live"), (words(1790), {"live_status": "post_live"}, "live"),
     (words(1790), {"live_status": "was_live"}, "whole"),
+    # The recording of a stream that just ended may still grow, whoever wrote the words.
+    (words(1790), {"transcript_source": "asr", "saved_while_live": True}, "live"),
     # Local transcription heard the end of the file, unless it heard only sections.
     (words(39), {"transcript_source": "asr"}, "whole"),
     (words(1790), {"transcript_source": "asr", "asr_fallback": {"coverage": "sampled_sections"}}, "sampled"),
@@ -181,7 +183,21 @@ def test_a_full_save_again_never_loses_words(lab, monkeypatch):
 OUTRO = "\n9\n00:29:40,000 --> 00:29:50,000\nThanks for watching\n"
 
 
-@pytest.mark.parametrize("worse", [track(4) + OUTRO, track(175)], ids=["hole-in-the-middle", "last-minute-gone"])
+def silent(cues, *numbers):
+    """``cues`` with some cues turned into a sound label at the same time."""
+    blocks = cues.split("\n\n")
+    return "\n\n".join("\n".join([*block.split("\n")[:2], "[Music]"]) if n in numbers else block
+                       for n, block in enumerate(blocks, 1))
+
+
+def without(cues, number):
+    blocks = cues.split("\n\n")
+    return "\n\n".join(blocks[:number - 1] + blocks[number:])
+
+
+@pytest.mark.parametrize("worse", [
+    track(4) + OUTRO, track(175), track(178), without(track(179), 90), silent(track(179), *range(160, 180))],
+    ids=["hole-in-the-middle", "last-minute-gone", "last-cue-gone", "one-cue-gone", "words-turned-into-labels"])
 def test_a_full_save_again_keeps_words_the_new_track_lost(lab, monkeypatch, worse):
     """The new track passes the tail check, yet it holds less than the saved one."""
     answers(lab, monkeypatch, track(179))
@@ -197,6 +213,79 @@ def test_an_edited_track_of_the_same_length_still_replaces_the_old_one(lab, monk
     answers(lab, monkeypatch, track(179).replace("evidence", "proof"))
     full(lab)
     assert "proof" in sidecar(lab)["transcript"][0]["text"]
+
+
+def test_which_track_has_more_of_the_words():
+    """Cue by cue, by text and time. Only words count, and a corrected,
+    shifted or differently split cue is not a lost one."""
+    lines = ["the tide comes in twice a day", "watch the lower pools first", "Yeah.", "crabs hide under the ledge",
+             "潮だまりには小さな魚がいます", "that is all for today"]
+    base = [(n * 4.0, n * 4.0 + 5, line) for n, line in enumerate(lines)]  # rolling cues overlap
+    more = lambda one, other: transcript_review.has_more_words(one, other, 60)  # noqa: E731
+    for n in range(len(base)):
+        cut = base[:n] + base[n + 1:]
+        assert more(base, cut) and not more(cut, base)
+        label = base[:n] + [(*base[n][:2], "[Music]")] + base[n + 1:]
+        assert more(base, label) and not more(label, base)
+    corrected = [*base[:1], (4.0, 9.0, "watch the lowest pools first"), (8.0, 13.0, "Yes."), *base[3:]]
+    shifted = [(start + 1.5, end + 1.5, text) for start, end, text in base]
+    split = [(0.0, 2.0, "the tide comes in"), (2.0, 5.0, "twice a day"), *base[1:]]
+    merged = [(0.0, 25.0, " ".join(lines))]
+    for edited in (corrected, shifted, split, merged):
+        assert not more(base, edited) and not more(edited, base)
+    repeated = [(n * 10.0, n * 10.0 + 9, "same words") for n in range(6)]
+    assert more(repeated, repeated[:-1]) and more(repeated, repeated[1:])
+    assert not more([(None, None, "no time"), (70, 75, "past the end"), (1, 2, "[Music]"), (3, 4, " ")], [])
+
+
+def test_a_short_track_is_replaced_by_a_slightly_longer_second_answer(lab, monkeypatch):
+    asked = answers(lab, monkeypatch, track(1), track(2), info={"duration": 20})
+    full(lab)
+    assert len(asked) == 2 and reach(lab) == 19 and completeness(lab) == "complete"
+
+
+def damage(env, **values):
+    """The first saved cue without some of its times, or with odd ones."""
+    path = Path(row(env)["sidecar_path"])
+    side = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in values.items():
+        side["transcript"][0].pop(key, None)
+        if value != "gone":
+            side["transcript"][0][key] = value
+    path.write_text(json.dumps(side), encoding="utf-8")
+
+
+@pytest.mark.parametrize("odd", [{"end": "gone"}, {"start": "gone", "end": "gone"}, {"start": None},
+                                 {"start": "0", "end": "9.5"}, {"end": "soon"}, {"end": -4}], ids=str)
+@pytest.mark.parametrize("mode", ["agent_light", "full"])
+@pytest.mark.parametrize("fresh", [track(4), "none"], ids=["short", "empty"])
+def test_a_cue_without_readable_times_keeps_its_words(lab, monkeypatch, odd, mode, fresh):
+    answers(lab, monkeypatch, track(179))
+    lab.save_video(mode)
+    texts = [cue["text"] for cue in sidecar(lab)["transcript"]]
+    damage(lab, **odd)
+    answers(lab, monkeypatch, fresh)
+    full(lab)
+    assert [cue["text"] for cue in sidecar(lab)["transcript"]] == texts
+
+
+def test_sampled_local_transcription_never_replaces_fuller_words(lab, monkeypatch):
+    answers(lab, monkeypatch, track(150))
+    full(lab)
+    answers(lab, monkeypatch, "none")
+    heard = [(0.0, 9.0, "opening words"), (900.0, 909.0, "middle words")]
+    monkeypatch.setattr(server, "_resolve_video_transcript", lambda entries, *a, **k: (
+        entries or heard, "asr", {"status": "ok", "model": "base", "coverage": "sampled_sections"}))
+    full(lab)
+    assert reach(lab) == 1499 and sidecar(lab)["transcript_source"] == "captions"
+
+
+def test_local_transcription_of_a_live_save_reads_unknown(lab, monkeypatch):
+    answers(lab, monkeypatch, "none", info={"live_status": "post_live"})
+    monkeypatch.setattr(server, "_resolve_video_transcript", lambda entries, *a, **k: (
+        [(0.0, 1790.0, "every word so far")], "asr", {"status": "ok", "model": "base"}))
+    full(lab)
+    assert sidecar(lab)["transcript_source"] == "asr" and completeness(lab) == "unknown"
 
 
 def test_a_full_save_again_takes_a_longer_track(lab, monkeypatch):
@@ -334,6 +423,15 @@ def test_an_older_row_is_judged_at_once_and_then_scanned(lab, monkeypatch, fact,
     assert server._run_caption_coverage_backfill_tick()["updated"] == 1
     assert server._run_caption_coverage_backfill_tick()["scanned"] == 0
     assert completeness(lab) == expected
+
+
+def test_an_older_row_that_says_it_was_live_is_unknown(lab, monkeypatch):
+    answers(lab, monkeypatch, track(179))
+    full(lab)
+    forget(lab)
+    with lab.idx.write_transaction() as db:
+        db.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json, '$.live_status', 'is_live')")
+    assert completeness(lab) == "unknown"
 
 
 def test_a_short_clip_from_before_the_rule_is_scanned_too(lab, monkeypatch):

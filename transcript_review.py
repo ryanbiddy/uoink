@@ -1,10 +1,10 @@
 """Keep the original cue and its position while publishing only reviewed speech."""
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 from itertools import groupby
 from pathlib import Path
-import bisect
 import hashlib
 import json
 import math
@@ -496,11 +496,11 @@ def tidy(server, *, apply=False, restore=None):
 # * sampled: local transcription heard only sections of the media.
 #
 # Local transcription of the whole file heard its end, so it is never judged
-# by reach. Sound labels the review held back ([Music]) are part of the track.
+# by reach, only by whether the file was the finished video. Sound labels the review held back ([Music]) are part of the track.
 TAIL_SECONDS, TAIL_SHARE, TAIL_LEAST = 60, 4, 5   # a minute, or over 1/4 and five seconds
 GAP_SECONDS, GAP_SHARE = 300, 4
 CUE_SECONDS = 60               # the most a short cue can cover
-MORE_SECONDS = 10              # words for this long decide which of two tracks to keep
+EDIT_SECONDS = 5               # how far a cue can move between two versions of a track
 COVERAGE_WHOLE = {"state": "whole"}
 LIMITED_STATES = ("cut_short", "ends_early", "gap")  # reported with a note
 PARTIAL_STATES = ("cut_short",)  # research counts the source as partial, not ready
@@ -621,6 +621,8 @@ def coverage_fact(sidecar):
     rows, held = track_rows(sidecar) if isinstance(sidecar, dict) else ([], [])
     if not any(str(row.get("text") or "").strip() for row in rows):
         return None  # the transcript is missing, not short
+    if sidecar.get("saved_while_live") is True or still_live(sidecar):
+        return {"state": "live"}  # the recording itself may still be growing
     source = sidecar.get("transcript_source")
     if source not in (None, "captions"):
         asr = sidecar.get("asr_fallback")
@@ -628,8 +630,6 @@ def coverage_fact(sidecar):
         return {"state": "sampled"} if sampled else dict(COVERAGE_WHOLE)
     if source is None and (sidecar.get("source_type") in ("episode", "podcast") or sidecar.get("transcript_model")):
         return dict(COVERAGE_WHOLE)  # Uoink transcribed the whole episode itself
-    if sidecar.get("saved_while_live") is True or still_live(sidecar):
-        return {"state": "live"}
     duration, extent = _seconds(sidecar.get("duration_seconds")), caption_extent(rows, held)
     state = extent_state(extent, duration)
     if state is None:
@@ -664,36 +664,111 @@ def falls_short(entries, duration):
     return (download_fact(entries, duration) or {}).get("state") in LIMITED_STATES
 
 
-def _words_only_in(rows, other, duration):
-    """The most caption time of ``rows`` inside one hole of ``other``."""
+def timed_entries(rows):
+    """(start, end, text) of every saved cue with text. A cue whose times are
+    missing or unreadable keeps its words, at the place its neighbours give it."""
+    entries, last = [], 0.0
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(row, dict):
+            continue
+        text = row.get("text")
+        text = text if isinstance(text, str) else str(text or "")
+        if not text.strip():
+            continue
+        start, end = _seconds(row.get("start")), _seconds(row.get("end"))
+        if start is None:
+            start = last if end is None else min(last, end)
+        else:
+            start = row["start"] if _number(row["start"]) else start
+        end = start if end is None or end < start else row["end"] if _number(row["end"]) else end
+        entries.append((start, end, text))
+        last = end
+    return entries
+
+
+# A word, or one character of a script written without spaces (Thai to Khmer,
+# kana, Chinese characters).
+_WORDS = re.compile("[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]"
+                    "|[^\\W\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff]+")
+
+
+def _spoken(entries, duration):
+    """Sorted [start, end, words, how many] of the cues with words in the
+    media. Text without spaces, as in Japanese, is compared by character."""
     limit = _seconds(duration) or math.inf
-    holes, end = [], 0.0
-    for start, stop in [*sorted(caption_spans(other)), (limit, limit)]:
-        if start > end:
-            holes.append((end, min(start, limit)))
-        end = max(end, stop)
-    most, spans, at = 0.0, [], -1.0
-    for start, stop in sorted(caption_spans(rows)):
-        start, stop = max(start, at), min(stop, limit)
-        if stop > start:
-            spans.append((start, stop))
-            at = stop
-    for low, high in holes:
-        first = bisect.bisect_right(spans, (low, low)) - 1
-        held = 0.0
-        for start, stop in spans[max(first, 0):]:
-            if start >= high:
+    cues = []
+    for start, end, text in entries:
+        text = str(text or "").strip()
+        if not text or _label(text, text[0] in "♪♫" and text[-1] in "♪♫"):
+            continue
+        span = cue_span(start, end, len(text))
+        if span is None or span[0] >= limit:
+            continue
+        words = _WORDS.findall(unicodedata.normalize("NFKC", text).casefold()) or [text]
+        cues.append([*span, Counter(words), len(words)])
+    return sorted(cues, key=lambda cue: cue[:2])
+
+
+def _nearby(cues, others, slack):
+    """Each cue with the ``others`` within ``slack`` seconds, both sorted by start."""
+    active, following = [], 0
+    for cue in cues:
+        while following < len(others) and others[following][0] <= cue[1] + slack:
+            active.append(others[following])
+            following += 1
+        active = [item for item in active if item[1] >= cue[0] - slack and item[2]]
+        yield cue, [item for item in active if item[0] <= cue[1] + slack]
+
+
+def _left_out(cues, other):
+    """How much text of ``cues`` is missing from ``other`` around the same
+    time. Each cue uses up the words it finds, so a repeated line counts once
+    each time. A cue whose place holds other, unused words was reworded."""
+    rest, missing, changed = [[start, end, words.copy()] for start, end, words, _ in other], [], []
+    # Cues that did not change first, so a lost one can't borrow their words.
+    for cue, near in _nearby(cues, rest, EDIT_SECONDS):
+        same = min((item for item in near if item[2] == cue[2]), key=lambda item: abs(item[0] - cue[0]), default=None)
+        if same:
+            same[2] = Counter()
+        else:
+            changed.append(cue)
+    for cue, near in _nearby(changed, rest, EDIT_SECONDS):
+        start, _end, words, size = cue
+        found, wanted, used = 0, words.copy(), []
+        for item in sorted(near, key=lambda item: abs(item[0] - start)):
+            shared = wanted & item[2]
+            if shared:
+                wanted -= shared
+                for word, count in shared.items():  # "-=" would walk a merged cue's every word
+                    item[2][word] -= count
+                    if not item[2][word]:
+                        del item[2][word]
+                used.append((item, shared))
+                found += shared.total()
+            if not wanted:
                 break
-            held += max(0.0, min(stop, high) - max(start, low))
-        most = max(most, held)
-    return most
+        if found * 2 < size:
+            missing.append(cue)
+            for item, shared in used:
+                item[2].update(shared)
+    lost = 0
+    for (start, end, _words, size), near in _nearby(missing, rest, 0):
+        covered = unused = 0.0
+        for item in near:
+            shared = min(end, item[1]) - max(start, item[0])
+            covered += shared
+            unused += item[2].total() * (shared / (item[1] - item[0]) if item[1] > item[0] else 1)
+        if not near or covered * 2 < end - start or unused * 3 < size:
+            lost += size
+    return lost
 
 
-def has_more_words(rows, other, duration):
-    """``rows`` hold words for a stretch of the media that ``other`` leaves
-    out, and leave out less in turn. A few seconds either way is editing."""
-    gained = _words_only_in(rows, other, duration)
-    return gained > MORE_SECONDS and gained > _words_only_in(other, rows, duration)
+def has_more_words(entries, other, duration):
+    """``entries`` hold words for places where ``other`` has none, and more of
+    them than the other way round. Compares cue by cue, by text and time:
+    sound labels are not words, and a reworded or moved cue is not lost."""
+    mine, theirs = _spoken(entries, duration), _spoken(other, duration)
+    return _left_out(mine, theirs) > _left_out(theirs, mine)
 
 
 def _clock(seconds):

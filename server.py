@@ -9950,8 +9950,8 @@ def _same_length(one, other):
 
 
 def _keep_saved_words(existing, entries, duration, *, original_language=False, upgrade=False):
-    """The saved sidecar when a fresh caption download would lose some of its
-    words, else None. A save again may replace a short track with a longer
+    """The saved sidecar when a fresh caption download would lose more words
+    than it adds, else None. A save again may replace a short track with a longer
     one, never the reverse. A different length means a different cut of the
     video, and a different language is a different request. ``upgrade`` (light
     to full) keeps the saved words unless the download adds to them."""
@@ -9972,7 +9972,7 @@ def _keep_saved_words(existing, entries, duration, *, original_language=False, u
             and transcript_review.coverage_fact(saved) == transcript_review.COVERAGE_WHOLE
             and transcript_review.download_fact(entries, duration) != transcript_review.COVERAGE_WHOLE):
         return saved  # local transcription of the whole file heard its end
-    words = saved["transcript"]
+    words = transcript_review.timed_entries(saved["transcript"])
     if transcript_review.has_more_words(words, entries, duration):
         return saved
     if upgrade and not transcript_review.has_more_words(entries, words, duration):
@@ -10585,7 +10585,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         if (held_transcript and not original_language and _sidecar_has_words(previous_content)
                 and _same_length(previous_content.get("duration_seconds"), duration)
                 and transcript_review.coverage_fact(previous_content) == transcript_review.COVERAGE_WHOLE):
-            entries = [(cue["start"], cue["end"], cue["text"]) for cue in held_transcript]
+            entries = transcript_review.timed_entries(held_transcript)
             caption_kind = previous_content.get("caption_kind")
             captions_skipped_reason = previous_content.get("captions_skipped_reason")
             if highlights:
@@ -10610,7 +10610,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             if saved_words:
                 previous_content = {**saved_words, "comments": previous_content.get("comments")}
                 held_transcript = saved_words["transcript"]
-                entries = [(cue["start"], cue["end"], cue["text"]) for cue in held_transcript]
+                entries = transcript_review.timed_entries(held_transcript)
                 caption_kind = saved_words.get("caption_kind")
                 captions_skipped_reason = saved_words.get("captions_skipped_reason")
                 if policy.special:
@@ -10790,10 +10790,13 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 # 3.19.1: stop as an unfinished save. The downloaded media and
                 # capture-not-finished.txt stay so Finish can try again.
                 raise _transcription_stalled_error(output_folder, asr_fallback)
-            if spare_words and not any(entry[2].strip() for entry in entries):
+            sampled = isinstance(asr_fallback, dict) and asr_fallback.get("coverage") == "sampled_sections"
+            if spare_words and (not any(entry[2].strip() for entry in entries) or sampled
+                                and transcript_review.has_more_words(
+                                    transcript_review.timed_entries(spare_words["transcript"]), entries, duration)):
                 previous_content = {**spare_words, "comments": previous_content.get("comments")}
                 held_transcript = spare_words["transcript"]
-                entries = [(cue["start"], cue["end"], cue["text"]) for cue in held_transcript]
+                entries = transcript_review.timed_entries(held_transcript)
                 caption_kind = spare_words.get("caption_kind")
                 captions_skipped_reason = spare_words.get("captions_skipped_reason")
                 transcript_source = spare_words.get("transcript_source")
@@ -29997,7 +30000,7 @@ class Handler(BaseHTTPRequestHandler):
             corpus_lines += ["## Transcript", ""]
             for ent in transcript_entries:
                 corpus_lines.append(
-                    f"- [{fmt_time(int(ent.get('start') or 0))}] "
+                    f"- [{fmt_time(int(transcript_review._seconds(ent.get('start')) or 0))}] "
                     f"{ent.get('text') or ''}")
             corpus_lines.append("")
         elif held_lines:
