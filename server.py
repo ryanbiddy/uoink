@@ -10469,14 +10469,15 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         usual_format = _platform.video_format(
             "worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
             video_only=original_language and not light)
-        # A kept X clip is handed on (Zing), so it needs its sound. A clip that
-        # is not kept takes the smaller video-only stream as before.
-        media_format = _platform.video_format(
+        # A kept X clip is handed on (Zing), so it needs its sound. That file
+        # is tried first, on its own (see the download below). A clip that is
+        # not kept takes the smaller video-only stream as before.
+        sound_format = _platform.video_format(
             "worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
             video_only=original_language and not light, with_sound=x_video and keep_media)
         media_cmd = [
             *YTDLP_CMD,
-            "-f", media_format,
+            "-f", usual_format,
             "--concurrent-fragments", "4",
             "--retries", "10",
             "--fragment-retries", "10",
@@ -10518,26 +10519,44 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 if not reused_media and not transcript_only:
                     media_cmd[-1] = source_subscriptions.check_public_http_url(url)
 
-                    def download_media():
+                    def download_media(command):
                         _run_subprocess(
-                            media_cmd,
+                            command,
                             cancel_event=cancel_event,
                             check=True,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE,
                             timeout=download_timeout,
                         )
-                    try:
-                        download_media()
-                    except subprocess.CalledProcessError:
-                        if media_format == usual_format:
-                            raise
-                        # The file with sound did not download. Take the
-                        # picture the way every other save does; the words
-                        # still come from the separate audio fetch.
+                    got_sound = False
+                    if sound_format != usual_format and effective_long_video_mode == LONG_VIDEO_MODE_FULL:
+                        # The file with sound downloads into a folder of its
+                        # own. Only a finished file moves beside the capture,
+                        # so a failed, cut or refused attempt leaves nothing
+                        # the usual download or a later Finish could take for
+                        # the video. Then the usual download runs as it always
+                        # has, and the save does no worse than before.
+                        with tempfile.TemporaryDirectory(prefix=".snd-", dir=asset_folder,
+                                                         ignore_cleanup_errors=True) as sound_dir:
+                            sound_cmd = list(media_cmd)
+                            sound_cmd[sound_cmd.index("-f") + 1] = sound_format
+                            sound_cmd[sound_cmd.index("-o") + 1] = str(Path(sound_dir) / "video.%(ext)s")
+                            try:
+                                download_media(sound_cmd)
+                            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                                _raise_if_cancelled(cancel_event)
+                            else:
+                                finished = [
+                                    p for p in Path(sound_dir).glob("video.*")
+                                    if p.suffix.lower() in (".mp4", ".webm", ".mkv") and not p.is_symlink()
+                                    and p.is_file() and p.stat().st_size > 0
+                                ]
+                                if len(finished) == 1:
+                                    os.replace(finished[0], asset_folder / finished[0].name)
+                                    got_sound = True
+                    if not got_sound:
                         _raise_if_cancelled(cancel_event)
-                        media_cmd[media_cmd.index("-f") + 1] = usual_format
-                        download_media()
+                        download_media(media_cmd)
             finally:
                 if not refreshing:
                     # Record only new, regular download outputs. Remember their
