@@ -1764,37 +1764,46 @@ def _completes(full: dict, embed: dict) -> bool:
 def _lost_links(fresh: dict, saved: dict) -> bool:
     """True when both records show a link and only the saved one knows where
     it goes. The post's own media links and the link to its quoted post say
-    nothing the media and the quote don't."""
+    nothing when ``fresh`` has that media and that quote."""
     known = _addresses(fresh)
     followed = {str(link.get("url")) for link in fresh.get("expanded_links") or [] if isinstance(link, dict)
                 and link.get("expanded_url") and link.get("expanded_url") != link.get("url")}
     quote_id = str((fresh.get("quote") or {}).get("id"))
+    counts = _media_counts(fresh)
+    media = all(counts.get(kind, 0) >= n for kind, n in _media_counts(saved).items())
     for link in saved.get("expanded_links") or []:
         target = str(link.get("expanded_url") or "") if isinstance(link, dict) else ""
         short = str(link.get("url")) if target else ""
         if target in ("", short) or target in known or short in followed or short not in known:
             continue
         post = x_embed._STATUS_LINK_RE.fullmatch(target)
-        if not post or not (post.group(3) or post.group(2) == quote_id):
+        if not post or not (media if post.group(3) else post.group(2) == quote_id):
             return True
     return False
+
+
+def _did_not_load(fresh: dict, saved: dict) -> bool:
+    """True for the same words with a part missing this time: where a link
+    goes, the media, the quoted post, or the same inside the quoted post."""
+    if not _same_words(fresh, saved):
+        return False
+    old, new = saved.get("quote") or {}, fresh.get("quote") or {}
+    cut = new.get("text_completeness") == "truncated" and old.get("text_completeness") != "truncated"
+    return _lost_links(fresh, saved) or bool(old.get("text") and (
+        not new.get("text") or cut or _did_not_load(new, old)))
 
 
 def _pick(fresh: dict, saved: dict) -> dict:
     """The one record a re-save keeps for a post, whole."""
     if not x_evidence.bare_embed(saved):
         # The bare embed never holds what another source gave.
-        whole = not x_evidence.bare_embed(fresh) and _holds(fresh, saved) and not _lost_links(fresh, saved)
+        whole = not x_evidence.bare_embed(fresh) and _holds(fresh, saved) and not _did_not_load(fresh, saved)
         return fresh if whole else saved
     # The saved record is only X's embed, so the newer one stands (an edit),
     # unless X cut it or it is the same words with a part that did not load.
     if fresh.get("text_completeness") == "truncated" and saved.get("text_completeness") != "truncated":
         return saved
-    old_quote, quote = saved.get("quote") or {}, fresh.get("quote") or {}
-    lost = _lost_links(fresh, saved) or (old_quote.get("text") and (
-        not quote.get("text") or (quote.get("text_completeness") == "truncated"
-                                  and old_quote.get("text_completeness") != "truncated")))
-    return saved if lost and _same_words(fresh, saved) else fresh
+    return saved if _did_not_load(fresh, saved) else fresh
 
 
 def _with_saved_text(fresh: dict, saved: dict) -> dict | None:

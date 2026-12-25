@@ -595,6 +595,35 @@ def test_a_link_that_does_not_answer_keeps_its_saved_address(refused):
     assert resave(first)[1] == post_of(first)
 
 
+@pytest.mark.parametrize("lost", ["site", "pic", "clip", "quoted", "deep", "deeppic"])
+def test_any_one_link_that_does_not_answer_keeps_the_saved_record(refused, lost):
+    """Each link in the post and in its quoted post fails alone."""
+    refused["embed"][ID] = embed(ID, "Tides " + tco("site") + " " + tco("quoted") + " " + tco(
+        "pic", "pic.twitter.com/pic") + " " + tco("clip", "pic.twitter.com/clip"))
+    refused["embed"][QUOTED] = embed(QUOTED, "Clock " + tco("deep") + " " + tco("deeppic", "pic.twitter.com/deeppic"),
+                                     handle="tide_clock")
+    refused["short"].update({
+        "https://t.co/site": "https://example.org/tides", "https://t.co/deep": "https://example.org/clock",
+        "https://t.co/quoted": f"https://twitter.com/tide_clock/status/{QUOTED}",
+        "https://t.co/pic": f"https://twitter.com/harbor_notes/status/{ID}/photo/1",
+        "https://t.co/clip": f"https://twitter.com/harbor_notes/status/{ID}/video/1",
+        "https://t.co/deeppic": f"https://twitter.com/tide_clock/status/{QUOTED}/photo/1"})
+    first = x_extractor.extract_x_thread(URL)
+    before = post_of(first)
+    assert len(before["expanded_links"]) == 4 and len(before["quote"]["expanded_links"]) == 2
+    del refused["short"][f"https://t.co/{lost}"]
+    assert resave(first)[1] == before
+
+
+def test_an_edit_that_only_removes_the_photo_takes_the_new_copy(refused):
+    refused["embed"][ID] = embed(ID, "Tides " + tco("pic", "pic.twitter.com/pic"))
+    refused["short"]["https://t.co/pic"] = f"https://twitter.com/harbor_notes/status/{ID}/photo/1"
+    first = x_extractor.extract_x_thread(URL)
+    assert post_of(first)["media"]
+    refused["embed"][ID] = embed(ID, "Tides")
+    assert resave(first)[1]["media"] == []
+
+
 @pytest.mark.parametrize("start", [LONG, "Other words. " + LONG])
 def test_a_cut_lookup_never_mixes_with_a_whole_embed(net, start):  # noqa: F811
     net["syndication"][ID] = forbidden()
