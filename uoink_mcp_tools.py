@@ -577,9 +577,10 @@ def bounded_job_status(args, payload, *, backend=None):
     job = payload.get("job")
     if not isinstance(job, dict):
         return payload
+    payload = _label_untrusted("get_job_status", payload)
     result = job.get("result")
     if isinstance(result, dict) and result.get("combined_md_text") and not args.get("full"):
-        size = _json_len(_label_untrusted("get_job_status", payload))
+        size = _json_len(payload)
         if size > _WHOLE_READ_LIMIT:
             summary = {"corpus_refusal": _full_required(size)}
             if isinstance(result.get("per_video"), list):
@@ -7450,7 +7451,9 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
     if not spec:
         return _err("tool not found")
     if name in DISCOVERY_TOOL_NAMES:
-        return _discovery_call(name, arguments, origin=origin, session_hash=session_hash)
+        result = _discovery_call(name, arguments, origin=origin, session_hash=session_hash)
+        # A credit plan has no captions in it, only the numbers to confirm.
+        return _label_untrusted(name, result) if "candidates" in result else result
     if name == "get_playbook_input":
         # Preserve malformed/falsy input for the strict domain validator.
         return spec.handler(arguments)
@@ -7602,7 +7605,10 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "check_live_status",
     "import_list",
     "discover_candidates",
+    "queue_discovered",
+    "transcribe_podcast_episode",
     "get_job_status",
+    "cancel_job",
     "query_by_facets",
     # Claims, comments and evidence, alone or packed for a draft.
     "list_claims",
@@ -7611,6 +7617,7 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "get_taxonomy",
     "analyze_comments",
     "analyze_self_channel",
+    "add_style_anchor",
     "list_style_anchors",
     "assemble_workspace",
     "get_workspace",
@@ -7619,8 +7626,11 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "generate_script",
     "revise_script",
     "get_script",
+    "list_scripts",
     "write_tweet",
     "write_blog",
+    "get_writing_piece",
+    "list_writing_pieces",
     # Stdio also fences these. Over HTTP the notice is the only mark.
     "search_library",
     "get_library_item",
