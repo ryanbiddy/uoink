@@ -46,7 +46,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 ## Known issues
 
 - **Captions that stop early can still count as complete.** You get the warning above, but a search result or `uoink has --complete` can still call that save complete. Check the last timestamp before you rely on it.
-- **Restoring an older library on one of two paired computers** can stop the two from updating each other, sometimes without a warning. Pair them again after a restore. Copy the notes you added in the connected library first, because disconnecting removes them. [The steps are here](https://github.com/ryanbiddy/uoink/blob/v3.22.0/docs/connected-library.md#restoring-a-backup). 3.21.0 has the same problem.
+- **Restoring an older library on one of two paired computers** can stop the two from updating each other, sometimes without a warning. Pause sharing on the other computer before you restore. Afterwards, copy the notes you added in the connected library, disconnect both and pair them again. Disconnecting removes those notes. [The steps are here](https://github.com/ryanbiddy/uoink/blob/v3.22.0/docs/connected-library.md#restoring-a-backup). 3.21.0 has the same problem.
 - **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
 - **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.
