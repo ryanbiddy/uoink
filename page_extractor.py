@@ -60,6 +60,7 @@ from urllib.parse import urlparse
 
 import source_subscriptions
 import article_extractor
+from provenance import well_formed
 from uoink_core.storage import _atomic_write_text
 
 log = logging.getLogger("uoink.page_extractor")
@@ -1681,6 +1682,8 @@ def persist_page_yoink(idx, extract_result: dict, *,
     thumbnail.jpg; http_open is an explicit test injection for that fetch."""
     if not isinstance(extract_result, dict) or not extract_result.get("ok"):
         return None
+    # In place, so the answer the caller sends matches what was saved.
+    extract_result.update(well_formed(extract_result))
     url = extract_result.get("url") or ""
     title = extract_result.get("title") or url
     md = extract_result.get("markdown") or ""

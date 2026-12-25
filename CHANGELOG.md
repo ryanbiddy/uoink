@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `uoink export --flat` starts each file with the channel, publish date, views when saved and
+  save date. `index.json` lists them for `pack` and `export`.
 - Chat apps using `core` can now save X posts, articles, notes and Reddit threads,
   check for saved links and watch playlists. The MCP server offers 100 tools by default,
   42 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`.
@@ -35,6 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A title, comment or note with half an emoji in it now saves. A site that cuts text in the
+  middle of an emoji used to fail the whole save. The broken half is replaced with a question-mark symbol.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.

@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
+from provenance import well_formed
+
 log = logging.getLogger("uoink.list_imports")
 
 SOURCE_HACKERTUBE = "hackertube"
@@ -391,7 +393,7 @@ def parse_save_items(source: str, values: Iterable[Any]) -> list[dict]:
     out = _SaveItems()
     seen: set[str] = set()
     for value in values:
-        item = _save_item(source, value)
+        item = _save_item(source, well_formed(value))
         if not item or item["item_key"] in seen:
             continue
         if len(out) == SAVES_STAGE_MAX:
@@ -549,6 +551,7 @@ def stage_saves(data_root: Path, source: str, items: list[dict], *, filename=Non
     """Atomically stage a bounded list; keep the newest 20 lists. ``folder``
     (an X bookmark folder) or a Takeout playlist file name becomes each
     item's shelf unless the item names its own."""
+    filename, folder = well_formed([filename, folder])
     parsed = parse_save_items(source, items)
     if not parsed:
         raise ImportListError("Found nothing to import in that file.", "empty_file")
@@ -576,7 +579,7 @@ def append_stage_items(data_root: Path, token: str, source: str, items: Iterable
         if source != data["source"]:
             raise ImportListError("source must match the staged saves list.", "invalid_items")
         parsed = parse_save_items(source, items)
-        _default_folder(parsed, folder_name(folder))
+        _default_folder(parsed, folder_name(well_formed(folder)))
         merged = list(data["items"])
         seen = {item["item_key"] for item in merged}
         truncated = bool(data.get("truncated") or getattr(items, "truncated", False) or parsed.truncated)
@@ -603,11 +606,27 @@ def _upload_part_path(data_root: Path, upload_id: str) -> Path:
         raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
 
 
+def _join_cut_emoji(path: Path, chunk: bytes) -> tuple[bytes, int]:
+    """When a client cut an emoji between two chunks, return the chunk with the
+    emoji whole and how many bytes of its first half to drop from the file."""
+    if chunk[:1] != b"\xed":
+        return chunk, 0
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        stream.seek(max(0, size - 3))
+        tail = stream.read(3)
+    if tail[:1] != b"\xed":
+        return chunk, 0
+    pair = well_formed((tail + chunk[:3]).decode("utf-8", "surrogatepass"))
+    return (pair.encode("utf-8") + chunk[3:], 3) if len(pair) == 1 else (chunk, 0)
+
+
 def append_upload_chunk(data_root: Path, text: str, upload_id=None) -> dict:
     """Append UTF-8 text to a bounded upload, keeping at most five parts."""
     if not isinstance(text, str):
         raise ImportListError("csv_text must be a string.", "invalid_items")
-    chunk = text.encode("utf-8")
+    # Keep half an emoji as sent: the next chunk may bring the other half.
+    chunk = text.encode("utf-8", "surrogatepass")
     new = upload_id is None
     if new:
         upload_id = secrets.token_hex(8)
@@ -617,14 +636,18 @@ def append_upload_chunk(data_root: Path, text: str, upload_id=None) -> dict:
     with _stage_lock:
         try:
             received = 0 if new else path.stat().st_size
+            chunk, drop = (chunk, 0) if new else _join_cut_emoji(path, chunk)
         except OSError:
             raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
-        received += len(chunk)
+        received += len(chunk) - drop
         if received > SAVES_FILE_MAX_BYTES:
             path.unlink(missing_ok=True)
             raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab") as stream:
+        with path.open("ab" if new else "r+b") as stream:
+            if drop:
+                stream.truncate(received - len(chunk))
+            stream.seek(0, 2)
             stream.write(chunk)
         if new:
             cutoff = time.time() - SAVES_UPLOAD_TTL_SEC
@@ -647,21 +670,20 @@ def finish_upload(data_root: Path, text: str, upload_id=None, *, source=None, fi
         path = _upload_part_path(data_root, upload_id)
         with _stage_lock:
             try:
-                if path.stat().st_size + len(text.encode("utf-8")) > SAVES_FILE_MAX_BYTES:
-                    raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
                 with path.open("rb") as stream:
                     prefix = stream.read(SAVES_FILE_MAX_BYTES + 1)
             except OSError:
                 raise ImportListError("That saves upload wasn't found. Import the file again.", "not_found")
             finally:
                 path.unlink(missing_ok=True)
-        text = prefix.decode("utf-8") + text
+        text = prefix.decode("utf-8", "surrogatepass") + text  # stage_saves_text checks the whole size
     return stage_saves_text(data_root, text, source=source, filename=filename)
 
 
 def stage_saves_text(data_root: Path, text: str, source=None, filename=None) -> dict:
     if not isinstance(text, str):
         raise ImportListError("csv_text must be a string.", "invalid_items")
+    text = well_formed(text)
     if len(text.encode("utf-8")) > SAVES_FILE_MAX_BYTES:
         raise ImportListError("Saves files must be 5 MB or smaller.", "too_large")
     if source is None:
@@ -922,7 +944,7 @@ def http_get_json(url: str, *, timeout: int = FETCH_TIMEOUT_SEC) -> Any:
     if len(raw) > FETCH_MAX_BYTES:
         raise ImportListError("That list is too large to read.", "too_large")
     try:
-        return json.loads(raw.decode("utf-8", errors="replace"))
+        return well_formed(json.loads(raw.decode("utf-8", errors="replace")))
     except json.JSONDecodeError:
         raise ImportListError("The site didn't return JSON.", "fetch_failed")
 

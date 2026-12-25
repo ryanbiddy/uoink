@@ -97,6 +97,9 @@ text, including long lines and Unicode. Each file's `body_bytes` records the bod
 length before its final added newline, allowing exact reconstruction across parts.
 
 `export --flat` writes one Markdown file per item with a safe, stable filename.
+Each file starts with the title, link, channel, publish date, views when saved and
+save date. A fact Uoink didn't save is left out. `index.json` lists the same facts
+for both formats as `channel`, `published`, `views_when_saved` and `saved`, or `null`.
 Both formats prefer saved media transcripts, retain timestamp links, and exclude
 held lines. Pages, posts and notes use their saved body. Local paths are redacted;
 remote images and HTML tags are removed. Nothing is fetched. Media, screenshots,

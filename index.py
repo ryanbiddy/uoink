@@ -226,20 +226,25 @@ def published_day(value) -> str | None:
     if _ISO_TIME_RE.match(text):
         try:
             moment = datetime.fromisoformat(text[:-1] + "+00:00" if text[-1] in "Zz" else text)
-        except ValueError:
+        except (OverflowError, ValueError):
             return None
-        if moment.tzinfo is not None:
-            moment = moment.astimezone(_tz.utc)
-        return moment.strftime("%Y-%m-%d")
+        return _utc_day(moment)
     try:
         from email.utils import parsedate_to_datetime
         moment = parsedate_to_datetime(text)
-    except (TypeError, ValueError, IndexError):
+    except (OverflowError, TypeError, ValueError, IndexError):
         return None
-    if moment is None:
-        return None
+    return _utc_day(moment) if moment is not None else None
+
+
+def _utc_day(moment: datetime) -> str | None:
+    """The UTC day, or None for a time whose UTC day falls outside years 1 to 9999."""
+    from datetime import timezone as _tz
     if moment.tzinfo is not None:
-        moment = moment.astimezone(_tz.utc)
+        try:
+            moment = moment.astimezone(_tz.utc)
+        except OverflowError:
+            return None
     return moment.strftime("%Y-%m-%d")
 
 

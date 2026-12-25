@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from uoink_core.storage import StorageSubtree, read_checked_json, valid_local_na
 # (index.upsert_yoink) and by the note/image builders.
 MAX_TITLE_CHARS = 300
 _ZWJ = "‍"
+_HALF = re.compile("[\ud800-\udfff]")
 
 
 def _is_continuation(ch: str) -> bool:
@@ -28,6 +30,25 @@ def _is_continuation(ch: str) -> bool:
         or 0xE0020 <= cp <= 0xE007F    # emoji tag sequences
         or 0xDC00 <= cp <= 0xDFFF      # lone low surrogate
     )
+
+
+def well_formed(value):
+    """Return text, lists and dicts with no half emoji left in them.
+
+    JSON can carry half of an emoji (a lone surrogate) when a site cuts text in
+    the middle of one. Python reads it, but no file or database can store it,
+    so one such character would fail the whole save. Two matching halves become
+    the emoji again. A lone half becomes U+FFFD, the usual replacement mark.
+    """
+    if isinstance(value, str):
+        if not _HALF.search(value):
+            return value
+        return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    if isinstance(value, dict):
+        return {well_formed(key): well_formed(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [well_formed(item) for item in value]
+    return value
 
 
 def clamp_title(title, limit: int = MAX_TITLE_CHARS):

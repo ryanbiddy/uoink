@@ -64,7 +64,7 @@ DEFAULT_AUTHOR = "You"
 # out through the /file route without hitting its own cap.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MIN_IMAGE_BYTES = 8  # smaller than any real header -> not an image
-from provenance import MAX_TITLE_CHARS, clamp_title
+from provenance import MAX_TITLE_CHARS, clamp_title, well_formed
 MAX_CAPTION_CHARS = 20_000
 
 # The only formats we accept, keyed by the extension we write on disk. Kept in
@@ -157,6 +157,7 @@ def build_image(image_bytes: bytes, *, mime: str | None = None,
     # different real image type we honour the bytes silently.
     ext = _MIME_EXT[real_mime]
 
+    caption, filename, source_url, author = well_formed([caption, filename, source_url, author])
     clean_caption = (caption or "").strip()
     if len(clean_caption) > MAX_CAPTION_CHARS:
         clean_caption = clean_caption[:MAX_CAPTION_CHARS]
