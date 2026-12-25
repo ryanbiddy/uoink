@@ -902,7 +902,8 @@ def _youtube_refusal(server, error, *, warnings=False):
             code = "network"
     if code is None:
         return None
-    lines = server._error_lines(text) or [line for line in text.splitlines() if line.strip()]
+    # A program yt-dlp also mentions is not why it stopped (missing_program_facts).
+    lines = [line for line in server._error_lines(text) if not server._FFMPEG_MISSING_RE.search(line)] or [line for line in text.splitlines() if line.strip()]
     # yt-dlp often ends on a generic line ("Requested format is not available");
     # quote the line that says why.
     phrases = "|".join(re.escape(p) for p in (*_CHECK_BLOCKED_PHRASES, *_CHECK_GONE_PHRASES))
@@ -937,7 +938,7 @@ def _youtube_lookup(server, kind, target):
     except subprocess.CalledProcessError as exc:
         missing = server.missing_program_facts(exc)
         if missing:
-            return {"code": "failed", **missing, "fatal": True}
+            return {**missing, "fatal": True}
         # The ERROR line decides a failed run: a 404 or 410 that only a WARNING
         # mentions came from a side request and must not hide a 5xx or a timeout.
         stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
@@ -955,7 +956,7 @@ def _youtube_lookup(server, kind, target):
     except OSError as exc:
         missing = server.missing_program_facts(exc)
         if missing:
-            return {"code": "failed", **missing, "fatal": True}
+            return {**missing, "fatal": True}
         return {"code": "failed", "error": f"Could not run yt-dlp: {exc}", "fatal": True}
     # A watch page can answer with a refusal that yt-dlp prints as a warning.
     # A 404 or 410 on a side request inside a warning is not about the video.

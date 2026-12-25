@@ -120,8 +120,7 @@ def test_the_videos_own_reason_beats_a_missing_program(monkeypatch, capsys, stde
 def test_any_other_error_beats_a_missing_program(other, last):
     lines = ["ERROR: Postprocessing: ffmpeg not found. Please install", "ERROR: " + other]
     error = _yt_dlp("\n".join(lines if last else lines[::-1]))
-    if "HTTP Error 403" not in other:
-        assert "ffmpeg" not in str(cli._youtube_refusal(server, error))
+    assert "ffmpeg" not in str(cli._youtube_refusal(server, error))
     assert server.missing_program_facts(error) == {}
     assert not str(server._save_refusal_facts(error).get("code")).startswith("media_requires_")
     assert "Install" not in server.friendly_error(error)
@@ -147,15 +146,19 @@ def test_check_stops_on_any_missing_program(monkeypatch, capsys, error, code, na
     assert f"can't find {named} on this machine" in checked["error"] and server.INSTALL_HELP_URL in checked["error"]
 
 
-@pytest.mark.parametrize("error", [NO_YTDLP[0], NO_YTDLP[1]])
-def test_a_playlist_names_a_missing_program(monkeypatch, error):
+@pytest.mark.parametrize("error,code,named", [
+    (NO_YTDLP[0], "media_requires_ytdlp", "yt-dlp"), (NO_YTDLP[1], "media_requires_ytdlp", "yt-dlp"),
+    (FileNotFoundError(2, "The system cannot find the file specified"), "failed", "yt-dlp or ffmpeg"),
+])
+def test_a_playlist_names_a_missing_program(monkeypatch, error, code, named):
     def start(*args, **kwargs):
         raise error
     monkeypatch.setattr(server, "_run_subprocess", start)
     monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url: url)
     answer = tools.call_tool("uoink_playlist", {"url": "https://www.youtube.com/playlist?list=PLtide00000001"})
-    assert answer["ok"] is False and answer["code"] == "media_requires_ytdlp"
-    assert "can't find yt-dlp" in answer["error"] and server.INSTALL_HELP_URL in answer["error"]
+    assert answer["ok"] is False and answer["code"] == code
+    assert server.friendly_error(RuntimeError(answer["error"])) == answer["error"]  # stored and read back
+    assert f"can't find {named} on this machine" in answer["error"] and server.INSTALL_HELP_URL in answer["error"]
 
 
 def test_a_stored_failure_keeps_the_install_link():

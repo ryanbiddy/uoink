@@ -470,7 +470,10 @@ def settle(server, idx, row):
     code = {"youtube_bot_check": "bot_check", "capture_busy": "busy", "youtube_rate_limit": "rate_limited"}.get(code, code)
     if isinstance(result.get("retry_after_seconds"), int):
         receipt["retry_after_seconds"] = result["retry_after_seconds"]
-    message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
+    error = result.get("error") or result.get("partial_reason") or code
+    if isinstance(error, dict):  # a platform refusal, with install steps longer than the usual limit
+        error = error.get("message") or code
+    message = server._sanitize_error(str(error), max_len=500)
     with idx.write_transaction() as db:
         stored = db.execute("SELECT result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
         _record_failure(db, pending_id, row["attempt_count"], receipt, code, message, stored[0] if stored else None)

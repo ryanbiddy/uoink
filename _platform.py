@@ -298,11 +298,10 @@ def media_capability() -> dict:
         missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
         return {"available": False, "code": "media_requires_ffmpeg",
                 "reason": f"{' and '.join(missing) or 'ffmpeg or ffprobe'} "
-                          f"{'are' if len(missing) > 1 else 'is'} missing from PATH. The ffmpeg package installs both: "
+                          f"{'are' if len(missing) > 1 else 'is'} missing from PATH. Help: https://uoink.app/install The ffmpeg package installs both: "
                           "sudo apt-get install ffmpeg (Debian/Ubuntu), "
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
-                          "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine). "
-                          "More help: https://uoink.app/install"}
+                          "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}
     if sys.platform == "darwin" and mac_bundle_contents() is not None:
         missing = []
         for name in ("ffmpeg", "ffprobe"):

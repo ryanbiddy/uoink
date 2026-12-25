@@ -87,6 +87,20 @@ def test_failures_and_manual_retry(queue, monkeypatch, code, retries):
     assert queue.get_pending(1)["attempt_count"] == 0
 
 
+def test_a_queued_save_keeps_the_whole_linux_install_help(queue, monkeypatch):
+    """The refusal is a dictionary; the row keeps its sentence, not a cut-off copy of the dictionary."""
+    monkeypatch.setattr(server._platform.sys, "platform", "linux")
+    monkeypatch.setattr(server._platform.shutil, "which", lambda name: None)
+    refusal = server._platform.capability_refusal(server._platform.media_capability())
+    command("add", "https://example.test/item")
+    monkeypatch.setattr(registry, "call_tool", lambda *a, **kw: refusal)
+    assert server._retry_pending_one()
+    failed, = command("--failed")["queue"]
+    assert failed["last_error_code"] == "media_requires_ffmpeg"
+    stored = queue.get_pending(1)["last_error"]
+    assert stored == refusal["reason"] and server.INSTALL_HELP_URL in stored and "apk add ffmpeg" in stored
+
+
 def test_status_eta_and_jobs(queue):
     command("add", "https://youtu.be/abcdefghijk", "https://youtu.be/bbcdefghijk")
     status = command()

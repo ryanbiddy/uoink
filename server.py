@@ -11405,7 +11405,7 @@ _RATE_LIMIT_INITIAL_BACKOFF_SEC = _RATE_LIMIT_BACKOFF_SEC[0]
 _YTDLP_MISSING_RE = re.compile(r"No module named '?yt_dlp'?\)?\s*$")
 _FFMPEG_MISSING_RE = re.compile(
     r"\b(ffmpeg|ffprobe) (?:is not installed|(?:is )?not found|could not be found)", re.IGNORECASE)
-_PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp|ffmpeg|ffprobe) on this machine")
+_PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp or ffmpeg|yt-dlp|ffmpeg|ffprobe) on this machine")
 
 
 def missing_media_program(e: BaseException) -> str | None:
@@ -11432,23 +11432,23 @@ def missing_media_program(e: BaseException) -> str | None:
 
 
 def missing_program_facts(e: BaseException) -> dict:
-    """The message, and the code when the program is known, for a failure a
-    missing program caused. Empty for every other failure."""
+    """The code and the message for a failure a missing program caused. Empty
+    for every other failure."""
     program = missing_media_program(e)
-    if program:
-        message = _missing_program_message(program)
-        return {"code": missing_program_code(message), "error": message}
     # A failed launch has an error number and no file name: Windows never says
     # which program it was. Any other missing file is not a program.
-    if isinstance(e, FileNotFoundError) and e.errno is not None and not e.filename:
-        return {"error": _missing_program_message(None)}
-    return {}
+    if not program and not (isinstance(e, FileNotFoundError) and e.errno is not None and not e.filename):
+        return {}
+    message = _missing_program_message(program)
+    return {"code": missing_program_code(message), "error": message}
 
 
 def missing_program_code(message: str | None) -> str | None:
     """The code that goes with a stored or returned missing-program sentence."""
     named = _PROGRAM_NAMED_RE.search(message or "")
-    return ("media_requires_ytdlp" if named[1] == "yt-dlp" else "media_requires_ffmpeg") if named else None
+    if not named:
+        return None
+    return {"yt-dlp": "media_requires_ytdlp", "yt-dlp or ffmpeg": "failed"}.get(named[1], "media_requires_ffmpeg")
 
 
 def _missing_file_message(e: FileNotFoundError) -> str:
@@ -11557,7 +11557,7 @@ def _save_refusal_facts(e: BaseException) -> dict:
     """The code, and any wait, for a save that yt-dlp or a missing program stopped."""
     missing = missing_program_facts(e)
     if missing:
-        return {"code": missing["code"]} if "code" in missing else {}
+        return {"code": missing["code"]}
     return _video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}
 
 
@@ -11718,7 +11718,7 @@ def _plain_error_from_text(text: str) -> str:
         return f"{source} is still live. Try again once the broadcast becomes a replay."
     named = _PROGRAM_NAMED_RE.search(text)
     if named:
-        return _missing_program_message(named[1])
+        return _missing_program_message(None if " or " in named[1] else named[1])
     if "ffmpeg" in lower:
         return "The source came down, but the local media step tripped. Details are tucked below."
     if "whisperx" in lower or "whisper" in lower:
