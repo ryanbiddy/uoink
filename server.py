@@ -423,7 +423,9 @@ MAX_BODY_BYTES = 64 * 1024            # 64KB POST body cap
 MAX_SCREENSHOTS = 200                  # cap per video
 PLAYLIST_VIDEO_CAP = 10                # v2 Playlist Mode first-ship cap
 MAX_SERVED_FILE_BYTES = 10 * 1024 * 1024
-MAX_SIDECAR_BYTES = 2 * 1024 * 1024           # 2MB saved-metadata sidecar cap
+# Saved-details cap, the same as the other places that read this file. An hour
+# of speech with word timings is about 2 MB, so a smaller cap hides long videos.
+MAX_SIDECAR_BYTES = 64 * 1024 * 1024
 # UI re-haul Reader: how many saved comments /yoinks/<id>/details returns,
 # and how much of each comment's text.
 READER_COMMENT_LIMIT = 100

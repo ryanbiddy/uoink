@@ -93,6 +93,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   up or restored. A truthful "incomplete" verdict would make existing callers run a full
   save again, which can overwrite transcript edits; that waits for coordinated transcript
   writing. The connected library's documents and choice between copies are unchanged.
+- Videos of about an hour or more open in the Reader with their screenshots.
+  They fell back to raw text because their details file was over a 2 MB limit.
 
 ## [3.21.0] - 2026-12-15
 
