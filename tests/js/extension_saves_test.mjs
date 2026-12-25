@@ -228,7 +228,15 @@ async function collectors() {
     // A saved post's own links count. Links its author wrote, or that it points at, do not.
     const reddit = collectorEnv("https://www.reddit.com/user/synthetic/saved");
     const post = "/r/test/comments/abc/title/";
-    const saved = { getAttribute: (name) => name === "permalink" ? post : null };
+    const container = (url, parentElement = null) => {
+      const node = { parentElement, getAttribute: (name) => name === "permalink" ? url : null };
+      node.closest = (selector) => selector.includes(".md") ? null : node;
+      return node;
+    };
+    const saved = container(post);
+    const profilePost = container("/user/synthetic/comments/ppp/profile_post/");
+    const crosspost = container("/r/test/comments/ccc/crosspost/");
+    const preview = container("/r/other/comments/ooo/original/", crosspost);
     const link = (url, { inPost = saved, inText = false } = {}) => ({
       getAttribute: (name) => name === "href" ? url : null,
       closest: (selector) => selector.includes(".md") ? (inText ? {} : null) : inPost,
@@ -236,12 +244,14 @@ async function collectors() {
     reddit.rows = [saved, link(post + "def/"), link("/r/other/comments/zzz/linked_thread/"),
       link("/r/other/comments/yyy/in_text/", { inText: true }),
       link("/r/other/comments/xxx/in_comment/", { inPost: null, inText: true }),
+      link("/r/other/comments/vvv/from_profile/", { inPost: profilePost }), profilePost,
+      crosspost, preview, link("/r/other/comments/ooo/original/", { inPost: preview }),
       link("/r/test/comments/www/saved_comment/def/", { inPost: null })];
     reddit.load("content-saves.js");
     reddit.control("send").userClick();
     await settle();
-    assert.deepEqual(reddit.sent[0].items, ["", "def/"].map((tail) => "https://www.reddit.com" + post + tail)
-      .concat("https://www.reddit.com/r/test/comments/www/saved_comment/def/"));
+    assert.deepEqual(reddit.sent[0].items, [post, post + "def/", "/r/test/comments/ccc/crosspost/",
+      "/r/test/comments/www/saved_comment/def/"].map((path) => "https://www.reddit.com" + path));
   }
 
   for (const host of ["www.reddit.com", "old.reddit.com"]) {

@@ -79,6 +79,14 @@
   // inside someone's text, or that a saved post points at, are not.
   const REDDIT_POST = "shreddit-post[permalink], .thing[data-permalink]";
   const REDDIT_TEXT = '.md, .usertext-body, [slot="text-body"]';
+  function savedPostId(node) {
+    let post = null;
+    // The outermost container is the save; a crosspost preview can sit inside it.
+    for (let at = node.closest?.(REDDIT_POST); at; at = at.parentElement?.closest(REDDIT_POST)) post = at;
+    // A post on someone's profile has a /user/ permalink, so read only the id.
+    const link = post && (post.getAttribute("permalink") || post.getAttribute("data-permalink"));
+    return link && link.match(/\/comments\/([A-Za-z0-9]+)/)?.[1].toLowerCase();
+  }
   const MAX_ITEMS = 5000;
   const COLLECT_MS = 500;
   const SCROLL_MS = 2500;
@@ -186,10 +194,8 @@
           || row.getAttribute("data-permalink") || row.getAttribute("href"));
         if (url) {
           const parts = new URL(url).pathname.split("/");
-          const saved = row.closest?.(REDDIT_POST);
-          const own = saved && normalizeRedditPermalink(saved.getAttribute("permalink")
-            || saved.getAttribute("data-permalink"));
-          if (own && new URL(own).pathname.split("/")[4].toLowerCase() !== parts[4].toLowerCase()) continue;
+          const saved = savedPostId(row);
+          if (saved && saved !== parts[4].toLowerCase()) continue;
           remember(`${parts[4].toLowerCase()}:${(parts[6] || "").toLowerCase()}`, url);
         }
         if (items.size >= MAX_ITEMS) break;
