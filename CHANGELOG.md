@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Setup starts with a paste box: save a first video before adding the browser button. It shows
-  the save's progress, then opens the saved video in the dashboard. A 19-second example is one
+  the save's progress, then offers **Open it** to read the saved video in the dashboard. A 19-second example is one
   click away. The window opens in the middle of the screen. In the corner, its footer sat
   behind the taskbar.
 - Setup, the README and the Sources page offer the Chrome Web Store listing first.
@@ -54,13 +54,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An AI app connected before Uoink's first save sees an empty library instead of a
   `library_unavailable` error on `resources/list`. Asking never creates the database.
 - The reader lists each most-replayed time once. Very short videos repeated 0:00.
-- X saves work again. X closed its public post lookup to apps on December 18, 2026, so
-  every text and video save of an X post failed with "X returned HTTP 403." Uoink now
+- X saves work again. X closed its public post lookup to apps around December 18, 2026.
+  Requests to it returned HTTP 403, which broke X text and video saves. Uoink now
   falls back to X's own embed of the post for the words, author, time and quoted post,
-  and yt-dlp's normal lookup for the video. The embed holds one post, so the save says
-  when the rest of a thread is missing. Saving an old link again keeps the fuller saved
+  and yt-dlp's normal lookup for the video. The embed holds one post, so the save warns
+  when it can't check the rest of a thread. Saving an old link again keeps the fuller saved
   post, and says so when X shows different words now.
-- A deleted, protected or suspended X post returns `not_found` instead of `fetch_failed`.
+- When X's embed returns 404 or 410, the save returns `not_found` instead of `fetch_failed`.
+  The post may be deleted or protected, or its account suspended.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
@@ -80,8 +81,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Downloaded podcast audio and video are read only as media files. A feed or site can no longer
   pass off a playlist or manifest as a recording.
 - Coverage counts videos whose IDs start with `sk-`.
-- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
-  started it in. Files with those names in that folder are ignored.
+- Uoink no longer looks for yt-dlp, ffmpeg or ffprobe in the folder a terminal or AI app
+  started it in. The Windows and Mac apps use the copies that come with them.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
@@ -102,8 +103,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   replies, `has`, lookup, search with `search_details=true`, recent, `get`,
   `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard's details
   and research. CLI text output prints the note. Research counts a `cut_short` source as
-  partial, not ready ("0 ready; 1 partial (captions stop early)"). Older saves are judged by
-  a read-only background scan (25 rows and 32 MB per tick).
+  partial, not ready ("0 ready; 1 partial (captions stop early)"). A background scan
+  checks older saves and records the result in the index, up to 25 rows and 32 MB per pass.
 - This is a warning only. Completeness verdicts, `has --complete` exit codes, refetch,
   retry, queue and save behavior are unchanged, and no transcript file is written, backed
   up or restored. A truthful "incomplete" verdict would make existing callers run a full

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ryanbiddy/uoink",
   "title": "Uoink",
-  "description": "YouTube and podcast transcripts saved on your PC. Search them and cite the second. Needs Uoink.",
+  "description": "Search saved YouTube and podcast transcripts and cite timestamps. Requires the Uoink desktop app.",
   "websiteUrl": "https://uoink.app",
   "repository": {
     "url": "https://github.com/ryanbiddy/uoink",

@@ -2,14 +2,14 @@
 
 Uoink is a free app for people who learn from YouTube videos and podcasts. You give it a link. It saves the words on your own computer, so weeks later you can type a few words you remember and land on the minute they were said. You can also connect Claude, ChatGPT or Cursor and ask it to find the line for you.
 
-**X posts save again.** X shut the public lookup Uoink used, so since about December 18 every X post and video failed to save. If you save from X, update to this version. Each link saves one post, and the save tells you when something is missing.
+**X posts save again.** Around December 18, X closed the public lookup Uoink used, and X posts and videos stopped saving. Update to this version to save public ones again. Each link saves one post.
 
-**Your first save is easier.** Setup used to open on a browser extension, and the box for pasting a link came three skips later. Now setup opens on that box.
+**Your first save is easier.** Setup used to ask you to add the browser button before you could paste a link. Now it opens on the paste box.
 
 ## Do this first
 
 1. Download one file from the table at the bottom of this page. On Windows 10 or 11 that's `Uoink-Setup-3.22.0.exe`. On a Mac with Apple silicon and macOS 15 or later it's `Uoink-3.22.0-macos-arm64.dmg`, which is a preview. There's no version for Intel Macs. You don't need the other files to start.
-2. On Windows, open the file. The installer isn't signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. Stop if the warning says anything different. On a Mac, open the file, drag Uoink to Applications and open it from there. To check a file before you open it, see [Check your download](#check-your-download).
+2. On Windows, [check the file](#check-your-download), then open it. The installer isn't signed, so Windows may say "Windows protected your PC". If the check matched, choose **More info**, then **Run anyway**. Stop if the check didn't match or the warning says anything different. On a Mac, open the file, drag Uoink to Applications and open it from there.
 3. Paste one YouTube link into the box that opens. No link handy? Choose **Save a 19-second video**.
 4. When it finishes, choose **Open it** to read your first save. The browser button and the AI connection come next, and you can skip both.
 
@@ -17,11 +17,11 @@ Uoink is a free app for people who learn from YouTube videos and podcasts. You g
 
 ## What works now
 
-- **X posts and videos save.** Uoink reads the post from X's own embed service and gets the video separately. That service gives one post at a time, so a save tells you when the rest of a thread is missing. X can also cut a long post short, and the save says that too. A deleted or private post says so.
+- **X posts and videos save.** Uoink reads a public post from X's own embed service and gets the video separately. That service shows one post at a time, so the save warns you when it can't check the rest of a thread, or when X cut the text short. If X won't show the post, the save says it may be deleted, protected or from a suspended account.
 - **Long videos open properly.** Videos of about an hour or more used to open as a wall of raw text. They now open in the Reader with their screenshots, including ones you saved before.
 - **Uoink warns you when captions stop early.** If captions end before 90% of a video that is ten minutes or longer, the `uoink` command and your AI app say so, for example "The captions stop at 0:39 of 30:00". Your transcript isn't changed. There's one gap, in the known issues below.
 - **YouTube live links.** A `youtube.com/live/` link saves once the stream has become a replay.
-- **More saving from Claude Desktop, ChatGPT and Cursor.** They can now save X posts, Reddit threads, notes and articles, check whether you already saved a link, and watch a playlist for new videos.
+- **More tools in Claude Desktop, ChatGPT and Cursor.** The standard connection now lets them save X posts, Reddit threads, notes and articles, check whether you already saved a link, and watch a playlist for new videos.
 
 ## What was broken and is fixed
 
@@ -39,7 +39,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 ## Safer by default
 
 - On Windows, no other program can listen on Uoink's local address while Uoink is running.
-- Uoink runs its own copy of yt-dlp, and the ffmpeg on your PATH. It ignores files with those names in whatever folder it was opened from.
+- Uoink no longer looks for yt-dlp, ffmpeg or ffprobe in the folder it was opened from. The Windows and Mac apps use the copies that come with them.
 - Downloaded audio and video are read as media only, so a website can't use a disguised file to make Uoink open something else.
 - When an AI app reads your library, more replies tell it that saved text is only text, and not to follow instructions inside it.
 
@@ -48,7 +48,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 - **Captions that stop early can still count as complete.** You get the warning above, but a search result or `uoink has --complete` can still call that save complete. Check the last timestamp before you rely on it.
 - **Restoring an older library on one of two paired computers.** If you changed a note on that computer after the backup was made, it goes back to the older note and the other computer keeps the newer one. Neither one warns you. To fix it, type the note you want on either computer and both will show it. This problem was already in 3.21.0.
 - **Changes made after a restore on 3.21.0** may never have reached the other computer, and updating doesn't send them. Make the change again, or disconnect both computers and pair them again.
-- **The Windows installer isn't signed,** so Windows warns you the first time. The steps under [Check your download](#check-your-download) tell you whether you have the right file.
+- **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
 - **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.
 - **The Mac app is a preview.** It has had less testing than the Windows app.
@@ -56,7 +56,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 
 ## For people who use it with an AI or a script
 
-The MCP server offers 100 tools by default, 42 with `UOINK_MCP_TOOLSET=core` (it was 36), 9 with `search` and 7 with `research`. Failed saves can now return `media_requires_ytdlp` or `media_requires_ffmpeg`, and an unknown tool name returns `unknown_tool`. A deleted or private X post returns `not_found`. Video capture uses yt-dlp 2026.12.06. This release makes no database changes. The [changelog](https://github.com/ryanbiddy/uoink/blob/v3.22.0/CHANGELOG.md) has every change.
+The MCP server offers 100 tools by default, 42 with `UOINK_MCP_TOOLSET=core` (it was 36), 9 with `search` and 7 with `research`. Failed saves can now return `media_requires_ytdlp` or `media_requires_ffmpeg`, and an unknown tool name returns `unknown_tool`. An X post that X's embed service won't show returns `not_found`. Video capture uses yt-dlp 2026.12.06. The database schema stays at version 46. Uoink adds caption coverage to older saves in the background, and removes saved and cancelled queue rows 30 days after they finish. The [changelog](https://github.com/ryanbiddy/uoink/blob/v3.22.0/CHANGELOG.md) has every change.
 
 ## Check your download
 
