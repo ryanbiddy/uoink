@@ -122,6 +122,12 @@ class Pair:
 
 
 @pytest.fixture
+def resend_on(monkeypatch):
+    """Sending the restored history again is off by default. These tests keep it working."""
+    monkeypatch.setattr(connected_store, "RESEND_AFTER_RESTORE", True)
+
+
+@pytest.fixture
 def pair(machines, linked, tmp_path):  # noqa: F811
     return lambda a_kind=Catalog, b_kind=Catalog: Pair(machines, linked, tmp_path, a_kind, b_kind)
 
@@ -143,6 +149,7 @@ def test_changes_after_a_restore_reach_a_new_or_released_reader(pair, reader, or
     p.check()
 
 
+@pytest.mark.usefixtures("resend_on")
 @pytest.mark.parametrize("reader", [Catalog, Released])
 def test_changes_stranded_by_the_released_version_arrive_after_an_update(pair, reader):
     p = pair(reader, Released)
@@ -168,6 +175,7 @@ def test_a_released_source_behaves_as_before(pair):
     assert everything(p.a) == copies and view(p.a, OTHER)[2] == []
 
 
+@pytest.mark.usefixtures("resend_on")
 def test_a_clock_that_went_back_cannot_strand_changes(pair, monkeypatch):
     p = pair()
     p.restore()
@@ -178,6 +186,7 @@ def test_a_clock_that_went_back_cannot_strand_changes(pair, monkeypatch):
     p.check()
 
 
+@pytest.mark.usefixtures("resend_on")
 def test_an_interrupted_resend_continues_without_duplicates(pair, monkeypatch):
     p = pair(Catalog, Released)
     p.restore(Released)
@@ -205,6 +214,7 @@ def test_an_interrupted_resend_continues_without_duplicates(pair, monkeypatch):
     p.check()
 
 
+@pytest.mark.usefixtures("resend_on")
 def test_a_failed_resend_changes_nothing_and_is_retried(pair, monkeypatch):
     p = pair(Catalog, Released)
     p.restore(Released)
@@ -224,6 +234,7 @@ def test_a_failed_resend_changes_nothing_and_is_retried(pair, monkeypatch):
     p.check()
 
 
+@pytest.mark.usefixtures("resend_on")
 def test_a_peer_cannot_use_up_the_numbers(machines):  # noqa: F811
     a, b = machines
     capture(a)

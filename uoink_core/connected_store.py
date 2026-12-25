@@ -29,6 +29,11 @@ from uoink_core.connected_text import (
 _MAX_SEQ = 2**53 - 1
 _COUNTED = 2**40  # Milliseconds passed this in 2004. Lower numbers came from 3.21.0.
 _MAX_FLOOR = 2**52  # A peer's number can't use up the ones this computer needs.
+# Off: a restored computer does not send its whole history again under new numbers.
+# A row sent again looks newer than the copy the peer read before the restore, so an
+# older note could replace a newer one on both computers. Which version should win
+# after a restore is not decided yet. See docs/connected-library.md.
+RESEND_AFTER_RESTORE = False
 _MAX_BATCH = 9 * 1024**2
 
 
@@ -189,10 +194,12 @@ class Catalog:
     def resend(self):
         """Give this computer's changes new numbers after a restore, so the peer reads them.
 
+        Does nothing unless RESEND_AFTER_RESTORE is on.
+
         Call after applying everything the peer has. A change the peer already
         answered keeps its number, or a removed shelf or pin would come back.
         """
-        if not self._resend:
+        if not (RESEND_AFTER_RESTORE and self._resend):
             return
         with self.idx.write_transaction() as db:
             seq = max(_maxseq(db, self.device), self._floor, _now())

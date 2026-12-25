@@ -165,19 +165,23 @@ Changes made after the restore reach the other computer, even if it still runs
 3.21.0. Uoink numbers each change from the computer's clock, so a new change
 always comes after the ones the other computer has already read.
 
-If the restored computer made changes with 3.21.0 or with a clock that was
-behind, the other computer may have skipped them. When the other computer asks
-for changes past the end of the restored history, the restored computer first
-reads everything it missed. Then it sends its shelves, pins, notes, Hide choices
-and saves again. Its restored version of a save, pin, note or Hide choice
-replaces a later version the other computer had read from it.
+The two computers can still show different versions of what you changed on the
+restored computer after the backup was made. The other computer keeps the later
+version, and the restored one shows what the backup had. Neither shows a
+warning. For example, a note you reworded reads the new way on one computer and
+the old way on the other. To bring them back together, type the version you want
+on either computer.
+
+If the restored computer made changes after the restore with 3.21.0 or with a
+clock that was behind, the other computer may have skipped them. They stay on
+the restored computer. Make the change again, or disconnect both computers and
+pair again. Uoink doesn't send the restored history again on its own, because an
+older note could then replace a newer one on both computers. The rule for which
+version should win after a restore is still to be decided.
 
 - An older backup doesn't count as a delete. The other computer keeps copies and
   edits that the backup doesn't have. They don't return to the restored computer.
 - The other computer's own saves, shelves and edits stay as they are.
-- Uoink can't detect a restore if the new history had already passed the old
-  position before the update or before the clock was corrected. If changes are
-  still missing, disconnect both computers and pair again.
 - A phone asks for each save directly, so it doesn't have a position to correct.
   If you open a kept save that the restored computer no longer has, the phone
   removes its offline copy.
