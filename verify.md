@@ -7,12 +7,14 @@ Keep source, installed and live results separate. Report any gap to the
 
 ## Start in a disposable library
 
-From the checkout root, activate a clean virtual environment. Follow the
-[CI workflow](.github/workflows/ci.yml) for dependencies, environment and
-commands (`stdlib-tests`, `backend-static`, `doc-accuracy` and the jobs your
-change affects). See [AGENTS.md](AGENTS.md) for focused tests. Keep automated
-tests offline. Before any test or server import, run this Windows PowerShell
-setup. Repeat it for each separate run, including the live test below.
+Run `python scripts/run_tests.py` first. It sets up its own Python, library and
+port. [AGENTS.md](AGENTS.md) says when to add `--full` and lists focused tests.
+Follow the [CI workflow](.github/workflows/ci.yml) for the other jobs your change
+affects (`backend-static`, `doc-accuracy`). Keep automated tests offline.
+
+For the live test below, or any server import outside that command, use a clean
+Python 3.11 with `requirements-test.txt` installed. Run this Windows PowerShell
+setup from the checkout root and repeat it for each separate run.
 
 ```powershell
 git rev-parse HEAD

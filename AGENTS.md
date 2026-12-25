@@ -31,16 +31,33 @@ Use [REVIEW.md](REVIEW.md) to decide whether it can merge.
 
 ## Run the checks that cover your change
 
-Start with tests for the changed code and its callers. These commands cover
-capture and research, then packaging and upgrades.
-Use a clean virtual environment with the dependencies listed in CI. If Python
-cannot import `tests.mcp_wire`, check whether a third-party `tests` package is hiding it.
+Run the fast lane before every push. It builds its own Python 3.11 with CI's
+packages, gives each run a disposable library and port, and runs all but 14 of about
+14,580 tests in 8 to 10 minutes on a busy 16-thread Windows PC.
 
 ```sh
-python -m pytest -q tests/cli/test_note_roundtrip.py
-python -m pytest -q tests/test_partial_saves.py tests/test_capture_queue_lane.py tests/test_audit_coverage.py
-python -m pytest -q tests/test_installer_files_complete.py tests/test_install_receipt_schema_target.py
+python scripts/run_tests.py
 ```
+
+While you work, start with the tests for the changed code and its callers. These
+commands cover capture and research, then packaging and upgrades.
+
+```sh
+python scripts/run_tests.py tests/cli/test_note_roundtrip.py
+python scripts/run_tests.py tests/test_partial_saves.py tests/test_capture_queue_lane.py tests/test_audit_coverage.py
+python scripts/run_tests.py tests/test_installer_files_complete.py tests/test_install_receipt_schema_target.py
+```
+
+- Run `python scripts/run_tests.py --full` when you change the installer or its
+  receipt kit, helper start, stop or restart, the job queue, stdio or HTTP serving,
+  a migration, or the test setup. CI runs everything on Windows and Ubuntu either way.
+- The slow tests are listed in `tests/slow_tests.txt`, each with a reason. Naming a
+  file runs all of it, slow tests included. Before adding an entry, try to remove
+  the wait. Never list a test because it fails.
+- Tests run in parallel, one file per worker. Take a free port and `tmp_path` in new
+  tests. A fixed port, a shared folder or a machine-wide name will collide.
+- On Windows, don't use a virtual environment. Its `python.exe` starts the real one
+  as a child, which breaks the process and port checks.
 
 - For a new top-level runtime module, update the input, copy and compile steps in
   `build.ps1`, plus `installer/uoink.iss`, `installer/verify_install.ps1` and
