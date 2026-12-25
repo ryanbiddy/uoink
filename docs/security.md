@@ -495,6 +495,9 @@ Capture API validation is separate from the dashboard's link-opening policy:
 - yt-dlp resolves its own requests after admission. During those requests,
   redirect targets are not revalidated by Uoink. The same limit applies to
   subresources loaded by yt-dlp.
+- Playlist IDs must match ASCII `^[A-Za-z0-9_-]{2,}$`; playlist processing is capped at 10 videos.
+- Session IDs must match `^[A-Za-z0-9_-]{1,64}$`.
+- Job IDs must match `^job_[A-Za-z0-9_-]{1,96}$`.
 - Downloaded media is read as media only. ffmpeg chooses a reader from a file's
   content, and playlists and manifests can name other files and addresses, so
   every ffmpeg and ffprobe command that reads a download carries
@@ -502,9 +505,6 @@ Capture API validation is separate from the dashboard's link-opening policy:
   yt-dlp's own conversion and repair steps cannot carry that limit. They stay
   off for podcasts and for audio from sites other than YouTube. yt-dlp still
   repairs YouTube, X, TikTok and Instagram downloads.
-- Playlist IDs must match ASCII `^[A-Za-z0-9_-]{2,}$`; playlist processing is capped at 10 videos.
-- Session IDs must match `^[A-Za-z0-9_-]{1,64}$`.
-- Job IDs must match `^job_[A-Za-z0-9_-]{1,96}$`.
 - Folder names come from `slugify()`, which emits ASCII path segments and guards Windows reserved device names.
 
 ## `/file` sandbox
