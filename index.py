@@ -2741,6 +2741,23 @@ class Index:
             ).fetchone()
         return int(row["n"]) if row else 0
 
+    # What setup shows about a save. "transcript" is whether any of its words
+    # are quotable, from the index: the details file can be too large to serve.
+    _SETUP_ITEM = ("video_id AS id, title, COALESCE(NULLIF(source_type, ''), platform) AS source_kind, "
+                   "EXISTS (SELECT 1 FROM clips WHERE clips.video_id=yoinks.video_id) AS transcript")
+
+    @staticmethod
+    def _setup_item(row) -> dict | None:
+        return {"id": row["id"], "title": row["title"], "source_kind": row["source_kind"],
+                "transcript": bool(row["transcript"])} if row else None
+
+    def setup_item(self, video_id: str) -> dict | None:
+        """One saved item for setup, or None when the library doesn't hold it."""
+        with self._lock:
+            return self._setup_item(self._conn.execute(
+                f"SELECT {self._SETUP_ITEM} FROM yoinks WHERE video_id=? AND deleted_at IS NULL",
+                (video_id,)).fetchone())
+
     def setup_saves(self) -> dict:
         """Small setup projection, reused until a local or external writer changes the index."""
         with self._lock:
@@ -2749,13 +2766,12 @@ class Index:
             if cached and cached[0] == stamp:
                 return cached[1]
             row = self._conn.execute(
-                "SELECT video_id AS id, title, COALESCE(NULLIF(source_type, ''), platform) AS source_kind, "
+                f"SELECT {self._SETUP_ITEM}, "
                 "(SELECT COUNT(*) FROM yoinks WHERE deleted_at IS NULL) AS n "
                 "FROM yoinks WHERE deleted_at IS NULL "
                 f"ORDER BY {capture_time_sql()} DESC, video_id DESC LIMIT 1"
             ).fetchone()
-            latest = {k: row[k] for k in ("id", "title", "source_kind")} if row else None
-            result = {"count": row["n"] if row else 0, "latest": latest}
+            result = {"count": row["n"] if row else 0, "latest": self._setup_item(row)}
             self._setup_saves_cache = (stamp, result)
             return result
 

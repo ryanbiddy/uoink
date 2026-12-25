@@ -19,6 +19,7 @@ import server  # noqa: E402
 import uoink_browser  # noqa: E402
 import uoink_splash  # noqa: E402
 from tests.mcp_wire import StdioClient, isolated_env, initialize_request, rpc  # noqa: E402
+from tests.test_moments import VID, add_cues, library, seed  # noqa: E402, F401
 from tests.test_rate_limit_backoff import URL as QUEUED_URL, retry_queue  # noqa: E402, F401
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -184,6 +185,36 @@ def test_a_stopped_or_unknown_queued_save_is_not_a_failure(queued_live):
     assert _queue_row(queued_live.id)[1]["row"]["status"] == "cancelled"
     assert _queue_row(9999) == (200, {"ok": True, "row": None})
     assert _queue_row("x")[0] == _queue_row(2 ** 63)[0] == 400
+
+
+def _setup_status(query=""):
+    replies = []
+    handler = object.__new__(server.Handler)
+    handler.path, handler.command = "/setup/status" + query, "GET"
+    handler._reject_bad_host = lambda: False
+    handler._check_token = lambda: True
+    handler._send_json = lambda status, body: replies.append((status, body))
+    handler.do_GET()
+    assert replies[-1][0] == 200
+    return replies[-1][1]
+
+
+def test_setup_finds_a_save_by_id_whatever_its_details_file_weighs(library, monkeypatch):  # noqa: F811
+    """A long video's details file can be too large to serve. Setup asks the
+    index, so it can still tell that the save landed."""
+    seed(library)
+    add_cues(library)
+    monkeypatch.setattr(server, "_setup_clients", SimpleNamespace(get=lambda _detect: {"agents": []}))
+    sidecar = Path(library.get_yoink(VID)["sidecar_path"])
+    sidecar.write_bytes(b" " * (server.MAX_SIDECAR_BYTES + 1))
+    found = _setup_status("?item=" + VID)["item"]
+    assert found == {"id": VID, "title": library.get_yoink(VID)["title"], "source_kind": "video", "transcript": True}
+    assert _setup_status()["saves"]["latest"] == found and "item" not in _setup_status()
+    assert _setup_status("?item=nothing")["item"] is None
+    library.insert_citations(VID, [])
+    assert _setup_status("?item=" + VID)["item"]["transcript"] is False
+    library.soft_delete_yoink(VID)
+    assert _setup_status("?item=" + VID)["item"] is None
 
 
 @pytest.mark.parametrize(("screen", "corner"), [((2560, 1440), (960, 475)), ((1280, 720), (320, 115)), ((600, 400), (0, 0))])

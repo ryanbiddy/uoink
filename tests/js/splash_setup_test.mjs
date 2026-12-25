@@ -75,7 +75,8 @@ test('links that cannot be a first save say what to do and keep what was typed',
     ['https://www.youtube.com/@channel',{ok:false,note:"That's a YouTube page, not a video."},"That's a YouTube page, not a video."],
     ['https://www.youtube.com/playlist?list=PL1',{ok:true,source:'youtube_playlist',endpoint:'/playlists',payload_key:'url'},/more than one item/],
     ['https://example.com/feed.xml',{ok:true,source:'podcast_feed',endpoint:'/podcasts/feeds',payload_key:'feed_url'},/more than one item/],
-    ...['https://x.com/nasa/status/1870000000000000000','x.com/nasa','https://www.twitter.com/a/status/2','https://mobile.twitter.com/a/status/2','https://x.com/a/article/3','https://t.co/abc']
+    ...['https://x.com/nasa/status/1870000000000000000','x.com/nasa','https://www.twitter.com/a/status/2','https://mobile.twitter.com/a/status/2','https://x.com/a/article/3','https://t.co/abc',
+      'https://x.com?lang=en','twitter.com#home','https://x.com:443/a/status/12345','x.com:443/a','HTTPS://X.COM/a']
       .map(link=>[link,{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url'},"X links don't work in this box. Paste a YouTube link, or choose Save a 19-second video below."]),
     ['https://example.com/a',{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url',needs_allow:true},/needs your OK/]];
   for (const [link,answer,message] of cases) {
@@ -86,6 +87,14 @@ test('links that cannot be a first save say what to do and keep what was typed',
     assert.equal(s.el('saveError').hidden,false); assert.equal(s.el('firstLink').value,link);
     assert.equal(s.el('saveForm').hidden,false);
     assert.deepEqual(s.calls.filter(c=>!/^\/(token|setup|jobs|detect)/.test(c[0])),[],'nothing is captured');
+  }
+});
+
+test('only X itself is turned away as X', async()=>{
+  for (const link of ['https://x.co/story','https://twitter.co/story','t.com/story','https://netflix.com/a','https://x.com.example.org/a','https://example.org/x.com/a']) {
+    const s=await setup({routes:{'/detect':{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url',canonical:link}}});
+    s.el('firstLink').value=link; await s.act('save-link');
+    assert.ok(s.calls.some(c=>c[0]==='/extract/page'),link);
   }
 });
 
@@ -102,7 +111,8 @@ test('a failed first save says why, points at nothing it does not show and allow
   assert.equal(s.el('saveForm').hidden,false);
 });
 
-const ZOO={id:'jNQXAC9IVRw',title:'Me at the zoo',source_kind:'video'}, OTHER={id:'other',title:'Another save',source_kind:'video'};
+const ZOO={id:'jNQXAC9IVRw',title:'Me at the zoo',source_kind:'video',transcript:true}, OTHER={id:'other',title:'Another save',source_kind:'video',transcript:true};
+const UNKNOWN="Uoink can't tell how that save ended. Look in the dashboard before you save it again.";
 
 test('another save finishing never stands in for the one that was asked for', async()=>{
   const hold=gate(), opened=[]; let s, ref='';
@@ -143,6 +153,7 @@ test('a queued save follows its own row to how it ended', async()=>{
       '/queue/status':(_,path)=>{asked.push(path);return reply;}}});
     await s.act('example'); await s.poll();
     assert.equal(s.el('savePhase').textContent,'Waiting for the live stream to end');
+    if (ends.at(-1).row?.item) s.items[ZOO.id]=ZOO;
     for (reply of ends) await s.poll();
     assert.ok(asked.every(path=>path==='/queue/status?pending_id=23'),'asks about its own row only');
     await s.act('open-saved');
@@ -152,14 +163,52 @@ test('a queued save follows its own row to how it ended', async()=>{
   ({s}=await run(row('running'),row('pending'))); assert.equal(s.el('savePhase').textContent,'Waiting for the live stream to end');
   ({s}=await run(row('failed',{error:'code\nYouTube kept refusing this one.'})));
   assert.equal(s.el('saveError').textContent,'YouTube kept refusing this one.'); assert.equal(s.el('saveForm').hidden,false);
-  for (const gone of [row('cancelled'),{ok:true,row:null}]) {
-    ({s}=await run(gone)); assert.match(s.el('saveError').textContent,/stopped before it finished/);
-  }
+  ({s}=await run(row('cancelled'))); assert.match(s.el('saveError').textContent,/stopped before it finished/);
   // A helper that is busy or restarting is not an answer.
   ({s}=await run({ok:false,error:'too many requests'})); assert.equal(s.el('saveError').hidden,true);
   assert.equal(s.el('saving').hidden,false);
   const won=await run(row('publishing'),row('succeeded',{item:{id:ZOO.id,title:ZOO.title}}));
   assert.equal(won.s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”'); assert.deepEqual(won.opened,[ZOO.id]);
+});
+
+test('a queue record or item that is gone is never read as a result', async()=>{
+  const run=async(reply,{found,helper}={})=>{
+    const opened=[];
+    const s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,'/extract':LIVE,'/queue/status':reply,...helper}});
+    await s.act('example'); if (found) s.items[ZOO.id]=ZOO;
+    s.data.saves={count:1,latest:OTHER}; await s.poll();
+    return {s,opened};
+  };
+  // Finished, then its history was cleared: the library still has the video.
+  let {s,opened}=await run({ok:true,row:null},{found:true});
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  await s.act('open-saved'); assert.deepEqual(opened,[ZOO.id]);
+  // No record and no item, or finished and removed since: say so, claim nothing.
+  for (const reply of [{ok:true,row:null},row('succeeded'),row('succeeded',{item:{id:ZOO.id,title:ZOO.title}})]) {
+    ({s}=await run(reply)); assert.equal(s.el('saveError').textContent,UNKNOWN);
+    assert.equal(s.el('saveForm').hidden,false); assert.equal(s.el('saved').hidden,true);
+    await s.poll(); assert.equal(s.el('saveError').textContent,UNKNOWN,'it stays to be read');
+  }
+  // It turns up after all.
+  s.items[ZOO.id]=ZOO; await s.poll(); assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  // A helper that cannot look yet is asked again.
+  let away=false;
+  ({s}=await run({ok:true,row:null},{helper:{'/setup/status':(_,path)=>{
+    if (path.includes('item=')&&(away=!away)) throw new TypeError('Failed to fetch');
+    return {...BLANK,...(path.includes('item=')?{item:ZOO}:{})};}}}));
+  assert.equal(s.el('saving').hidden,false); assert.equal(s.el('saveError').hidden,true);
+  await s.poll(); assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+});
+
+test('the saved screen promises a transcript only when there is one', async()=>{
+  const copy=async item=>{const s=await setup({routes:{'/detect':VIDEO,'/extract':()=>({ok:true,item_id:item.id,title:item.title})}});
+    s.items[item.id]=item; await s.act('example'); return s;};
+  let s=await copy(ZOO); assert.equal(s.el('savedCopy').textContent,'Open it to read the transcript and search every word.');
+  s=await copy({...ZOO,transcript:false}); assert.equal(s.el('savedCopy').textContent,"This one saved without a transcript. Open it to see what's there.");
+  // Words that land a moment later correct the screen.
+  s.items[ZOO.id]=ZOO; await s.poll(); assert.match(s.el('savedCopy').textContent,/read the transcript/);
+  s=await copy({id:'page1',title:'A page',source_kind:'page',transcript:false});
+  assert.equal(s.el('savedCopy').textContent,'Open it to read what was saved.');
 });
 
 test('a slow older status answer cannot replace the save on screen', async()=>{
@@ -197,22 +246,26 @@ test('a failed save keeps its reason while another save runs', async()=>{
 });
 
 test('a helper that goes away mid-save is named, and the save still shows if it landed', async()=>{
-  const details='/yoinks/'+ZOO.id+'/details'; let landed=false; const opened=[];
-  const lost=async(more={})=>{landed=false;const s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,
+  const opened=[];
+  const lost=async(more={})=>{const s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,
     '/extract':()=>{throw new TypeError('Failed to fetch');},
-    [details]:()=>landed?{ok:true,details:{title:ZOO.title}}:{ok:false,error:'uoink not found'},...more}});
+    // A long video's details file can be refused. It must not be asked for.
+    ['/yoinks/'+ZOO.id+'/details']:{ok:false,error:'sidecar file too large'},...more}});
     await s.act('example'); return s;};
   let s=await lost();
   assert.match(s.el('saveError').textContent,/^Uoink stopped answering for a moment\. If the video/);
   s.data.saves={count:1,latest:OTHER}; await s.poll(); assert.equal(s.el('saveForm').hidden,false,'not ours');
   // Ours landed, and another save landed on top of it before the next look.
-  landed=true; s.data.saves={count:3,latest:OTHER}; await s.poll();
+  s.items[ZOO.id]=ZOO; s.data.saves={count:3,latest:OTHER}; await s.poll();
   assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”'); assert.equal(s.el('saveError').hidden,true);
   await s.act('open-saved'); assert.deepEqual(opened,[ZOO.id]);
   // A new link in the box means they moved on.
   s=await lost(); s.el('firstLink').value='https://youtu.be/dQw4'; s.el('firstLink').listeners.get('input')();
-  landed=true; s.data.saves={count:1,latest:ZOO}; await s.poll();
+  s.data.saves={count:1,latest:ZOO}; await s.poll();
   assert.equal(s.el('saveForm').hidden,false); assert.equal(s.el('firstLink').value,'https://youtu.be/dQw4');
+  // So does leaving the step. It never pulls them back.
+  s=await lost(); await s.act('skip'); s.items[ZOO.id]=ZOO; s.data.saves={count:1,latest:ZOO}; await s.poll();
+  assert.equal(s.page(),'button');
   // No id to look for: say where to look.
   s=await lost({'/detect':{ok:true,source:'web_page',endpoint:'/extract',payload_key:'url',canonical:'https://example.com/a'}});
   assert.match(s.el('saveError').textContent,/Look in the dashboard/);
@@ -223,7 +276,7 @@ test('two saves with one title: Open it opens the one asked for', async()=>{
   const TIKTOK={ok:true,source:'short_video',endpoint:'/extract',payload_key:'url',canonical:'https://www.tiktok.com/@a/video/7345678912345678901'};
   s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':TIKTOK,
     '/extract':()=>{s.data.saves={count:2,latest:twin};return {ok:true,item_id:clip.id,title:clip.title};}}});
-  s.el('firstLink').value=TIKTOK.canonical; await s.act('save-link'); await s.act('open-saved');
+  s.items[clip.id]=clip; s.el('firstLink').value=TIKTOK.canonical; await s.act('save-link'); await s.act('open-saved');
   assert.deepEqual(opened,[clip.id]);
 });
 

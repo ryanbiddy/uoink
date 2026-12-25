@@ -18644,7 +18644,8 @@ def _dismiss_reconnect(name, release):
         _atomic_write_text(path, json.dumps(data), root=root)
 
 
-def _setup_status_payload():
+def _setup_status_payload(item_id=None):
+    """Setup's three facts, plus the one save setup is asking about."""
     from uoink_client_apps import reconnect_key
     root = _settings_path().parent
     extension, seen = setup_status.evidence(root)
@@ -18653,8 +18654,10 @@ def _setup_status_payload():
     for receipt in seen:
         key = uoink_usage.CLIENTS.get(receipt["name"].lower())
         receipt["label"] = labels.get(key, receipt["label"])
-    return {"extension": extension, "saves": _get_index().setup_saves(),
-            "ai": {"seen": seen, "detected": detected}}
+    idx = _get_index()
+    return {"extension": extension, "saves": idx.setup_saves(),
+            "ai": {"seen": seen, "detected": detected},
+            **({"item": idx.setup_item(item_id)} if item_id else {})}
 
 
 def _connect_ai_client(name: str) -> dict:
@@ -23207,7 +23210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_yoink_details(bare)
         if bare == "/setup/status":
             try:
-                return self._send_json(200, _setup_status_payload())
+                item_id = parse_qs(urlparse(self.path).query).get("item", [None])[0]
+                return self._send_json(200, _setup_status_payload(item_id))
             except (OSError, sqlite3.Error):
                 return self._send_json(503, {"ok": False, "error": "Setup status is temporarily unavailable."})
         if bare == "/setup/options":

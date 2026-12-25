@@ -31,6 +31,8 @@ export async function setup({browser, store = '', clients = [], seen = [], count
   const data = {extension:{seen:extension,last_seen_at:extension?100:null},
     saves:{count,latest:count?{id:'clip',title:'Field notes',source_kind:'video'}:null},
     ai:{seen,detected:{ok:true,agents:clients,any_installed:clients.length>0}}};
+  // The library, for /setup/status?item=<id>. The latest save is always in it.
+  const items = {}, find = id => items[id] ?? (data.saves.latest?.id===id ? data.saves.latest : null);
   const options = {extension:{browser:browser || {id:'chrome',name:'Chrome',is_default:true,installed:true,url:'chrome://extensions/'},
       path:'fixture/extension',manifest_exists:true,store_url:store,sentinel_exists:false},
     claude_command:'claude mcp add uoink -- fixture',mcpb_url:'https://example.test/desktop.mcpb'};
@@ -51,12 +53,12 @@ export async function setup({browser, store = '', clients = [], seen = [], count
         return {ok:reply.ok!==false || path.startsWith('/detect'),status:reply.ok===false?502:200,json:async()=>structuredClone(reply)};
       }
       const value = path==='/token'?{ok:true,token:'fixture'}:path==='/setup/options'?options:
-        path==='/setup/status'?data:path==='/settings/mcp-config'?{mcp_config:{raw:'{"mcpServers":{}}'}}:{ok:true};
+        path==='/setup/status'?data:path.startsWith('/setup/status?item=')?{...data,item:find(decodeURIComponent(path.split('=')[1]))}:path==='/settings/mcp-config'?{mcp_config:{raw:'{"mcpServers":{}}'}}:{ok:true};
       return {ok:true,status:200,json:async()=>structuredClone(value)};
     }});
   vm.runInContext(script,context);
   await tick();
-  return {data,calls,clipboard,options,el:element,key:async(id,key)=>{element(id).listeners.get('keydown')({key,preventDefault(){}});await tick();await tick();},page:()=>vm.runInContext('page',context),
+  return {data,items,calls,clipboard,options,el:element,key:async(id,key)=>{element(id).listeners.get('keydown')({key,preventDefault(){}});await tick();await tick();},page:()=>vm.runInContext('page',context),
     act:async action=>{await vm.runInContext('runAction('+JSON.stringify(action)+')',context);await tick();},
     poll:async()=>{const entry=[...timers].find(([,t])=>t.ms===2000);if (!entry) throw Error('Missing scheduled status poll');
       timers.delete(entry[0]);await entry[1].fn();await tick();}};
