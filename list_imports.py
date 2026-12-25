@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
+from provenance import well_formed
+
 log = logging.getLogger("uoink.list_imports")
 
 SOURCE_HACKERTUBE = "hackertube"
@@ -922,7 +924,7 @@ def http_get_json(url: str, *, timeout: int = FETCH_TIMEOUT_SEC) -> Any:
     if len(raw) > FETCH_MAX_BYTES:
         raise ImportListError("That list is too large to read.", "too_large")
     try:
-        return json.loads(raw.decode("utf-8", errors="replace"))
+        return well_formed(json.loads(raw.decode("utf-8", errors="replace")))
     except json.JSONDecodeError:
         raise ImportListError("The site didn't return JSON.", "fetch_failed")
 

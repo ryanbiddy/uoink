@@ -56,7 +56,7 @@ DEFAULT_AUTHOR = "You"
 MIN_TEXT_CHARS = 1
 # Hard cap so a runaway paste can't blow up the row / FTS entry.
 MAX_TEXT_CHARS = 200_000
-from provenance import MAX_TITLE_CHARS, clamp_title  # one shared title limit (300)
+from provenance import MAX_TITLE_CHARS, clamp_title, well_formed  # one shared title limit (300)
 
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
 # Leading markdown heading / quote / list markers to strip when deriving a
@@ -94,6 +94,7 @@ def build_note(text: str, title: str | None = None,
     Returns {ok: True, ...} with a stable id + readable slug, or
     {ok: False, code, error} when the text is empty (nothing gets saved).
     """
+    text, title, author = well_formed([text, title, author])
     body = (text or "").strip()
     if len(body) < MIN_TEXT_CHARS:
         return {"ok": False, "code": "empty",
