@@ -19,6 +19,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import library_lookup as lookup
+from index import published_day, published_day_from_metadata
 from library_resources import LibraryReader, label, safe_url
 from moments import citation_link, cited_url
 from timed_cues import cues_of
@@ -349,10 +350,31 @@ def _content(row, roots, reader, budget, source, sidecar, sidecar_error, *, add_
     return body
 
 
-def _header(item):
-    title = re.sub(r"([\\`*\[\]<>#])", r"\\\1", item["title"])
-    return (f"# {title}\n\nItem: {item['item_id']}\n"
+def _saved_facts(row, sidecar, reader):
+    """Who published this item, when, and its views at save time. None when not saved."""
+    def text(value):
+        return label(reader._redact(value, row)[0], 200) or None if isinstance(value, str) else None
+
+    published = next((day for value in (row.get("published_day"), sidecar.get("published_at"),
+                                        sidecar.get("upload_date"))
+                      if isinstance(value, str) and (day := published_day(value))), None)
+    views = sidecar.get("view_count")
+    saved = row.get("yoinked_at")
+    return {"channel": text(row.get("channel")) or text(row.get("author")),
+            "published": published or published_day_from_metadata(row.get("metadata_json")),
+            "views_when_saved": views if type(views) is int and views >= 0 else None,
+            "saved": published_day(saved[:10]) if isinstance(saved, str) else None}
+
+
+def _header(item, *, facts=False):
+    def plain(value):
+        return re.sub(r"([\\`*\[\]<>#])", r"\\\1", value)
+
+    lines = [("Channel", plain(item["channel"] or "")), ("Published", item["published"]),
+             ("Views when saved", item["views_when_saved"]), ("Saved", item["saved"])] if facts else []
+    return (f"# {plain(item['title'])}\n\nItem: {item['item_id']}\n"
             + (f"Source: <{item['source_url']}>\n" if item["source_url"] else "Source: unavailable\n")
+            + "".join(f"{name}: {value}\n" for name, value in lines if value not in (None, ""))
             + f"Completeness: {item['completeness']}\nMissing: {', '.join(item['missing']) or 'none recorded'}\n\n")
 
 
@@ -425,6 +447,7 @@ def _prepare(rows, *, roots, reader, shelf, token_budget, flat, comments, cues, 
         items.append(item)
         source, sidecar, sidecar_error = _source(row, roots, budget)
         item["source_url"] = source
+        item.update(_saved_facts(row, sidecar, reader))
         if comments:
             for line in _comment_lines(row, item, sidecar, reader, audience_sample=audience_sample):
                 comment_bytes += len(line.encode("utf-8"))
@@ -453,7 +476,7 @@ def _prepare(rows, *, roots, reader, shelf, token_budget, flat, comments, cues, 
                 raise
             item.update(status="skipped", code=exc.code, reason=exc.message)
             continue
-        header = _header(item)
+        header = _header(item, facts=flat)  # a pack repeats its header in every part
         room = token_budget * 4 - len(header.encode("utf-8")) - 1
         if not flat and room < 16:
             raise PackError("invalid_budget", "The token budget is too small for source attribution; increase it.")

@@ -77,6 +77,37 @@ def test_flat_export_uses_separate_safe_files(pack, library, tmp_path):
         assert path.parent == output and path.suffix == ".md" and path.is_file()
 
 
+def test_flat_export_says_who_when_and_how_many_views(pack, library, tmp_path):
+    _, _, db = library
+    _, sidecar = video(library)
+    saved = json.loads(sidecar.read_text(encoding="utf-8"))
+    sidecar.write_text(json.dumps({**saved, "view_count": 4052, "upload_date": "20260304"}), encoding="utf-8")
+    save(library, "note_two", kind="note")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel='Harbor [Notes]', yoinked_at='2026-05-06T07:08:09Z' "
+                         "WHERE video_id='abcdefghijk'")
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL WHERE video_id='note_two'")
+    output = tmp_path / "flat"
+    result = pack.pack_library(shelf="Research", output=output, flat=True)
+    items = {item["item_id"]: item for item in result["items"]}
+    clip = items["abcdefghijk"]
+    assert (clip["channel"], clip["published"], clip["views_when_saved"], clip["saved"]) == (
+        "Harbor [Notes]", "2026-03-04", 4052, "2026-05-06")
+    text = (output / clip["files"][0]).read_text(encoding="utf-8")
+    assert ("Channel: Harbor \\[Notes\\]\nPublished: 2026-03-04\nViews when saved: 4052\nSaved: 2026-05-06\n"
+            in text)
+    # A fact that was not saved is null in the index and left out of the file.
+    note = items["note_two"]
+    assert note["channel"] is note["views_when_saved"] is None
+    if note["files"]:
+        assert "Channel:" not in (output / note["files"][0]).read_text(encoding="utf-8")
+    # Pack parts repeat their header, so these stay in index.json there.
+    packed = pack.pack_library(shelf="Research", output=tmp_path / "pack")
+    part = next(p for p in packed["files"] if p["item_id"] == "abcdefghijk")
+    assert "Channel:" not in (tmp_path / "pack" / part["name"]).read_text(encoding="utf-8")
+    assert next(i for i in packed["items"] if i["item_id"] == "abcdefghijk")["views_when_saved"] == 4052
+
+
 def test_pack_refuses_existing_output_and_invalid_budget(pack, library, tmp_path):
     video(library)
     output = tmp_path / "existing"

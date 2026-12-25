@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `uoink export --flat` starts each file with the channel, publish date, views when saved and
+  save date. `index.json` lists them for `pack` and `export`.
 - Chat apps using `core` can now save X posts, articles, notes and Reddit threads,
   check for saved links and watch playlists. The MCP server offers 100 tools by default,
   42 with `UOINK_MCP_TOOLSET=core`, 9 with `search` and 7 with `research`.
