@@ -2955,21 +2955,14 @@ def _test_anthropic_key(api_key: str) -> tuple[bool, str | None, int | None]:
 # --user install puts yt-dlp.exe in %APPDATA%\Python\PythonXX\Scripts which
 # isn't on PATH by default on Windows, so a bare "yt-dlp" call fails.
 #
-# v3.2 fix for v3.1.3 QA-42 (X/Twitter "Bad guest token"):
-# Twitter rotated their anonymous guest-token contract. The bundled yt-dlp
-# release supports a workaround that uses the syndication API
-# instead of the guest-token-gated GraphQL endpoint. We have to opt in
-# explicitly via --extractor-args. The arg is a no-op for other
-# platforms, so we bake it into the canonical command instead of
-# threading platform-detection through every yt-dlp call site.
-# Reference: yt-dlp's twitter:api extractor-arg, values are
-#   {legacy, syndication, graphql}.
+# X videos use yt-dlp's own default lookup. From v3.2 to 3.21 this command
+# forced twitter:api=syndication, a workaround for a broken guest token. X
+# closed that endpoint to apps on 2026-12-18 (HTTP 403 for every post).
 #
 # -P keeps the folder Uoink was started in off the child's import path. An MCP
 # client or terminal can start Uoink inside any folder, and a bare -m would
 # import a yt_dlp.py found there.
-YTDLP_CMD = [sys.executable, "-P", "-m", "yt_dlp",
-              "--extractor-args", "twitter:api=syndication"]
+YTDLP_CMD = [sys.executable, "-P", "-m", "yt_dlp"]
 if sys.platform == "darwin":
     YTDLP_CMD.extend(_platform.ytdlp_media_args())
 # Ignore any personal yt-dlp config file on every platform. The Mac app bundle

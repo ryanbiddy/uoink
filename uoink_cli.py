@@ -1026,7 +1026,7 @@ def _check_x(post_id):
     import research
     import x_extractor
     try:
-        data = x_extractor.fetch_syndication_json(post_id, timeout=15)
+        data = x_extractor.fetch_post_json(post_id, timeout=15, links=False)
     except x_extractor.XFetchError as exc:
         message = str(exc)
         if exc.kind == "gone" and "tombstone" not in message.lower():
@@ -1034,8 +1034,8 @@ def _check_x(post_id):
             return {"code": "unconfirmed",
                     "error": "X would not show this post. It may be deleted or protected, or X may be "
                              "refusing the public lookup. Open it in a browser to tell."}
-        code = {"gone": "not_found", "rate_limited": "rate_limited", "network": "network"}.get(
-            exc.kind, "fetch_failed")
+        code = {"gone": "not_found", "not_found": "not_found", "rate_limited": "rate_limited",
+                "network": "network"}.get(exc.kind, "fetch_failed")
         status = re.search(r"HTTP (\d{3})", message)
         facts = {"code": code, "error": message, "alive": False if code == "not_found" else None,
                  # Only a server error or X's empty answer ("it blocks this endpoint

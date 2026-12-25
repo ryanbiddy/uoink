@@ -56,7 +56,7 @@ def offline(monkeypatch):
     x_extractor.reset_fxtwitter_state()
 
 
-def route(monkeypatch, *, syndication=None, fxtwitter=None):
+def route(monkeypatch, *, syndication=None, fxtwitter=None, embed=None):
     """Answer by URL prefix. A value is a payload, an exception to raise, or
     None (the test fails if that host is asked)."""
     calls = []
@@ -64,7 +64,8 @@ def route(monkeypatch, *, syndication=None, fxtwitter=None):
     def urlopen(request, timeout=None, **_kwargs):
         url = request.full_url
         calls.append(request)
-        for prefix, answer in ((x_extractor.SYNDICATION_URL, syndication), (FXTWITTER_HOST, fxtwitter)):
+        for prefix, answer in ((x_extractor.SYNDICATION_URL, syndication), (FXTWITTER_HOST, fxtwitter),
+                               (x_extractor.OEMBED_URL, embed)):
             if url.startswith(prefix):
                 if answer is None:
                     pytest.fail(f"unexpected request to {prefix}")
@@ -217,11 +218,15 @@ def test_quoted_post_is_completed_with_the_opt_in(monkeypatch):
 
 
 # ---- post gone -------------------------------------------------------------------
-def test_404_on_syndication_is_ambiguous(monkeypatch):
-    route(monkeypatch, syndication=_http_error(x_extractor.SYNDICATION_URL, 404))
+@pytest.mark.parametrize("embed_status, kind", [(404, "not_found"), (403, "unavailable")])
+def test_404_on_syndication_is_settled_by_xs_embed(monkeypatch, embed_status, kind):
+    # X's lookup answers 404 for deleted, protected and refused posts alike, so
+    # Uoink asks X's embed before it says which one this is.
+    route(monkeypatch, syndication=_http_error(x_extractor.SYNDICATION_URL, 404),
+          embed=_http_error(x_extractor.OEMBED_URL, embed_status))
     with pytest.raises(x_extractor.XFetchError) as caught:
         x_extractor.post_text_record("1900000000000000008")
-    assert caught.value.kind == "unavailable" and "404" in str(caught.value)
+    assert caught.value.kind == kind
 
 
 def test_post_gone_on_fxtwitter_keeps_the_syndication_copy(monkeypatch):
@@ -409,7 +414,8 @@ def test_non_x_video_and_failures_keep_the_description(monkeypatch):
     monkeypatch.setattr(server, "_read_settings", lambda: {})
     youtube = {"extractor": "youtube", "description": "keep"}
     assert server._enrich_x_video_metadata("https://www.youtube.com/watch?v=abc", youtube) is youtube
-    route(monkeypatch, syndication=_http_error(x_extractor.SYNDICATION_URL, 404))
+    route(monkeypatch, syndication=_http_error(x_extractor.SYNDICATION_URL, 404),
+          embed=_http_error(x_extractor.OEMBED_URL, 404))
     x_meta = {"extractor_key": "Twitter", "description": "keep"}
     assert server._enrich_x_video_metadata("https://x.com/a/status/1900000000000000001", x_meta) is x_meta
 
