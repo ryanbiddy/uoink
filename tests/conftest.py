@@ -22,6 +22,29 @@ def _use_this_tests_folder():
     sys.modules["tests"] = importlib.util.module_from_spec(spec)
 
 
+_RESERVED = []
+
+
+def _reserve_port():
+    """A free TCP port no other test process will pick until this one ends.
+
+    Holding the same UDP port is the reservation. It leaves the TCP port free
+    for the helper under test. The range is below what the system hands out.
+    """
+    for port in random.sample(range(20000, 30000), 500):
+        held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            held.bind(("127.0.0.1", port))
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", port))
+        except OSError:
+            held.close()
+            continue
+        _RESERVED.append(held)
+        return port
+    raise RuntimeError("No free port between 20000 and 30000 for this test worker")
+
+
 def _isolate_worker(worker):
     """Give each parallel worker its own library and port before server loads."""
     parent = os.environ.get("UOINK_ISOLATED_PROFILE")
@@ -30,13 +53,7 @@ def _isolate_worker(worker):
         profile.mkdir(exist_ok=True)
     else:
         profile = Path(tempfile.mkdtemp(prefix=f"uoink-{worker}-"))
-    # Every worker draws from its own set, below the ports the system hands out.
-    ports = list(range(20000 + int(worker[2:]) % 64, 30000, 64))
-    random.shuffle(ports)
-    for port in ports:
-        with suppress(OSError), socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
-            break
+    port = _reserve_port()
     os.environ.update(UOINK_ISOLATED_PROFILE=str(profile), UOINK_ISOLATED_PORT=str(port))
 
 
@@ -65,21 +82,21 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.slow)
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _new_index_from_template(tmp_path_factory):
-    """Start a brand-new index from one the real migrations built this session.
+def copying_open(folder):
+    """An Index.open that starts a brand-new index from a copy of a migrated one.
 
     Replaying every migration took most of the time in thousands of tests. The
     copy lands only where no file exists, so existing databases and competing
     processes still get the ordinary open. A test that changes the migrations
-    gets the real replay, and tests/test_fast_lane.py compares the two.
+    gets the real replay.
     """
     import index
-    real_open = index.Index.open.__func__
+    opened = index.Index.open.__func__
+    real_open = getattr(opened, "real", opened)
     copyfile, link, remove = shutil.copyfile, os.link, os.remove  # Tests patch these.
     watched = ("_MIGRATIONS_DIR", "_discover_migrations", "_run_migrations")
     expected = [getattr(index, name) for name in watched]
-    template = tmp_path_factory.mktemp("index-template") / "index.db"
+    template = Path(folder) / "index.db"
     real_open(index.Index, template).close()
 
     def place_template(path):
@@ -103,23 +120,29 @@ def _new_index_from_template(tmp_path_factory):
         return real_open(cls, path)
 
     open_index.real = real_open
-    index.Index.open = classmethod(open_index)
-    yield
-    index.Index.open = classmethod(real_open)
+    return classmethod(open_index)
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _real_first_open(_new_index_from_template, request):
-    """Files about building or repairing the database never get the copy."""
-    import index
+def _new_index_for_the_fast_lane(tmp_path_factory, request):
+    """Only the fast lane copies. CI and --full replay every migration for real,
+    so a bug that shows on a first open cannot hide there. Files about building
+    or repairing the database replay them in the fast lane too."""
     topics = ("migration", "index", "schema", "upgrade", "recovery")
-    if not any(topic in request.module.__name__ for topic in topics):
+    if (os.environ.get("UOINK_TEST_COPY_INDEX") != "1"
+            or any(topic in request.module.__name__ for topic in topics)):
         yield
         return
-    copying = index.Index.__dict__["open"]
-    index.Index.open = classmethod(copying.__func__.real)
+    import index
+    if not _COPYING:
+        _COPYING.append(copying_open(tmp_path_factory.mktemp("index-template")))
+    real = index.Index.__dict__["open"]
+    index.Index.open = _COPYING[0]
     yield
-    index.Index.open = copying
+    index.Index.open = real
+
+
+_COPYING = []
 
 
 @pytest.fixture(scope="session", autouse=True)

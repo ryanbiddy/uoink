@@ -6,6 +6,7 @@ from contextlib import closing
 import importlib.util
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -72,12 +73,26 @@ def _live(idx):
              "recursive_triggers", "secure_delete", "wal_autocheckpoint", "query_only", "trusted_schema",
              "defer_foreign_keys", "ignore_check_constraints", "legacy_alter_table", "locking_mode")
     return ({name: idx._conn.execute(f"PRAGMA {name}").fetchone()[0] for name in names},
+            idx._conn.execute("SELECT type, name, sql FROM sqlite_temp_master ORDER BY name").fetchall(),
+            [tuple(row)[1] for row in idx._conn.execute("PRAGMA database_list")],
+            # Migration 40 registers this one and leaves it behind. No reopened index has it.
+            sorted({tuple(row)[:3] for row in idx._conn.execute("PRAGMA function_list")
+                    if row[0] != "uoink_podcast_date_ms"}),
             idx._conn.isolation_level, idx._conn.row_factory, idx._conn.in_transaction,
             {name: value for name, value in vars(idx).items() if isinstance(value, (bool, int, type(None)))})
 
 
-def test_the_index_template_matches_a_real_first_open(tmp_path):
-    opened = index.Index.open.__func__
+@pytest.fixture
+def copying(request, tmp_path, monkeypatch):
+    """The fast lane's Index.open, also when the whole suite replays migrations."""
+    conftest = request.config.pluginmanager.get_plugin(str(TESTS / "conftest.py"))
+    (tmp_path / "template").mkdir()
+    monkeypatch.setattr(index.Index, "open", conftest.copying_open(tmp_path / "template"))
+    return index.Index.open.__func__
+
+
+def test_the_index_template_matches_a_real_first_open(tmp_path, copying):
+    opened = copying
     with index.Index.open(tmp_path / "copied.db") as copied, \
             opened.real(index.Index, tmp_path / "replayed.db") as replayed:
         assert _live(copied) == _live(replayed)
@@ -88,7 +103,7 @@ def test_the_index_template_matches_a_real_first_open(tmp_path):
     assert sorted(p.name for p in tmp_path.glob("*.db*")) == ["copied.db", "replayed.db"]
 
 
-def test_changed_migrations_are_replayed_for_real(tmp_path, monkeypatch):
+def test_changed_migrations_are_replayed_for_real(tmp_path, copying, monkeypatch):
     first = index._discover_migrations()[:1]
     monkeypatch.setattr(index, "_discover_migrations", lambda: first)
     with index.Index.open(tmp_path / "index.db") as idx:
@@ -96,7 +111,7 @@ def test_changed_migrations_are_replayed_for_real(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("leftover", ["index.db", "index.db-wal"])
-def test_the_template_never_lands_beside_an_existing_file(tmp_path, monkeypatch, leftover):
+def test_the_template_never_lands_beside_an_existing_file(tmp_path, copying, monkeypatch, leftover):
     (tmp_path / leftover).write_bytes(b"")
     replays = []
     real = sqlite3.Connection
@@ -121,6 +136,11 @@ def test_each_worker_gets_its_own_library_and_port(tmp_path, monkeypatch, reques
         assert os.environ["UOINK_ISOLATED_PORT"] not in ("1", "5179")
         seen.add(os.environ["UOINK_ISOLATED_PORT"])
     assert len(seen) == 2
+    # Another test process finds the port reserved, and the helper still can use it.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other, pytest.raises(OSError):
+        other.bind(("127.0.0.1", int(os.environ["UOINK_ISOLATED_PORT"])))
+    with socket.socket() as helper:
+        helper.bind(("127.0.0.1", int(os.environ["UOINK_ISOLATED_PORT"])))
     assert (tmp_path / "gw1").is_dir()
 
 
@@ -137,13 +157,26 @@ def test_two_uoink_processes_use_one_writer_gate():
     assert len(names) == 1 and names.pop().startswith("Local\\uoink-mirror-writer-admission ")
 
 
-@pytest.mark.parametrize("arg,chosen", [
-    ("tests/test_clips.py", True), (".\\tests\\test_clips.py::test_a", True),
-    (str(TESTS / "test_clips.py") + "::test_a[x/y]", True), ("tests", True),
-    ("-q", False), ("--deselect=tests/test_clips.py", False), ("not slow", False), ("installer", False),
+@pytest.mark.parametrize("args,command", [
+    ([], ["tests/", "-m", "not slow"]),
+    (["-q", "--durations=5"], ["tests/", "-m", "not slow", "-q", "--durations=5"]),
+    (["--full"], ["tests/"]),
+    (["tests/test_clips.py"], ["tests/test_clips.py"]),
+    ([".\\tests\\test_clips.py::test_a"], [".\\tests\\test_clips.py::test_a"]),
+    ([str(TESTS / "test_clips.py") + "::test_a[x/y]"], [str(TESTS / "test_clips.py") + "::test_a[x/y]"]),
+    (["@chosen.txt"], ["@chosen.txt"]),
+    (["--pyargs", "tests.test_clips"], ["--pyargs", "tests.test_clips"]),
+    # Anything that narrows the run keeps the slow tests in: too much, never too little.
+    (["-k", "receipt"], ["tests/", "-k", "receipt"]),
+    (["-kreceipt"], ["tests/", "-kreceipt"]),
+    (["--lf"], ["tests/", "--lf"]),
+    (["-m", "slow"], ["tests/", "-m", "slow"]),
 ])
-def test_naming_a_test_runs_it_even_when_it_is_slow(arg, chosen):
+def test_only_a_plain_run_leaves_slow_tests_out(args, command):
     spec = importlib.util.spec_from_file_location("run_tests", TESTS.parent / "scripts" / "run_tests.py")
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
-    assert runner.names_tests(arg) is chosen
+    full = "--full" in args
+    chosen, fast = runner.selection([arg for arg in args if arg != "--full"], full)
+    assert chosen == command
+    assert fast is ("not slow" in command)

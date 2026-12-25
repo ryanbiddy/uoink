@@ -11,14 +11,15 @@ its own library folder and port.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "3.11"  # CI's version.
@@ -42,65 +43,85 @@ def interpreter(folder: Path) -> Path | None:
     return found[0] if found else None
 
 
-def build(folder: Path) -> None:
-    # A real interpreter, not a venv. On Windows a venv's python.exe starts the
-    # real one as a child, which breaks the process and port tests.
-    uv = shutil.which("uv")
-    if not uv:
-        raise SystemExit("Install uv first (https://docs.astral.sh/uv/), or pass --python with a "
-                         "Python 3.11 that has requirements-test.txt installed.")
-    subprocess.run([uv, "python", "install", VERSION, "--install-dir", str(folder), "--no-bin"], check=True)
-    subprocess.run([uv, "pip", "install", "--python", str(interpreter(folder)),
-                    "--break-system-packages", "-r", str(ROOT / "requirements-test.txt")], check=True)
+@contextmanager
+def only_one_run_at_a_time():
+    """Other runs wait here while one installs. The lock ends with the process."""
+    cache_folder().mkdir(parents=True, exist_ok=True)
+    with open(cache_folder() / "install.lock", "a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.5)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def install_once(stamp: Path, version: str, install) -> None:
+    """Run install unless this version finished before. Half of one never counts."""
+    def finished() -> bool:
+        return stamp.is_file() and stamp.read_text() == version
+
+    if finished():
+        return
+    with only_one_run_at_a_time():
+        if not finished():
+            install()
+            stamp.write_text(version)
+
+
+def need(tool: str, link: str) -> str:
+    found = shutil.which(tool)
+    if not found:
+        raise SystemExit(f"The tests need {tool}. Install it from {link} and run this again.")
+    return found
 
 
 def test_python() -> Path:
-    folder = cache_folder() / environment_key()
-    if not folder.exists():
-        folder.parent.mkdir(parents=True, exist_ok=True)
+    key = environment_key()
+    folder = cache_folder() / key
+
+    def install() -> None:
+        # A real interpreter, not a venv. On Windows a venv's python.exe starts
+        # the real one as a child, which breaks the process and port tests.
+        uv = need("uv", "https://docs.astral.sh/uv/")
         print(f"Building the test environment in {folder}", flush=True)
-        # Build beside the final name, so two runs cannot share a half-built one.
-        partial = Path(tempfile.mkdtemp(prefix="new-", dir=folder.parent))
-        try:
-            build(partial)
-            partial.rename(folder)
-        except OSError:
-            if not folder.exists():
-                raise
-        finally:
-            shutil.rmtree(partial, ignore_errors=True)
+        subprocess.run([uv, "python", "install", VERSION, "--install-dir", str(folder), "--no-bin"], check=True)
+        subprocess.run([uv, "pip", "install", "--python", str(interpreter(folder)),
+                        "--break-system-packages", "-r", str(ROOT / "requirements-test.txt")], check=True)
+
+    install_once(folder / "finished.txt", key, install)
     python = interpreter(folder)
     if python is None:
         raise SystemExit(f"{folder} has no Python. Delete that folder and run this again.")
     return python
 
 
-def install_reader_dom(npm: str) -> None:
+def install_reader_dom() -> None:
+    npm = need("npm", "https://nodejs.org/")
     lock = hashlib.sha256((NPM_FOLDER / "package-lock.json").read_bytes()).hexdigest()
-    done = NPM_FOLDER / "node_modules" / ".uoink-tests-lock"
-    if done.is_file() and done.read_text() == lock:
-        return
-    # Install beside the final folder, so an interrupted or parallel run cannot leave half of it.
-    partial = Path(tempfile.mkdtemp(prefix="new-", dir=NPM_FOLDER))
-    try:
-        for name in ("package.json", "package-lock.json"):
-            shutil.copy2(NPM_FOLDER / name, partial / name)
-        subprocess.run([npm, "ci", "--prefix", str(partial), "--ignore-scripts", "--no-audit", "--no-fund"],
-                       check=True)
-        (partial / "node_modules" / done.name).write_text(lock)
-        shutil.rmtree(done.parent, ignore_errors=True)
-        (partial / "node_modules").rename(done.parent)
-    except OSError:
-        if not (done.is_file() and done.read_text() == lock):  # Another run may have finished first.
-            raise
-    finally:
-        shutil.rmtree(partial, ignore_errors=True)
+    install_once(NPM_FOLDER / "node_modules" / ".uoink-tests-lock", lock, lambda: subprocess.run(
+        [npm, "ci", "--prefix", str(NPM_FOLDER), "--ignore-scripts", "--no-audit", "--no-fund"], check=True))
 
 
-def names_tests(arg: str) -> bool:
-    """True for a test path in any spelling: tests/x.py, .\\tests\\x.py::test_y or absolute."""
-    path = arg.split("::")[0].replace("\\", "/")
-    return not arg.startswith("-") and (ROOT / path).resolve().is_relative_to(ROOT / "tests")
+def selection(extra: list[str], full: bool) -> tuple[list[str], bool]:
+    """The pytest arguments, and whether the slow tests are left out.
+
+    Only a plain run leaves them out. A path, -k, --lf or any other bare word
+    keeps them in, so a slow test that was asked for always runs.
+    """
+    narrows = ("-k", "-m", "--lf", "--last-failed", "--sw", "--stepwise", "--pyargs")
+    fast = not full and all(arg.startswith("-") and not arg.startswith(narrows) for arg in extra)
+    named = any(arg.startswith("@") or arg == "--pyargs"
+                or (not arg.startswith("-") and (ROOT / arg.split("::")[0].replace("\\", "/"))
+                    .resolve().is_relative_to(ROOT / "tests")) for arg in extra)
+    return ([] if named else ["tests/"]) + (["-m", "not slow"] if fast else []) + extra, fast
 
 
 def free_port() -> int:
@@ -110,7 +131,8 @@ def free_port() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--full", action="store_true", help="run every test, including the slow ones")
     parser.add_argument("--workers", type=int, default=min(8, max(2, (os.cpu_count() or 2) // 2)),
                         help="parallel test processes (default: %(default)s; 0 runs them one after another)")
@@ -120,12 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     python = options.python or test_python()
     environment = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONNOUSERSITE="1", PYTHONOPTIMIZE="0",
                        UOINK_USAGE_SHARING="0", UOINK_DISABLE_AVAILABILITY_CHECK="1")
-    npm = shutil.which("npm")
-    if npm:
-        install_reader_dom(npm)
-        environment["UOINK_READER_BENCH_REQUIRED"] = "1"
-    else:
-        print("Node is missing, so the reader page tests will be skipped. CI runs them.", flush=True)
+    install_reader_dom()
+    environment["UOINK_READER_BENCH_REQUIRED"] = "1"
 
     # Short names: some tests build paths close to the Windows length limit.
     run = Path(tempfile.mkdtemp(prefix="uo"))
@@ -142,12 +160,11 @@ def main(argv: list[str] | None = None) -> int:
         # Keep pytest's order. xdist would run the files with the fewest tests
         # last, and those hold the slowest ones, so one worker ends far behind.
         command += ["-n", str(options.workers), "--dist", "loadfile", "--no-loadscope-reorder"]
-    # Naming a file or test runs all of it, slow tests included.
-    if not any(map(names_tests, extra)):
-        command.append("tests/")
-        if not options.full:
-            command += ["-m", "not slow"]
-    code = subprocess.run(command + extra, cwd=ROOT, env=environment).returncode
+    chosen, fast = selection(extra, options.full)
+    environment["UOINK_TEST_COPY_INDEX"] = "0" if options.full else "1"
+    code = subprocess.run(command + chosen, cwd=ROOT, env=environment).returncode
+    if fast:
+        print("Fast lane: the tests in tests/slow_tests.txt did not run. Add --full for those.", flush=True)
     if code:
         print(f"Test files kept in {run}", flush=True)
     else:

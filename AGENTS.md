@@ -31,9 +31,10 @@ Use [REVIEW.md](REVIEW.md) to decide whether it can merge.
 
 ## Run the checks that cover your change
 
-Run the fast lane before every push. It builds its own Python 3.11 with CI's
-packages, gives each run a disposable library and port, and runs all but 14 of about
-14,580 tests in 8 to 10 minutes on a busy 16-thread Windows PC.
+Run the fast lane before every push. It needs [uv](https://docs.astral.sh/uv/) and
+Node.js. It builds its own Python 3.11 with CI's packages, gives each run a disposable
+library and port, and runs all but 14 of about 14,590 tests in 8 to 10 minutes on a
+busy 16-thread Windows PC.
 
 ```sh
 python scripts/run_tests.py
@@ -51,9 +52,11 @@ python scripts/run_tests.py tests/test_installer_files_complete.py tests/test_in
 - Run `python scripts/run_tests.py --full` when you change the installer or its
   receipt kit, helper start, stop or restart, the job queue, stdio or HTTP serving,
   a migration, or the test setup. CI runs everything on Windows and Ubuntu either way.
+- To save time, the fast lane starts most new databases from a migrated copy. `--full`
+  and CI replay every migration in every test.
 - The slow tests are listed in `tests/slow_tests.txt`, each with a reason. Naming a
-  file runs all of it, slow tests included. Before adding an entry, try to remove
-  the wait. Never list a test because it fails.
+  file, or narrowing a run with `-k` or `--lf`, keeps the slow tests in. Before
+  adding an entry, try to remove the wait. Never list a test because it fails.
 - Tests run in parallel, one file per worker. Take a free port and `tmp_path` in new
   tests. A fixed port, a shared folder or a machine-wide name will collide.
 - On Windows, don't use a virtual environment. Its `python.exe` starts the real one
