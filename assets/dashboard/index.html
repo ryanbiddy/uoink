@@ -9198,6 +9198,12 @@
       if (haystack.includes("is live") || haystack.includes("premiere")) {
         return `${source} is still live. Try again once the broadcast becomes a replay.`;
       }
+      // Same list as _plain_error_from_text in server.py.
+      if (["getaddrinfo", "failed to resolve", "name or service not known", "name resolution", "nodename nor servname",
+        "no address associated", "unable to connect to proxy", "network is unreachable", "no route to host",
+        "failed to establish a new connection", "actively refused it", "connection refused", "connection timed out"].some((text) => haystack.includes(text))) {
+        return `Uoink couldn't reach ${source.replace("The", "the")}. Check your internet connection, then try again.`;
+      }
       if (haystack.includes("ffmpeg")) {
         return "The source came down, but the local media step tripped. Details are tucked below.";
       }
@@ -9985,9 +9991,13 @@
 
     function readerReplayHtml(peaks) {
       if (!Array.isArray(peaks)) return "";
+      const shown = new Set();
       const times = peaks.slice(0, 5).map(peak => {
         const start = storedTime(peak?.start_seconds), end = storedTime(peak?.end_seconds);
         if (start === null || end === null || start >= end) return "";
+        // A very short video has several peaks inside one second.
+        if (shown.has(readerClock(start))) return "";
+        shown.add(readerClock(start));
         return `<button type="button" class="button ghost" data-reader-replay="${start}"
           aria-label="Read from ${readerClock(start)}" title="Read from ${readerClock(start)}">${readerClock(start)}</button>`;
       }).join("");
@@ -24059,6 +24069,13 @@
       });
       if (els.yoinkBack) els.yoinkBack.addEventListener("click", goBack);
       document.addEventListener("keydown", closeReaderOnEscape);
+      // The app windows allow the right-click menu for text only: Paste in a
+      // field, Copy on a selection. A browser tab keeps its own menu.
+      document.addEventListener("contextmenu", (event) => {
+        if (!(window.pywebview || (window.chrome && window.chrome.webview))) return;
+        if (event.target.closest?.("input, textarea, [contenteditable]") || String(window.getSelection?.() || "")) return;
+        event.preventDefault();
+      });
       // switchTab places the scroll for every route (the Library's saved
       // place, else the top); the browser's own restore would undo it.
       const hist = window.history;

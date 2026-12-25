@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Setup starts with a paste box: save a first video before adding the browser button. It shows
+  the save's progress, then opens the saved video in the dashboard. A 19-second example is one
+  click away. The window opens in the middle of the screen. In the corner, its footer sat
+  behind the taskbar.
 - Setup, the README and the Sources page offer the Chrome Web Store listing first.
   Loading the bundled extension stays available under Advanced.
 - Video capture uses yt-dlp 2026.12.06 (was 2026.10.26) with yt-dlp-ejs 0.9.0.
@@ -35,6 +39,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A link to a YouTube channel, search or home page says to open a video instead of failing as
+  an empty article. Subscription pages are no longer read as podcast feeds.
+- `youtube.com/live/` links save as videos when pasted.
+- Waiting saves say what they wait for in plain words ("Waiting for another YouTube save to finish.").
+- A save with no internet connection says so instead of "would not hand this one over cleanly".
+- On Windows, right-click > Paste works in the setup and dashboard windows, and right-click > Copy
+  works on selected text.
+- An AI app connected before Uoink's first save sees an empty library instead of a
+  `library_unavailable` error on `resources/list` and `search_library`.
+- The reader lists each most-replayed time once. Very short videos repeated 0:00.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.

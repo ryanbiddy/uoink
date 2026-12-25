@@ -47,7 +47,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, urlparse, urlsplit
 
 _HELPER_STARTED_MONOTONIC = time.monotonic()
 
@@ -11653,6 +11653,15 @@ def _plain_error_from_text(text: str) -> str:
         return "This video is private or unavailable in your region."
     if "is live" in lower or "premiere" in lower:
         return f"{source} is still live. Try again once the broadcast becomes a replay."
+    # The connection never got as far as the site: no DNS, no route, or a proxy
+    # or firewall in the way. The dashboard's translateMachineMessage has the same list.
+    if any(signal in lower for signal in (
+            "getaddrinfo", "failed to resolve", "name or service not known",
+            "name resolution", "nodename nor servname", "no address associated",
+            "unable to connect to proxy", "network is unreachable", "no route to host",
+            "failed to establish a new connection", "actively refused it",
+            "connection refused", "connection timed out")):
+        return f"Uoink couldn't reach {source.replace('The', 'the')}. Check your internet connection, then try again."
     if "ffmpeg" in lower:
         return "The source came down, but the local media step tripped. Details are tucked below."
     if "whisperx" in lower or "whisper" in lower:
@@ -11792,7 +11801,8 @@ def _normalize_youtube_url(raw: str) -> str | None:
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
-        elif u.path.startswith("/embed/"):
+        elif u.path.startswith(("/embed/", "/live/")):
+            # /live/<id> is the link YouTube shares for a stream and its replay.
             seg = u.path.split("/", 3)[2] if len(u.path.split("/", 3)) > 2 else ""
             if _VIDEO_ID_RE.match(seg):
                 video_id = seg
@@ -12172,6 +12182,18 @@ _CAPTURE_SOURCES = {
 }
 
 
+def _is_youtube_page(raw: str) -> bool:
+    """A YouTube address that names no video or playlist. Community posts
+    carry their own text and keep the web page route; so do RSS feeds."""
+    try:
+        parts = urlparse(raw if "://" in raw else "https://" + raw)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in _YOUTUBE_HOSTS:
+        return False
+    return not parts.path.startswith(("/feeds/", "/post/"))
+
+
 def _classify_capture_url(raw: str) -> dict:
     """Classify a pasted URL into one capture source. Returns a dict the
     dashboard can render straight into a chip and route from:
@@ -12232,6 +12254,13 @@ def _classify_capture_url(raw: str) -> dict:
     hn_id = hn_extractor.item_id(text)
     if hn_id:
         return _result("hn_thread", hn_extractor.ITEM_URL + hn_id)
+    if _is_youtube_page(text):
+        # A home, channel, search or subscriptions page. Read as an article
+        # it is an empty shell, and /feed/... is not a podcast feed.
+        return {"ok": False, "source": "unsupported", "label": "Not a video link",
+                "endpoint": None, "payload_key": None, "canonical": text,
+                "note": "That's a YouTube page, not a video. Open the video, then copy "
+                "the link from the address bar. To follow a channel, add it under Sources."}
     apple_ids = podcasts.apple_link_ids(text)
     if apple_ids:
         return _result("podcast_episode" if apple_ids[1] is not None else "podcast_feed",
@@ -28765,8 +28794,9 @@ class Handler(BaseHTTPRequestHandler):
         if sys.platform == "darwin" and bare == "/helper/dashboard":
             settings = isinstance(body, dict) and body.get("settings") is True
             connect_ai = isinstance(body, dict) and body.get("connect_ai") is True
+            item = body.get("item") if isinstance(body, dict) and isinstance(body.get("item"), str) else ""
             return self._send_json(200, {"ok": _spawn_dashboard_window(reason="native-ui", settings=settings,
-                                                                      connect_ai=connect_ai)})
+                                                                      connect_ai=connect_ai, item=item)})
         if sys.platform == "darwin" and bare == "/helper/ui":
             from helper.mac_ui import menu_connected
             connected = isinstance(body, dict) and menu_connected(body.get("pid"))
@@ -30857,9 +30887,11 @@ def _is_installed_layout() -> bool:
     return _bundled_interpreter(gui=True) is not None
 
 
-def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False) -> bool:
+def _spawn_dashboard_window(*, reason: str, settings: bool = False, connect_ai: bool = False,
+                            item: str = "") -> bool:
     """Open the local dashboard window without making the helper re-bind."""
-    fragment = "#connect-ai" if connect_ai else "#settings" if settings else ""
+    fragment = ("#connect-ai" if connect_ai else "#settings" if settings
+                else "#item/" + quote(item[:200], safe="") if item else "")
     url = _install_isolation.helper_url("/dashboard") + fragment
     if sys.platform.startswith("linux"):
         log.info("dashboard: %s (%s)", url, reason)

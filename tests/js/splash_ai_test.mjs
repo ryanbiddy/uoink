@@ -130,6 +130,6 @@ test('receipt marker failures preserve live extension and AI evidence', async ()
 test('step labels separate the step number from the spoken name', async () => {
   const s = await screen();
   const labels = s.el('rail').children.map(li=>li.attributes['aria-label']);
-  assert.deepEqual(labels, ['Step 1, Add the button, complete','Step 2, Save something, complete','Step 3, Connect your AI, current']);
+  assert.deepEqual(labels, ['Step 1, Save a video, complete','Step 2, Add the button, complete','Step 3, Connect your AI, current']);
 });
 

@@ -1486,6 +1486,21 @@ async def run_bounded_stdio_async() -> None:
         await mcp.run(reads, writes, mcp.create_initialization_options())
 
 
+def _start_new_library() -> None:
+    """An AI app can connect before Uoink has opened its library once.
+    Bounded reads never create index.db (AV-1r D7), so resources/list and
+    search_library answered library_unavailable until some other tool did.
+    Create the empty library a first save would. A library that went missing
+    leaves a quarantined copy beside it, and still refuses as before."""
+    path = server.INDEX_PATH
+    try:
+        if path.exists() or any(path.parent.glob(path.name + "*")):
+            return
+        server.index.Index.open_or_recover(path)[0].close()
+    except Exception as exc:
+        server.log.warning("could not start a new library: %s", type(exc).__name__)
+
+
 def main():
     argv = sys.argv[1:]
     if "--doctor" in argv or "--migrate-dry-run" in argv:
@@ -1493,6 +1508,7 @@ def main():
     # A stdio session can live for days: speech models run in a child process
     # that exits when idle, never in this process (3.18).
     server.asr_worker.enable_offload(log_dir=server.DATA_ROOT)
+    _start_new_library()
     try:
         anyio.run(run_bounded_stdio_async)
     finally:
