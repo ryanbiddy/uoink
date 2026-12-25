@@ -328,6 +328,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -339,9 +340,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install dependencies
-        # Match the dual-era stdio runtime and its reviewed transport dependencies,
-        # plus PyYAML (the installer lock's pin) so the Continue detection tests run.
-        run: pip install pytest Pillow -r requirements-mcp.txt "PyYAML==6.0.3"
+        # The dual-era stdio runtime with its reviewed transport dependencies,
+        # plus the test tools. scripts/run_tests.py installs the same file.
+        run: pip install -r requirements-test.txt
       - name: Install the reader benchmark DOM (dev only, never shipped)
         # jsdom from the committed lock, scripts off. The benchmark and the
         # page capture tests then run offline against the fixtures.
@@ -351,6 +352,12 @@ jobs:
         # library_*) directly, so the checkout root must be on PYTHONPATH.
         env:
           PYTHONPATH: ${{ github.workspace }}
-          PYTHONDONTWRITEBYTECODE: "1"
+          # Hundreds of tests start a Python process. They share compiled modules
+          # from outside the checkout instead of each compiling server.py.
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pyc
           UOINK_READER_BENCH_REQUIRED: "1"
-        run: pytest tests/
+        # Four workers, one per runner core. Each file stays on one worker, and
+        # tests/conftest.py gives every worker its own library and port.
+        # Start pytest as a module. From an inline script without a __main__
+        # guard, a test's multiprocessing child runs the whole suite again (#496).
+        run: python -m pytest -n 4 --dist loadfile --durations=25 tests/
