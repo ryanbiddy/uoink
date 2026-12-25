@@ -67,9 +67,12 @@ Tailscale must be running on the phone. The phone can search, read, copy and
 open media. It can't change shelves, notes, pins or hidden saves, and it never
 sees hidden saves. Pairing a new phone replaces the old one.
 
-**Remove phone** on the computer stops that phone's access right away. It also
-works while sharing is paused. On its next request after sharing is on, the
-phone clears its key and its offline copies.
+**Remove phone** on the computer stops that phone's access right away. A
+request the phone had already sent gets no library data, and an answer on its
+way is cut off. Pausing, disconnecting and quitting Uoink do the same for
+every paired device. **Remove phone** also works while sharing is paused. On
+its next request after sharing is on, the phone clears its key and its
+offline copies.
 
 ## What crosses the connection
 
@@ -141,6 +144,17 @@ Uoink data folder. Uoink can't import that file yet. It then removes every
 connected copy on this computer and forgets both pairings. If the file can't
 be written, the pairing stays paused and nothing is removed.
 
+Uoink runs one private reader for a library at a time. When a reader closes
+(Uoink quits, or the reader could not start), nothing more is sent from that
+moment. Two things are not promised at that same moment. Port 5386 may still
+be in use for a short while, and a change you had already asked for, such as a
+note, may still finish. A request that was running gets time to end. That is
+usually at once. A wait on a device that has stopped responding ends after 12
+seconds. Until the last one has ended, Uoink doesn't open another reader for
+that library, and the
+dashboard shows "The connected library is restarting. Try again." Nothing is
+lost. Try again after a moment.
+
 Disconnect doesn't reach the other devices. The other computer keeps its copies
 until you disconnect there too. Before it can pair with a different computer,
 it has to disconnect.
@@ -188,6 +202,8 @@ replaces a later version the other computer had read from it.
 | --- | --- |
 | The other computer didn't answer | Wake that computer and check Tailscale there. Words it already sent stay searchable. |
 | The private reader port is busy | Close what is using port 5386, then choose Try again. The pairing is safe. |
+| The private reader could not start | Choose **Resume sharing** to try again. The pairing is safe. |
+| The connected library is restarting, or is still open elsewhere in Uoink | A request from before is still ending. Try again in a few seconds. |
 | That link has expired or was already used | Make a new invitation on the other computer. Each link works once and expires after five minutes. |
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
