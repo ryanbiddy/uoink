@@ -2830,6 +2830,12 @@ def _redact_error_paths(line: str) -> str:
     return "".join(pieces)
 
 
+def _hide_url(match) -> str:
+    """Hide a URL. Uoink's own install link holds nothing private and is the fix."""
+    url = match.group().rstrip("\"'),.;:!?]}>")
+    return ("<install link>" if url == INSTALL_HELP_URL else "<url>") + match.group().removeprefix(url)
+
+
 def _sanitize_error(msg: str, *, max_len: int = 200,
                     preserve_lines: bool = False) -> str:
     """Strip paths, userinfo URLs and keys before storing or returning errors.
@@ -2851,12 +2857,10 @@ def _sanitize_error(msg: str, *, max_len: int = 200,
         # credential goes with its URL, and a URL never turns into a partial
         # path placeholder.
         cleaned = _USERINFO_URL_RE.sub("<url>", line)
-        cleaned = _URL_SANITIZE_RE.sub(
-            lambda m: "<url>" + m.group().removeprefix(m.group().rstrip("\"'),.;:!?]}>")),
-            cleaned)
+        cleaned = _URL_SANITIZE_RE.sub(_hide_url, cleaned)
         cleaned = _redact_error_credentials(cleaned)
         cleaned = _KEY_SANITIZE_RE.sub("[redacted]", cleaned)
-        cleaned = _redact_error_paths(cleaned)
+        cleaned = _redact_error_paths(cleaned).replace("<install link>", INSTALL_HELP_URL)
         lines.append(re.sub(r"[ \t]+", " ", cleaned).strip())
     # Queue summaries stay on one line; machine details retain the line
     # boundaries used by the extension to find the last yt-dlp ERROR: line.
@@ -11427,7 +11431,10 @@ def missing_media_program(e: BaseException) -> str | None:
 
 def _missing_file_message(e: FileNotFoundError) -> str:
     program = missing_media_program(e)
-    if not program and e.filename:
+    # A failed launch has an error number and no file name: Windows never says
+    # which program it was. Any other missing file is not a program.
+    launch = e.errno is not None and not e.filename
+    if not program and not launch:
         return "Uoink couldn't find a file it needed. Details are tucked below."
     return _missing_program_message(program)
 

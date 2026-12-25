@@ -65,6 +65,9 @@ def test_a_missing_program_is_named_and_coded(error, program, code):
     _yt_dlp("WARNING: No module named 'yt_dlp'\nERROR: [youtube] dQw4w9WgXcQ: Video unavailable"),
     _yt_dlp("WARNING: No module named 'yt_dlp'"),
     FileNotFoundError(2, "missing", "/fixture/library/index.db"),
+    FileNotFoundError("/fixture/library/index.db"),
+    FileNotFoundError("completed capture folder is missing"),
+    FileNotFoundError(),
     RuntimeError("ffmpeg returned 1"),
 ])
 def test_other_failures_do_not_blame_a_missing_program(error):
@@ -88,6 +91,14 @@ def test_capture_and_check_name_a_missing_yt_dlp(monkeypatch, capsys, error):
     assert cli.main(["check", YT]) == 1
     checked = json.loads(capsys.readouterr().out)
     assert checked["ok"] is False and checked["code"] == checked["results"][0]["code"] == "media_requires_ytdlp"
+
+
+def test_a_stored_failure_keeps_the_install_link():
+    message = server.friendly_error(NO_YTDLP[0])
+    assert server._sanitize_error(message) == message
+    for private in (f"{server.INSTALL_HELP_URL}?key=fixture", f"{server.INSTALL_HELP_URL}/../x",
+                    "https://uoink.app.example/install", "https://example.com/a"):
+        assert server._sanitize_error(f"Failed at {private}.") == "Failed at <url>."
 
 
 @pytest.mark.parametrize("missing,start", [
@@ -120,7 +131,9 @@ def test_unknown_tool_has_a_code(monkeypatch, capsys):
 @pytest.mark.parametrize("name", ["x" * 65, "CON", "a/b", "   "])
 def test_every_refused_shelf_name_says_the_limit(name, capsys):
     for args in (["capture", YT, "--shelf", name], ["has", YT, "--shelf", name],
-                 ["queue", "add", YT, "--shelf", name], ["shelves", "move", name, "dQw4w9WgXcQ"]):
+                 ["queue", "add", YT, "--shelf", name], ["shelves", "move", name, "dQw4w9WgXcQ"],
+                 *([["pack", "--shelf", name, "--output", "unused"], ["audit", "--shelf", name],
+                    ["export", "--flat", "--shelf", name, "--output", "unused"]] if not name.strip() else [])):
         try:
             code = cli.main(args)
         except SystemExit as done:

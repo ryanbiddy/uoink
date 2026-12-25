@@ -70,7 +70,7 @@ def helper(source_tree, tmp_path, monkeypatch, public_dns):
         "MAX_BODY_BYTES", "EXPORTS_DIRNAME", "_allowed_extension_ids",
         "_STRICT_JSON_ROUTE_PREFIXES", "DISCOVERY_INTENT_ROUTE",
         "_strict_json_route", "_path_has_parent_ref", "import_corpus_data",
-        "run_cli", "rebuild_index_from_disk", "_sanitize_error", "_subprocess_output",
+        "run_cli", "rebuild_index_from_disk", "_sanitize_error", "_hide_url", "_subprocess_output",
         "_youtube_rate_limit_detail",
         "machine_error_detail", "friendly_error", "_plain_error_from_text", "missing_media_program",
         "_missing_program_message", "_missing_file_message", "_YTDLP_MISSING_RE", "_FFMPEG_MISSING_RE", "_PROGRAM_NAMED_RE",

@@ -2509,7 +2509,8 @@ def main(argv=None):
             return emit(install_skill(ns.to, ns.force), text_mode)
         if ns.command in ("pack", "export"):
             if not ns.shelf.strip():
-                raise UsageError("--shelf must name a shelf")
+                import shelf_router
+                raise UsageError(f"--shelf must name a shelf: {shelf_router.SHELF_NAME_RULE}")
             import library_pack
             return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
                         token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export",
@@ -2519,7 +2520,8 @@ def main(argv=None):
             import library_lookup
             shelf = getattr(ns, "shelf", None)
             if shelf is not None and not shelf.strip():
-                raise UsageError("--shelf must name a shelf")
+                import shelf_router
+                raise UsageError(f"--shelf must name a shelf: {shelf_router.SHELF_NAME_RULE}")
             files = getattr(ns, "covered_by", None)
             payload = library_lookup.audit_library(shelf=shelf, videos_only=getattr(ns, "videos_only", False),
                                                    covered_by=_coverage_ids(files) if files else None)

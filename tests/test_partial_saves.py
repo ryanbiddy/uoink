@@ -85,7 +85,7 @@ def test_partial_preserves_the_video_handlers_retry_decision(post, monkeypatch):
     (FileNotFoundError("ffmpeg"), "ffmpeg"),
     (FileNotFoundError(2, "missing", "/fixture/bin/yt-dlp"), "yt-dlp"),
     (FileNotFoundError(2, "missing", "FFMPEG.EXE"), "ffmpeg"),
-    (FileNotFoundError("unknown"), "yt-dlp or ffmpeg"),
+    (FileNotFoundError(2, "The system cannot find the file specified"), "yt-dlp or ffmpeg"),
 ])
 def test_missing_program(error, program):
     for formatter in (server.friendly_error, server._legacy_friendly_error_unused):
