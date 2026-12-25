@@ -30912,6 +30912,10 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
     accept()s. Worker threads stay daemonic (inherited from ThreadingHTTPServer)
     so Ctrl+C still exits promptly."""
     request_queue_size = 16
+    # HTTPServer turns address reuse on. Windows then lets any other process,
+    # including one from another account, listen on the helper's port beside it
+    # and receive the token and saves meant for it.
+    allow_reuse_address = sys.platform != "win32"
 
     def serve_forever(self, poll_interval=0.5):
         # The listener is bound and startup is complete. The first setup GET
@@ -30929,8 +30933,8 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
                 _refuse_live_listener(self.server_address)
             else:
                 self.allow_reuse_address = False
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows only
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         if sys.platform == "darwin":
             # HTTPServer calls getfqdn(), which can block boot on the runner's
             # reverse DNS. This loopback service needs no DNS-derived name.
@@ -30940,6 +30944,39 @@ class _YoinkHTTPServer(ThreadingHTTPServer):
             self.server_port = self.server_address[1]
         else:
             super().server_bind()
+
+
+def _bind_helper(show_dashboard: bool) -> _YoinkHTTPServer:
+    """Bind the helper's port, waiting out a previous helper that is closing.
+
+    A quitting helper stops answering before it lets go of the port. The wait
+    matches the podcast worker lock below, which that helper also still holds.
+    """
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            return _YoinkHTTPServer((HOST, PORT), Handler)
+        except OSError as e:
+            if (getattr(e, "winerror", None) not in (10013, 10048)  # WSAEACCES, WSAEADDRINUSE
+                    or _install_isolation.current_binding() is not None
+                    or time.monotonic() >= deadline):
+                raise
+        _exit_if_already_running(show_dashboard)
+        time.sleep(0.25)
+
+
+def _exit_if_already_running(show_dashboard: bool) -> None:
+    if not _existing_server_responds():
+        return
+    if show_dashboard:
+        if sys.platform == "win32" and not os.environ.get("UOINK_SUPERVISOR_RUN_ID"):
+            # The isolated installer shortcut invokes this script directly.
+            import uoink_dashboard
+            uoink_dashboard.main()
+        else:
+            _spawn_dashboard_window(reason="existing-server")
+    log.info("Uoink server already running on http://%s:%d -- exiting", HOST, PORT)
+    sys.exit(0)
 
 
 def main(*, show_dashboard: bool = False, quiet: bool = False):
@@ -30954,16 +30991,7 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # entry can both fire on a fresh login, and a user clicking the shortcut
     # twice would otherwise spawn parallel pythonw.exe processes that all
     # try to bind 5179. Probe the canonical /health endpoint first.
-    if _existing_server_responds():
-        if show_dashboard:
-            if sys.platform == "win32" and not os.environ.get("UOINK_SUPERVISOR_RUN_ID"):
-                # The isolated installer shortcut invokes this script directly.
-                import uoink_dashboard
-                uoink_dashboard.main()
-            else:
-                _spawn_dashboard_window(reason="existing-server")
-        log.info("Uoink server already running on http://%s:%d -- exiting", HOST, PORT)
-        sys.exit(0)
+    _exit_if_already_running(show_dashboard)
 
     # v2.1: one-time Yoink->Uoink install migration. Copy-not-move and fully
     # idempotent, so this is a near-no-op on every boot after the first. Runs
@@ -31002,7 +31030,7 @@ def main(*, show_dashboard: bool = False, quiet: bool = False):
     # files when another instance still owns the port (and would also have
     # the wrong PID -- ours, not the live one).
     try:
-        server = _YoinkHTTPServer((HOST, PORT), Handler)
+        server = _bind_helper(show_dashboard)
     except OSError as e:
         # Port held by something we couldn't probe via /health (different
         # app, half-open socket, etc). The supervisor reports this conflict
