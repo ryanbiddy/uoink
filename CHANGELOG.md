@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
+- Sending your Reddit saves no longer adds threads that a saved post or comment only links to.
 - Unticking a screenshot in the popup picker removes that screenshot from the copy, not a different one.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
   other computer, even if it still runs 3.21.0.

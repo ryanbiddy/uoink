@@ -75,6 +75,10 @@
     return (link.getAttribute && link.getAttribute("aria-label")) || link.textContent || "";
   }
 
+  // On a Reddit saves page only these containers are saves. Links written
+  // inside someone's text, or that a saved post points at, are not.
+  const REDDIT_POST = "shreddit-post[permalink], .thing[data-permalink]";
+  const REDDIT_TEXT = '.md, .usertext-body, [slot="text-body"]';
   const MAX_ITEMS = 5000;
   const COLLECT_MS = 500;
   const SCROLL_MS = 2500;
@@ -176,11 +180,16 @@
     } else {
       const feed = document.querySelector("main") || document.querySelector("#siteTable")
         || document.querySelector("shreddit-feed") || document;
-      for (const row of feed.querySelectorAll('shreddit-post[permalink], .thing[data-permalink], a[href*="/comments/"]')) {
+      for (const row of feed.querySelectorAll(`${REDDIT_POST}, a[href*="/comments/"]`)) {
+        if (row.closest?.(REDDIT_TEXT)) continue;
         const url = normalizeRedditPermalink(row.getAttribute("permalink")
           || row.getAttribute("data-permalink") || row.getAttribute("href"));
         if (url) {
           const parts = new URL(url).pathname.split("/");
+          const saved = row.closest?.(REDDIT_POST);
+          const own = saved && normalizeRedditPermalink(saved.getAttribute("permalink")
+            || saved.getAttribute("data-permalink"));
+          if (own && new URL(own).pathname.split("/")[4].toLowerCase() !== parts[4].toLowerCase()) continue;
           remember(`${parts[4].toLowerCase()}:${(parts[6] || "").toLowerCase()}`, url);
         }
         if (items.size >= MAX_ITEMS) break;

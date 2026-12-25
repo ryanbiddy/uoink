@@ -224,6 +224,26 @@ async function collectors() {
   x.navigate("https://twitter.com/i/bookmarks", "navigatesuccess");
   assert.ok(x.control("panel"));
 
+  {
+    // A saved post's own links count. Links its author wrote, or that it points at, do not.
+    const reddit = collectorEnv("https://www.reddit.com/user/synthetic/saved");
+    const post = "/r/test/comments/abc/title/";
+    const saved = { getAttribute: (name) => name === "permalink" ? post : null };
+    const link = (url, { inPost = saved, inText = false } = {}) => ({
+      getAttribute: (name) => name === "href" ? url : null,
+      closest: (selector) => selector.includes(".md") ? (inText ? {} : null) : inPost,
+    });
+    reddit.rows = [saved, link(post + "def/"), link("/r/other/comments/zzz/linked_thread/"),
+      link("/r/other/comments/yyy/in_text/", { inText: true }),
+      link("/r/other/comments/xxx/in_comment/", { inPost: null, inText: true }),
+      link("/r/test/comments/www/saved_comment/def/", { inPost: null })];
+    reddit.load("content-saves.js");
+    reddit.control("send").userClick();
+    await settle();
+    assert.deepEqual(reddit.sent[0].items, ["", "def/"].map((tail) => "https://www.reddit.com" + post + tail)
+      .concat("https://www.reddit.com/r/test/comments/www/saved_comment/def/"));
+  }
+
   for (const host of ["www.reddit.com", "old.reddit.com"]) {
     for (const selector of ["main", "#siteTable", "shreddit-feed", null]) {
       const reddit = collectorEnv(`https://${host}/user/synthetic/saved`);
