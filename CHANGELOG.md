@@ -48,6 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
+- Downloaded podcast audio and video are read only as media files. A feed or site can no longer
+  pass off a playlist or manifest as a recording.
 - Coverage counts videos whose IDs start with `sk-`.
 - Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
   started it in. Files with those names in that folder are ignored.

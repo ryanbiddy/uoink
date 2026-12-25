@@ -120,6 +120,15 @@ def media_binary(name: str) -> str:
     return str(path)
 
 
+# Put before the input of every ffmpeg and ffprobe command that reads downloaded
+# media. ffmpeg picks a reader from a file's content, not its name, and a playlist
+# or manifest makes it open every address written inside, network shares included.
+# These readers only ever read the file itself.
+MEDIA_FILES_ONLY = ("-format_whitelist", ",".join((
+    "mov", "matroska", "webm", "mp3", "aac", "ogg", "flac", "wav", "w64", "aiff", "caf", "au",
+    "ac3", "eac3", "amr", "ape", "wv", "tta", "asf", "avi", "flv", "mpegts", "mpeg", "mpegvideo",
+    "h264", "hevc", "m4v", "ivf", "gif")))
+
 _YTDLP_SWITCHES = {
     "--dump-single-json", "--dump-json", "--no-download", "--skip-download",
     "--no-playlist", "--flat-playlist", "--no-warnings", "--no-check-formats",
@@ -131,11 +140,11 @@ _YTDLP_OPTIONS = {
     "-f", "-o", "--sub-lang", "--sub-format", "--convert-subs", "--max-filesize",
     "--playlist-end", "--playlist-items", "--extractor-retries", "--extractor-args",
     "--print", "--download-sections", "--concurrent-fragments", "--retries",
-    "--fragment-retries", "--socket-timeout",
+    "--fragment-retries", "--socket-timeout", "--fixup",
 }
 _FFMPEG_OPTIONS = {
     "-loglevel", "-v", "-ss", "-i", "-t", "-map", "-ac", "-ar", "-c:a",
-    "-protocol_whitelist", "-f", "-max_pixels", "-frames:v", "-vf", "-pix_fmt", "-q:v",
+    "-protocol_whitelist", "-format_whitelist", "-f", "-max_pixels", "-frames:v", "-vf", "-pix_fmt", "-q:v",
 }
 
 
@@ -209,7 +218,8 @@ def media_command(cmd: list[str], ytdlp_cmd: list[str]) -> MediaCommand:
             if options.count("-i") != 1:
                 raise ValueError("Expected one media input.")
         else:
-            options = _media_options(cmd[1:-1], set(), {"-v", "-select_streams", "-show_entries", "-of"})
+            options = _media_options(cmd[1:-1], set(), {"-v", "-select_streams", "-show_entries", "-of",
+                                                         "-format_whitelist"})
         return MediaCommand(binary, (*options, str(output)))
     raise ValueError("Unsupported media executable.")
 

@@ -3594,7 +3594,7 @@ def _media_has_audio(media_path: Path,
     """Return whether audio exists, or None when the probe is inconclusive."""
     try:
         result = _run_subprocess(
-            [_platform.media_binary("ffprobe"), "-v", "error", "-select_streams", "a",
+            [_platform.media_binary("ffprobe"), "-v", "error", *_platform.MEDIA_FILES_ONLY, "-select_streams", "a",
              "-show_entries", "stream=index", "-of", "json", str(media_path)],
             cancel_event=cancel_event,
             check=True,
@@ -3735,7 +3735,7 @@ def _resolve_video_transcript(
                         path = audio_path.parent / f"chunk-{number:03d}.wav"
                         _run_subprocess(
                             [_platform.media_binary("ffmpeg"), "-v", "error", "-nostdin", "-y",
-                             "-ss", str(offset), "-i", str(audio_path), "-t", str(length),
+                             "-ss", str(offset), *_platform.MEDIA_FILES_ONLY, "-i", str(audio_path), "-t", str(length),
                              "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000",
                              "-c:a", "pcm_s16le", str(path)],
                             cancel_event=cancel_event, check=True,
@@ -3938,6 +3938,8 @@ def _download_reliability_audio(url: str, tmp_dir: Path,
         [
             *YTDLP_CMD,
             *(["--no-check-formats", "--no-write-thumbnail"] if light else []),
+            # yt-dlp's repair step runs ffprobe with no limit on what it may read.
+            *([] if _is_youtube_ytdlp_call([*YTDLP_CMD, url]) else ["--fixup", "never"]),
             "-f", (f"bestaudio[language={original_audio}][format_note*=original][format_note!*=dub]"
                    if original_audio else "bestaudio" if light else "bestaudio/best"),
             "-o", str(tmp_dir / "audio.%(ext)s"),
@@ -7269,7 +7271,7 @@ def _screenshot_ffmpeg_command(video_file: Path, interval: int,
     return [
         _platform.media_binary("ffmpeg") if _platform.sys.platform == "darwin" else "ffmpeg",
         "-loglevel", "error", "-y",
-        "-i", str(video_file),
+        *_platform.MEDIA_FILES_ONLY, "-i", str(video_file),
         # round=up takes the frame at 0, interval, 2*interval..., which is what
         # the shot labels say. The default (near) took the frame half an
         # interval later, and none at all from a clip shorter than half the

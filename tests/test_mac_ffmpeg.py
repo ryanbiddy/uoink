@@ -406,14 +406,24 @@ def test_podcast_download_uses_bundled_tools_and_wav(darwin_bundle, monkeypatch,
     monkeypatch.setattr(podcasts, "get_feed", lambda *args: feed)
     monkeypatch.setattr(podcasts, "_record_audio_result", lambda *args, **kwargs: None)
     expected = podcasts._episode_audio_path(tmp_path, feed, episode)
+    for tool in ("ffmpeg", "ffprobe"):
+        (darwin_bundle / "Helpers" / tool).touch()
+    conversions = []
 
     def run(command, **kwargs):
-        assert command[command.index("--audio-format") + 1] == "wav"
+        if command[0] == str(darwin_bundle / "Helpers/ffprobe"):
+            return SimpleNamespace(returncode=0, stderr="",
+                                   stdout='{"streams": [{"codec_name": "aac"}], "format": {"format_name": "mov"}}')
+        if command[0] == str(darwin_bundle / "Helpers/ffmpeg"):
+            conversions.append(command[command.index("-c:a") + 1:])
+            Path(command[-1]).write_bytes(b"generated WAV placeholder")
+            return SimpleNamespace(returncode=0, stderr="", stdout="")
+        assert "--extract-audio" not in command
         assert command[command.index("--ffmpeg-location") + 1] == str(darwin_bundle / "Helpers")
         assert command.count("--ignore-config") == 1
         assert command.count("--ffmpeg-location") == 1
-        output = command[command.index("-o") + 1].replace("%(ext)s", "wav")
-        Path(output).write_bytes(b"generated WAV placeholder")
+        output = command[command.index("-o") + 1].replace("%(ext)s", "m4a")
+        Path(output).write_bytes(b"downloaded AAC placeholder")
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
     import uoink_processes
@@ -427,6 +437,9 @@ def test_podcast_download_uses_bundled_tools_and_wav(darwin_bundle, monkeypatch,
     result = podcasts.download_episode_audio(None, 1, data_root=tmp_path,
         ytdlp_cmd=cmd, resolve_url=lambda url, **kwargs: url)
     assert result["ok"] is True and Path(result["local_path"]) == expected and expected.suffix == ".wav"
+    (encoder, output), = conversions
+    assert (encoder, Path(output).suffix) == ("pcm_s16le", ".wav")
+    assert expected.read_bytes() == b"generated WAV placeholder"
 
 
 @pytest.mark.parametrize("succeeds", [True, False])

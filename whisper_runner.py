@@ -673,7 +673,7 @@ def transcribe_audio(audio_path: Path, *,
             asr_worker.report_phase("ffmpeg")
             decoded = subprocess.run([
                 _platform.media_binary("ffmpeg"), "-nostdin", "-v", "error",
-                "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000",
+                *_platform.MEDIA_FILES_ONLY, "-i", str(audio_path), "-vn", "-ac", "1", "-ar", "16000",
                 "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"],
                 check=True, capture_output=True, timeout=None if offloaded else 600,
                 **({"creationflags": subprocess.CREATE_NO_WINDOW} if offloaded and os.name == "nt" else {}))
