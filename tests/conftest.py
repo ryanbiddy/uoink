@@ -1,5 +1,112 @@
-import pytest
+import importlib.machinery
+import importlib.util
+import os
+import shutil
+import socket
+import sys
+import tempfile
+import uuid
+from contextlib import suppress
 from pathlib import Path
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+
+
+def _use_this_tests_folder():
+    """Some packages install a top-level ``tests`` that hides this folder."""
+    spec = importlib.machinery.ModuleSpec("tests", None, is_package=True)
+    spec.submodule_search_locations = [str(TESTS)]
+    sys.modules["tests"] = importlib.util.module_from_spec(spec)
+
+
+def _isolate_worker(worker):
+    """Give each parallel worker its own library and port before server loads."""
+    parent = os.environ.get("UOINK_ISOLATED_PROFILE")
+    if parent:
+        profile = Path(parent) / worker
+        profile.mkdir(exist_ok=True)
+    else:
+        profile = Path(tempfile.mkdtemp(prefix=f"uoink-{worker}-"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    os.environ.update(UOINK_ISOLATED_PROFILE=str(profile), UOINK_ISOLATED_PORT=str(port))
+
+
+_use_this_tests_folder()
+if os.environ.get("PYTEST_XDIST_WORKER"):
+    _isolate_worker(os.environ["PYTEST_XDIST_WORKER"])
+
+
+def _slow_tests():
+    lines = (TESTS / "slow_tests.txt").read_text(encoding="utf-8").splitlines()
+    return {line.split("#")[0].strip() for line in lines} - {""}
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: listed in tests/slow_tests.txt; skipped by the fast lane")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+    slow = _slow_tests()
+    for item in items:
+        if item.nodeid in slow or item.nodeid.split("[")[0] in slow:
+            item.add_marker(pytest.mark.slow)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _new_index_from_template(tmp_path_factory):
+    """Start a brand-new index from one the real migrations built this session.
+
+    Replaying every migration took most of the time in thousands of tests. The
+    copy lands only where no file exists, so existing databases and competing
+    processes still get the ordinary open. A test that changes the migrations
+    gets the real replay, and tests/test_fast_lane.py compares the two.
+    """
+    import index
+    real_open = index.Index.open.__func__
+    copyfile, link, remove = shutil.copyfile, os.link, os.remove  # Tests patch these.
+    watched = ("_MIGRATIONS_DIR", "_discover_migrations", "_run_migrations")
+    expected = [getattr(index, name) for name in watched]
+    template = tmp_path_factory.mktemp("index-template") / "index.db"
+    real_open(index.Index, template).close()
+
+    def place_template(path):
+        partial = f"{path}.{uuid.uuid4().hex}"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(template, partial)
+            link(partial, path)  # Unlike a rename on Linux, never replaces a file.
+        except OSError:
+            pass  # Someone else made it, or the path is unusable: open as usual.
+        finally:
+            with suppress(OSError):
+                remove(partial)
+
+    def open_index(cls, path):
+        # A leftover -wal or -shm belongs to another database, so keep away.
+        if (str(path) != ":memory:"
+                and not any(os.path.lexists(f"{path}{end}") for end in ("", "-wal", "-shm", "-journal"))
+                and [getattr(index, name) for name in watched] == expected):
+            place_template(Path(path))
+        return real_open(cls, path)
+
+    open_index.real = real_open
+    index.Index.open = classmethod(open_index)
+    yield
+    index.Index.open = classmethod(real_open)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _own_mirror_mutex():
+    """The Windows writer gate is one name for the whole computer. Parallel
+    workers, other test runs and an installed Uoink must not share it. A test
+    whose child process competes for the gate passes the name along."""
+    import library_mirror
+    library_mirror._WRITER_ADMISSION_MUTEX = "Local\\uoink-test-mirror-" + uuid.uuid4().hex
 
 
 @pytest.fixture(autouse=True)

@@ -41,6 +41,7 @@ def _make_junction(target: str, alias: str) -> None:
 def _competitor_session(dest: str, timeout: float = 12.0) -> dict:
     source = """import json, os, sys
 import library_mirror as m
+m._WRITER_ADMISSION_MUTEX = sys.argv[2]
 session = None
 result = {"competitor_pid": os.getpid(), "started": False}
 try:
@@ -55,7 +56,7 @@ finally:
 print(json.dumps(result))
 """
     child = subprocess.run(
-        [sys.executable, "-B", "-c", source, str(dest)],
+        [sys.executable, "-B", "-c", source, str(dest), mirror._WRITER_ADMISSION_MUTEX],
         capture_output=True, text=True, timeout=timeout,
     )
     assert child.returncode == 0, child.stderr

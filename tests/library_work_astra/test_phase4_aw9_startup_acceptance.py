@@ -30,6 +30,7 @@ def test_startup_failure_keeps_exclusion_until_child_death(env, monkeypatch):
         assert session.proc.poll() is None and not session._lease_written
         source="""import json, sys
 import library_mirror as m
+m._WRITER_ADMISSION_MUTEX=sys.argv[2]
 try:
  h,k=m._win_acquire_dest_mutex(sys.argv[1],0.25)
 except m._LockTimeout:
@@ -38,7 +39,7 @@ else:
  print(json.dumps({'acquired':True}))
  m._win_release_dest_mutex(h,k)
 """
-        child=subprocess.run([sys.executable,'-B','-c',source,str(env.vault)],capture_output=True,text=True,timeout=8)
+        child=subprocess.run([sys.executable,'-B','-c',source,str(env.vault),mirror._WRITER_ADMISSION_MUTEX],capture_output=True,text=True,timeout=8)
         assert child.returncode==0,child.stderr
         observed=json.loads(child.stdout.strip())
         observed.update(original_session_pid=session.pid, parent_retained=env.mirror._vault_io is session, launcher_alive=session.proc.poll() is None, lease_written=session._lease_written)
