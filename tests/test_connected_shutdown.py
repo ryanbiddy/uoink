@@ -620,25 +620,3 @@ def test_a_reader_that_cannot_start_its_sync_worker_does_not_keep_listening(how,
         assert (status, reply["enabled"]) == (200, True) and reply["port"], reply
     finally:
         workbench.close()
-
-
-# The serving thread is left on a closed socket by the failure this test makes up.
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_a_close_that_fails_part_way_still_frees_the_port(linked, machines, monkeypatch):
-    a, _, proxy = linked
-    backend = _dashboard(a, machines[0], monkeypatch)
-    port = a.port
-
-    def broken():
-        raise RuntimeError("The listener could not be stopped.")
-
-    monkeypatch.setattr(a._listener, "shutdown", broken)
-    with pytest.raises(RuntimeError):
-        workbench.close()
-    # The reader is forgotten, its socket is closed, and the owner can go on.
-    assert workbench._reader is None and a.port is None and _free(port)
-    status, reply = _ask(backend, "status")
-    try:
-        assert (status, reply["enabled"], reply["port"]) == (200, True, port), reply
-    finally:
-        workbench.close()

@@ -477,10 +477,8 @@ class Service:
             with self._gate:
                 listener, self._listener = self._listener, None
             if listener:
-                try:
-                    listener.shutdown()
-                finally:
-                    listener.server_close()
+                listener.shutdown()
+                listener.server_close()
         if closing:
             with self._file:
                 pass  # A pairing file write that began before closing has finished. No other can begin.

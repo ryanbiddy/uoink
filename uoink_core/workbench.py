@@ -49,14 +49,8 @@ def _new_reader(backend):
 def _free():
     """Say whether a reader may be opened. Call with the lock held."""
     global _retiring
-    if _retiring is not None:
-        if _retiring.port is not None:
-            try:
-                _retiring.close()  # An earlier close failed part way. It still holds the port.
-            except (OSError, RuntimeError):
-                return False
-        if _retiring.idle(_SETTLE):
-            _retiring = None
+    if _retiring is not None and _retiring.idle(_SETTLE):
+        _retiring = None
     return _retiring is None
 
 
