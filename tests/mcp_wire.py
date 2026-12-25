@@ -125,8 +125,8 @@ class StdioClient:
         self.timeout = timeout
         self.proc = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8",
-            creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+            # Normal priority: on a busy PC a lower one gets no processor time at all.
+            stderr=subprocess.PIPE, text=True, encoding="utf-8")
         self.lines = queue.Queue()
         self.raw_stdout_lines = []
         self.stderr_lines = []

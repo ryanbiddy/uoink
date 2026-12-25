@@ -314,6 +314,7 @@ def test_second_process_with_different_temp_root_is_excluded(env, tmp_path_facto
             "from pathlib import Path\n"
             "import library_briefs as briefs\n"
             "import library_mirror as mirror\n"
+            "mirror._WRITER_ADMISSION_MUTEX = sys.argv[3]\n"
             "from library_resources import LibraryReader\n"
             "from tests.phase4_fixtures import make_disposable_index\n"
             "dest = Path(sys.argv[1])\n"
@@ -348,7 +349,8 @@ def test_second_process_with_different_temp_root_is_excluded(env, tmp_path_facto
             path_parts.append(extra)
         env_vars["PYTHONPATH"] = os.pathsep.join(path_parts)
         proc = subprocess.run(
-            [sys.executable, "-B", "-c", script, str(env.vault), str(other_root)],
+            [sys.executable, "-B", "-c", script, str(env.vault), str(other_root),
+             mirror._WRITER_ADMISSION_MUTEX],
             capture_output=True, text=True, timeout=25, env=env_vars, cwd=worktree,
         )
         assert "RESULT" in proc.stdout, proc.stdout + proc.stderr

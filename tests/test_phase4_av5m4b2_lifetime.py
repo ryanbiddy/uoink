@@ -17,6 +17,7 @@ import library_resources as resources
 from tests.library_work_astra.test_phase4_aw_acceptance import (
     env, export, item_file, mutate_clip,
 )
+from tests.phase4_fixtures import arm_mirror_timeout_at_boundary
 from tests.test_phase4_av5m4b_lifetime import _freeze_session, _other_mirror
 
 
@@ -58,8 +59,9 @@ def test_write_transaction_is_reused_for_exclusion(env):
                     reason="Mirror publication/deletion requires Windows handle sharing exclusion")
 def test_stalled_dest_lease_write_is_inside_cancellation(env, monkeypatch):
     export(env)
-    env.mirror._clock = time.monotonic
     entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    # The 0.1 s budget starts at the held write, not while a busy computer gets there.
+    arm_mirror_timeout_at_boundary(monkeypatch, entered, watchdog_s=30)
     original_write = mirror._write_dest_lease
     results = []
 
@@ -78,7 +80,7 @@ def test_stalled_dest_lease_write_is_inside_cancellation(env, monkeypatch):
     thread = threading.Thread(target=resync, daemon=True)
     thread.start()
     try:
-        assert entered.wait(3), "The destination lease write was not reached"
+        assert entered.wait(30), "The destination lease write was not reached"
         assert done.wait(5), "Destination lease I/O trapped resync outside cancellation"
         assert results and not results[0]["ok"]
         details = (results[0].get("error") or {}).get("details") or {}

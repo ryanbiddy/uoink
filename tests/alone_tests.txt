@@ -1,0 +1,8 @@
+# Tests that hold the app to a real time limit. CI and --full run them last, one at a time,
+# because a neighbour taking the processor would fail them. Same format as slow_tests.txt.
+
+# Each asks for a 100,000-row report inside the app's own 2 second deadline.
+tests/test_library_analysis_fixtures.py::test_activity_cost_548_and_10000
+tests/library_work_astra/test_phase5_measurements2.py::test_phase5_ba2_measurement_document_payloads_match_capture
+tests/library_work_astra/test_phase5_measurements2.py::test_phase5_ba2_measurement_normal_fixture_succeeds_on_actual_stdio
+tests/library_work_astra/test_phase5_measurements2.py::test_phase5_ba2_measurement_multi_operation_case_proves_replay

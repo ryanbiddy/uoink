@@ -27,7 +27,7 @@ import pytest
 import _platform
 
 from test_publication_truth import publication
-from test_unique_capture_folders import ROOT, URL_A, _load, capture
+from test_unique_capture_folders import ROOT, URL_A, _load, _source_tree, capture
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +72,7 @@ def http(tmp_path):
         "LIBRARY_INTENT_ROUTE", "DISCOVERY_INTENT_ROUTE",
         "LIBRARY_MIRROR_INTENT_ROUTE", "LIBRARY_MIRROR_ROUTE", "SOURCES_INTENT_ROUTE",
     })
-    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8-sig"))
+    tree = _source_tree(ROOT / "server.py")
     handler = next(n for n in tree.body
                    if isinstance(n, ast.ClassDef) and n.name == "Handler")
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
@@ -150,7 +150,7 @@ def _assert_drained_before_response(response, count=None):
 
 
 def test_server_log_rotates_with_three_bounded_backups(tmp_path, monkeypatch):
-    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8-sig"))
+    tree = _source_tree(ROOT / "server.py")
     config = next(n for n in tree.body if isinstance(n, ast.Expr)
                   and isinstance(n.value, ast.Call)
                   and ast.unparse(n.value.func) == "logging.basicConfig")

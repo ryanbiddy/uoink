@@ -1,0 +1,7 @@
+# What the tests need, for CI and scripts/run_tests.py. Never shipped.
+-r requirements-mcp.txt
+pytest
+pytest-xdist==3.9.0
+Pillow
+# The installer lock's pin, so the Continue detection tests run.
+PyYAML==6.0.3

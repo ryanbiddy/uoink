@@ -517,7 +517,7 @@ def test_idle_release_leaves_a_model_in_use_and_rearms(engine, index):
         # Run the current timer's callback now, as if the idle wait had passed.
         with engine._model_lock:
             timer, generation = engine._idle_timer, engine._idle_generation
-            engine._last_use = 0.0
+            engine._last_use = float("-inf")  # 0 is recent on a computer that just started
         timer.cancel()
         engine._release_idle_model(generation)
 
@@ -542,7 +542,7 @@ def test_changed_model_file_refused_before_factory(engine, index, action):
     engine.model_factory = CountingFactory(engine.manager, events)
     ready(engine)
     if action == "idle":
-        engine._last_use = 0
+        engine._last_use = float("-inf")
         engine._idle_timer.cancel()
         engine._release_idle_model(engine._idle_generation)
     else:
