@@ -11398,8 +11398,9 @@ _RATE_LIMIT_BACKOFF_SEC = (5 * 60, 20 * 60, 60 * 60)
 _RATE_LIMIT_INITIAL_BACKOFF_SEC = _RATE_LIMIT_BACKOFF_SEC[0]
 
 
-_YTDLP_MISSING_RE = re.compile(r"No module named '?yt_dlp'?\)?\s*$", re.MULTILINE)
-_FFMPEG_MISSING_RE = re.compile(r"\bffmpeg (?:is not installed|(?:is )?not found|could not be found)", re.IGNORECASE)
+_YTDLP_MISSING_RE = re.compile(r"No module named '?yt_dlp'?\)?\s*$")
+_FFMPEG_MISSING_RE = re.compile(
+    r"\b(ffmpeg|ffprobe) (?:is not installed|(?:is )?not found|could not be found)", re.IGNORECASE)
 _PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp|ffmpeg|ffprobe) on this machine")
 
 
@@ -11413,11 +11414,22 @@ def missing_media_program(e: BaseException) -> str | None:
         # yt-dlp runs as "python -m yt_dlp", so without it Python itself starts
         # and exits. When yt-dlp needs ffmpeg and has none, its ERROR says so.
         output = _subprocess_output(e)
-        if _YTDLP_MISSING_RE.search(output):
+        errors = _error_lines(output)
+        if not errors and any(_YTDLP_MISSING_RE.search(line) for line in output.splitlines()
+                              if not line.lstrip().upper().startswith("WARNING")):
             return "yt-dlp"
-        if any(_FFMPEG_MISSING_RE.search(line) for line in _error_lines(output)):
-            return "ffmpeg"
+        for line in errors:
+            named = _FFMPEG_MISSING_RE.search(line)
+            if named:
+                return named[1].lower()
     return None
+
+
+def _missing_file_message(e: FileNotFoundError) -> str:
+    program = missing_media_program(e)
+    if not program and e.filename:
+        return "Uoink couldn't find a file it needed. Details are tucked below."
+    return _missing_program_message(program)
 
 
 def _missing_program_message(program: str | None) -> str:
@@ -11428,7 +11440,7 @@ def _missing_program_message(program: str | None) -> str:
 def _legacy_friendly_error_unused(e: BaseException) -> str:
     """Translate raw exceptions into copy the user can act on."""
     if isinstance(e, FileNotFoundError):
-        return _missing_program_message(missing_media_program(e))
+        return _missing_file_message(e)
 
     if isinstance(e, subprocess.CalledProcessError):
         stderr = (e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes)
@@ -11717,7 +11729,7 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, ExtractionPhaseError):
         return str(e)
     if isinstance(e, FileNotFoundError):
-        return _missing_program_message(missing_media_program(e))
+        return _missing_file_message(e)
     if isinstance(e, subprocess.CalledProcessError):
         program = missing_media_program(e)
         if program:

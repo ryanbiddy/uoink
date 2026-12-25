@@ -442,7 +442,7 @@ A gone link is a normal answer. `check` decides its exit in this order:
 2. 3 with `--fail-on-dead` when any link is gone.
 3. 0 otherwise.
 
-A usage mistake exits 2. If yt-dlp cannot be started at all, the command fails: exit 1, with `ok: false`, `code: failed` and the rows it did check.
+A usage mistake exits 2. If yt-dlp cannot be started at all, the command fails: exit 1, with `ok: false`, the rows it did check, and `code: media_requires_ytdlp` when yt-dlp is missing or `failed` for any other reason.
 
 `uoink research QUESTION --sort outlier` lists research candidates by the same score, highest first, and with `--yes` captures the top ones in that order. Research candidates carry `outlier_score` when their search results include both counts. With the optional key and consent for YouTube discovery, Uoink requests counts for distinct YouTube search hits, up to twice `max_sources` per discovery call and within the per-query limit. It records `signals.metadata_source`, `signals.view_count` and `signals.subscribers`. Google rounds public subscriber counts down to three significant figures. Missing counts leave the score null. Enrichment errors appear in `errors`. If the video request fails, research keeps previously observed counts. A successful response with a hidden subscriber count clears the old score.
 

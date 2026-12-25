@@ -952,6 +952,8 @@ def _youtube_lookup(server, kind, target):
     except server.source_subscriptions.ServiceError as exc:
         return {"code": "network", "retryable": True, "error": str(exc)}
     except OSError as exc:
+        if server.missing_media_program(exc) == "yt-dlp":
+            return {"code": "media_requires_ytdlp", "error": server.friendly_error(exc), "fatal": True}
         return {"code": "failed", "error": f"Could not run yt-dlp: {exc}", "fatal": True}
     # A watch page can answer with a refusal that yt-dlp prints as a warning.
     # A 404 or 410 on a side request inside a warning is not about the video.
@@ -1256,7 +1258,7 @@ def _check_youtube(rows, max_lookups, load_backend):
             lookups += 1
             facts = _youtube_lookup(server, row["kind"], target)
             if facts.pop("fatal", False):
-                fatal = facts["error"]
+                fatal = {"code": facts["code"], "error": facts["error"]}
             row.update(facts)
             if fatal or facts.get("code") in ("bot_check", "rate_limited"):
                 stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
@@ -1320,7 +1322,7 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         payload["summary"]["youtube_api_requests"] = api_requests
     if fatal:
         # yt-dlp would not start: the command itself failed (exit 1).
-        payload.update(ok=False, code="failed", error=fatal)
+        payload.update(ok=False, **fatal)
     return payload
 
 

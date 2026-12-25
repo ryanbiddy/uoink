@@ -303,6 +303,12 @@ def media_capability() -> dict:
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
                           "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}
     if sys.platform == "darwin" and mac_bundle_contents() is not None:
+        missing = []
+        for name in ("ffmpeg", "ffprobe"):
+            try:
+                media_binary(name)
+            except OSError:
+                missing.append(name)
         try:
             binaries = [media_binary(name) for name in ("ffmpeg", "ffprobe")]
             identities = tuple((p.stat().st_size, p.stat().st_mtime_ns, p.stat().st_ino)
@@ -312,8 +318,9 @@ def media_capability() -> dict:
         except OSError:
             pass
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "Bundled ffmpeg/ffprobe are missing or failed their decode self-test. "
-                          "Media extraction is unavailable."}
+                "reason": (f"Uoink's own {' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} missing. "
+                           if missing else "Uoink's own ffmpeg and ffprobe failed their decode self-test. ")
+                          + "Media extraction is unavailable. Reinstall Uoink."}
     return {"available": True, "code": None, "reason": None}
 
 

@@ -44,6 +44,8 @@ NO_FFMPEG = [
     *[(e, "yt-dlp", "media_requires_ytdlp") for e in NO_YTDLP],
     *[(e, "ffmpeg", "media_requires_ffmpeg") for e in NO_FFMPEG],
     (FileNotFoundError(2, "missing", "ffprobe"), "ffprobe", "media_requires_ffmpeg"),
+    (_yt_dlp("ERROR: Postprocessing: ffprobe not found. Please install or provide the path using "
+             "--ffmpeg-location"), "ffprobe", "media_requires_ffmpeg"),
 ])
 def test_a_missing_program_is_named_and_coded(error, program, code):
     message = server.friendly_error(error)
@@ -60,17 +62,21 @@ def test_a_missing_program_is_named_and_coded(error, program, code):
     _yt_dlp("WARNING: ffmpeg not found. The downloaded format may not be the best available.\n"
             "ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"),
     _yt_dlp("ERROR: No module named 'yt_dlp_plugins'"),
+    _yt_dlp("WARNING: No module named 'yt_dlp'\nERROR: [youtube] dQw4w9WgXcQ: Video unavailable"),
+    _yt_dlp("WARNING: No module named 'yt_dlp'"),
     FileNotFoundError(2, "missing", "/fixture/library/index.db"),
     RuntimeError("ffmpeg returned 1"),
 ])
 def test_other_failures_do_not_blame_a_missing_program(error):
     assert server.missing_media_program(error) is None
+    assert "Install" not in server.friendly_error(error)
     assert not str(tools._save_exception("fixture", error).get("code")).startswith("media_requires_")
 
 
-def test_capture_and_check_name_a_missing_yt_dlp(monkeypatch, capsys):
+@pytest.mark.parametrize("error", [NO_YTDLP[0], FileNotFoundError(2, "missing", "yt-dlp.exe")])
+def test_capture_and_check_name_a_missing_yt_dlp(monkeypatch, capsys, error):
     def no_module(*args, **kwargs):
-        raise NO_YTDLP[0]
+        raise error
     monkeypatch.setattr(server, "_run_subprocess", no_module)
     monkeypatch.setattr(cli, "backend", lambda: server)
     assert cli.main(["capture", YT]) == 1
@@ -79,6 +85,9 @@ def test_capture_and_check_name_a_missing_yt_dlp(monkeypatch, capsys):
     assert "can't find yt-dlp" in saved["error"]
     facts = cli._youtube_lookup(server, "video", YT)
     assert facts["code"] == "media_requires_ytdlp" and "can't find yt-dlp" in facts["error"]
+    assert cli.main(["check", YT]) == 1
+    checked = json.loads(capsys.readouterr().out)
+    assert checked["ok"] is False and checked["code"] == checked["results"][0]["code"] == "media_requires_ytdlp"
 
 
 @pytest.mark.parametrize("missing,start", [
@@ -89,6 +98,17 @@ def test_linux_names_the_missing_media_program(monkeypatch, missing, start):
     monkeypatch.setattr(_platform.sys, "platform", "linux")
     monkeypatch.setattr(_platform.shutil, "which", lambda name: None if name in missing else "/usr/bin/" + name)
     assert _platform.media_capability()["reason"].startswith(start)
+
+
+@pytest.mark.parametrize("missing", [{"ffprobe"}, {"ffmpeg", "ffprobe"}])
+def test_the_mac_app_names_its_missing_program(monkeypatch, tmp_path, missing):
+    monkeypatch.setattr(_platform.sys, "platform", "darwin")
+    monkeypatch.setattr(_platform, "mac_bundle_contents", lambda: tmp_path)
+    (tmp_path / "Helpers").mkdir()
+    for name in {"ffmpeg", "ffprobe"} - missing:
+        (tmp_path / "Helpers" / name).touch()
+    reason = _platform.media_capability()["reason"]
+    assert " and ".join(sorted(missing)) + (" are" if len(missing) > 1 else " is") + " missing" in reason
 
 
 def test_unknown_tool_has_a_code(monkeypatch, capsys):
