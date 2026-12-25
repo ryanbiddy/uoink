@@ -39,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On Windows, transcription on your computer could wait forever while the speech model loaded,
+  so X videos, podcasts and videos without captions were saved without words. The transcription
+  process no longer shares its request pipe with the libraries it loads.
 - A save that stops because yt-dlp, ffmpeg or ffprobe is missing names that one program.
   So do `check` and playlist saves. Agents get `media_requires_ytdlp` or
   `media_requires_ffmpeg` instead of `failed`.
@@ -110,6 +113,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Known issues
 
+- With `keep_media` on, a video file kept from X has no sound. The words are not affected:
+  Uoink fetches the audio for the transcript separately.
+- A Windows update stops half way when another program, such as a connected AI app, is
+  using Uoink's files. Close it and run the installer again.
 - If you put an older `index.db` back on one of two paired computers, they can stop updating
   each other until you pair them again. 3.21.0 does the same. See
   [Restoring a backup](docs/connected-library.md#restoring-a-backup).

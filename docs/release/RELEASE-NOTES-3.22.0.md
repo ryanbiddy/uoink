@@ -13,7 +13,7 @@ Uoink is a free app for people who learn from YouTube videos and podcasts. You g
 3. Paste one YouTube link into the box that opens. No link handy? Choose **Save a 19-second video**.
 4. When it finishes, choose **Open it** to read your first save. The browser button and the AI connection come next, and you can skip both.
 
-**Already have Uoink?** On Windows, choose **Update now** in Settings. On a Mac, choose **Download update**, then quit Uoink and drag the new version to Applications. Your library stays where it is. Restart any AI app connected to Uoink.
+**Already have Uoink?** On Windows, close the AI apps connected to Uoink (Claude, Codex, Cursor and so on), then choose **Update now** in Settings. On a Mac, choose **Download update**, then quit Uoink and drag the new version to Applications. Your library stays where it is. Then open your AI apps again.
 
 ## What works now
 
@@ -25,6 +25,7 @@ Uoink is a free app for people who learn from YouTube videos and podcasts. You g
 
 ## What was broken and is fixed
 
+- On Windows, turning speech into text could wait forever, so an X video, a podcast or a video without captions was saved without its words. To fill in saves that missed theirs, open **Settings**, then **Library and export**, and press **Start** under **Transcribe saves that have no words**.
 - With no internet, Uoink tells you to check your connection. It used to say YouTube wouldn't hand the video over.
 - A link to a channel, a search or YouTube's home page now says to open a video first.
 - If yt-dlp, ffmpeg or ffprobe is missing, the message names the one you need.
@@ -48,6 +49,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 - **Captions that stop early can still count as complete.** You get the warning above, but a search result or `uoink has --complete` can still call that save complete. Check the last timestamp before you rely on it.
 - **Restoring an older library on one of two paired computers** can stop the two from updating each other, sometimes without a warning. Pause sharing on the other computer before you restore. Afterwards, copy the notes, shelves and pins you added in the connected library, disconnect both and pair them again. Disconnecting removes those notes, shelves and pins. [The steps are here](https://github.com/ryanbiddy/uoink/blob/v3.22.0/docs/connected-library.md#restoring-a-backup). 3.21.0 has the same problem.
 - **Going back to 3.21.0 on paired computers.** After you install 3.22.0 on paired computers, don't go back to 3.21.0. An older transcript could replace a newer one if both computers saved the same video.
+- **A Windows update can stop half way.** This happens when another program is using Uoink's files, such as an AI app connected to Uoink. If Uoink doesn't come back after an update, close those apps and run the 3.22.0 installer again.
 - **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
 - **Video files kept from X have no sound.** This only applies if you turned on `keep_media`, which is off by default. The post's words and the transcript still save.
