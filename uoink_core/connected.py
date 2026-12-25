@@ -16,8 +16,10 @@ import socket
 import ssl
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from uoink_core import storage
@@ -39,6 +41,7 @@ _DENIED = ("This connection needs a valid invitation or device key.", "not_paire
 _PRIVATE_ONLY = ("Check the private Tailscale Serve connection.", "private_only")
 # Transient. Readers keep their device key and retry later.
 _PAUSED = ("This library is paused. Try again soon.", "paused")
+_CLOSED = ("The connected library is restarting. Try again.", "unavailable")
 
 
 def endpoint(address):
@@ -73,6 +76,10 @@ def _resolve(host, port):
 
 
 _DNS = threading.BoundedSemaphore(3)
+# Held while a pairing file (connected/device.json) is read at start or written.
+# A reader that closes may still be finishing one write. The next reader on the
+# same profile waits for it here, and close() itself never waits for a file.
+_PAIRING = threading.Lock()
 
 
 class _PrivateTLS(http.client.HTTPSConnection):
@@ -146,6 +153,12 @@ class _Listener(ThreadingHTTPServer):
             self.slots.release()
 
 
+def _refusal(error):
+    status = {"not_paired": 403, "private_only": 403, "unknown_route": 404, "item_missing": 404,
+              "paused": 503}.get(error.code, 400)
+    return status, {"ok": False, "error": str(error), "code": error.code}
+
+
 class _Reader(BaseHTTPRequestHandler):
     timeout = 12
 
@@ -164,20 +177,30 @@ class _Reader(BaseHTTPRequestHandler):
                      ((not origins or origins == [address]) and
                       self.headers.get("Sec-Fetch-Site", "none") in ("none", "same-origin"))))
 
-    def _send(self, code, response, mime="application/json; charset=utf-8"):
+    def _send(self, code, response, mime="application/json; charset=utf-8", *, reader=None):
         data = response if isinstance(response, bytes) else encode(response).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; base-uri 'none'; "
-                         "object-src 'none'; form-action 'none'; frame-ancestors 'none'; "
-                         "img-src 'self' blob:; media-src blob:")
-        self.end_headers()
-        self.wfile.write(data)
+        # Nothing is written before this point. An answer for a reader starts
+        # only while its key still stands, and is cut if the key is withdrawn.
+        with self.server.service.sending(reader, self.connection):
+            self.send_response(code)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; base-uri 'none'; "
+                             "object-src 'none'; form-action 'none'; frame-ancestors 'none'; "
+                             "img-src 'self' blob:; media-src blob:")
+            self.end_headers()
+            self.wfile.write(data)
+
+    def _reply(self, code, response, reader):
+        """Answer a reader, or say why its key no longer gets an answer."""
+        try:
+            return self._send(code, response, reader=reader)
+        except LinkError as error:
+            return self._send(*_refusal(error))
 
     def do_GET(self):
         if not self._authorized_transport():
@@ -192,6 +215,7 @@ class _Reader(BaseHTTPRequestHandler):
         return self._send(200, content, mime)
 
     def do_POST(self):
+        service, reader = self.server.service, None
         try:
             require(self._authorized_transport(), *_PRIVATE_ONLY)
             require(self.path in ("/api/claim", "/api/search", "/api/read", "/api/media", "/api/changes"),
@@ -205,14 +229,32 @@ class _Reader(BaseHTTPRequestHandler):
             require(0 < length <= 16384)
             body = json.loads(self.rfile.read(length))
             require(isinstance(body, dict))
-            value = self.server.service.receive(self.path[5:], body, auth[0][7:])
-            return self._send(200, dict(value, ok=True))
+            action, token = self.path[5:], auth[0][7:]
+            # An invitation is not a reader's key. Every other answer from here
+            # on, an error included, goes out only while that key still stands.
+            reader = None if action == "claim" else token
+            value = service.receive(action, body, token, self.connection)
+            return self._reply(200, dict(value, ok=True), reader)
         except LinkError as error:
-            status = {"not_paired": 403, "private_only": 403, "unknown_route": 404, "item_missing": 404,
-                      "paused": 503}.get(error.code, 400)
-            return self._send(status, {"ok": False, "error": str(error), "code": error.code})
+            return self._reply(*_refusal(error), reader)
         except (OSError, TypeError, ValueError, RecursionError, OverflowError):
-            return self._send(400, {"ok": False, "error": "Invalid library request.", "code": "invalid_request"})
+            return self._reply(400, {"ok": False, "error": "Invalid library request.", "code": "invalid_request"},
+                               reader)
+        finally:
+            service.finished(self.connection)
+
+
+class _Access(NamedTuple):
+    """Who may read. Built from one saved configuration and replaced whole."""
+    address: str | None = None
+    phone: str = ""
+    computer: str = ""
+    paused: bool = False
+
+    @classmethod
+    def of(cls, cfg):
+        return cls(cfg.get("address"), cfg.get("phone") or "", (cfg.get("peer") or {}).get("receive", ""),
+                   bool(cfg.get("paused")))
 
 
 class Service:
@@ -222,10 +264,19 @@ class Service:
         self._statefile = root / "connected" / "device.json"
         self._lock = threading.RLock()
         self._scan = threading.Lock()
-        self._stop = threading.Event()
         self._wake = threading.Event()
         self._cfg = {}
         self._invitation = None
+        # The gate. It guards who may read (_access), the requests whose key was
+        # accepted (_turns), the listener, and whether this reader has stopped
+        # (_stop) or closed for good (_closed). Unlike _lock it is never held
+        # during index, file or network work, so removing a reader, pausing and
+        # closing never wait behind a slow request.
+        self._gate = threading.Lock()
+        self._access = _Access()
+        self._turns = {}  # connection -> [key digest, True once its answer is being written]
+        self._stop = threading.Event()
+        self._closed = False
         self._listener = self._worker = None
         self.catalog = None
         self._last, self._error, self._code = {}, None, None
@@ -239,9 +290,22 @@ class Service:
         return self._cfg.get("address")
 
     def _save(self, config):
-        with storage.atomic_output(self._statefile, root=self.root, encoding="utf-8", mode=0o600) as dst:
-            dst.write(encode(config))
+        """Record who may read. Call with the lock held."""
+        with _PAIRING:
+            # Once this reader has closed, another may open the same profile. A
+            # late write from this one would undo what the owner changed there.
+            require(not self._closed, *_CLOSED)
+            with storage.atomic_output(self._statefile, root=self.root, encoding="utf-8", mode=0o600) as dst:
+                dst.write(encode(config))
         self._cfg = config
+        self._grant(config)
+
+    def _grant(self, config):
+        """Make `config` the access that requests are checked against, and stop
+        every request whose key it no longer holds."""
+        with self._gate:
+            self._access = _Access.of(config)
+            self._cut()
 
     def _configuration(self):
         try:
@@ -267,7 +331,8 @@ class Service:
     def boot(self, *, restored=False):
         with self._lock:
             try:
-                cfg = self._configuration()
+                with _PAIRING:  # A write by the reader that just closed here has finished.
+                    cfg = self._configuration()
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 self._error = ("Could not read the private pairing settings in connected/device.json. "
                                "Restore that file from a backup, then choose Resume sharing.")
@@ -292,9 +357,18 @@ class Service:
             self._error = "The private reader port is busy. Your pairing is safe. Retry after the port is free."
             self._code = "port_busy"
             return False
-        self._listener = listener
+        serving = threading.Thread(target=listener.serve_forever, args=(0.1,), name="Private library", daemon=True)
+        with self._gate:
+            # The reader may have stopped while the port was being bound. A
+            # listener installed now would outlive it and answer with old access.
+            ready = not self._stop.is_set() and self._listener is None
+            if ready:
+                serving.start()  # Started here, so whoever takes the listener can always shut it down.
+                self._listener = listener
+        if not ready:
+            listener.server_close()
+            return False
         self._error = self._code = None
-        threading.Thread(target=listener.serve_forever, args=(0.1,), name="Private library", daemon=True).start()
         return True
 
     def _start(self, cfg):
@@ -302,24 +376,44 @@ class Service:
         self._cfg = cfg
         self.catalog = Catalog(self.idx, self.root, self.roots, cfg["device"])
         self._error = self._code = None
+        self._grant(cfg)
         if cfg.get("paused"):
             return
-        self._stop = threading.Event()
+        with self._gate:
+            require(not self._closed, *_CLOSED)
+            self._stop = threading.Event()
+            stop = self._stop
         self._wake.clear()
         self._listen()
         if self._auto:
-            self._worker = threading.Thread(target=self._run, args=(self._stop,), name="Library sync", daemon=True)
+            self._worker = threading.Thread(target=self._run, args=(stop,), name="Library sync", daemon=True)
             self._worker.start()
 
-    def close(self):
-        self._stop.set()
+    def _halt(self, *, closing=False):
+        """Stop answering and listening. Sharing can start again unless `closing`.
+
+        This takes only the gate, never the lock, so it does not wait behind a
+        search, a disconnect or a sync page. Requests are retired first and the
+        port is given up after, so no later reader on this port can overlap
+        with an answer from this one.
+        """
+        with self._gate:
+            self._closed = self._closed or closing
+            self._stop.set()
+            listener, self._listener = self._listener, None
+            self._cut()
         self._wake.set()
-        listener, self._listener = self._listener, None
         if listener:
             listener.shutdown()
             listener.server_close()
         if self._worker and self._worker is not threading.current_thread():
             self._worker.join(2)
+
+    def close(self):
+        """Stop for good. After this returns the reader answers nobody, holds
+        no port and never writes the pairing file, so another reader can open
+        the same profile. A request still running here gets no library data."""
+        self._halt(closing=True)
 
     def _run(self, stop):
         while not stop.is_set():
@@ -386,6 +480,9 @@ class Service:
 
     def manage(self, action, data):
         """Owner-only controls. The reader and MCP cannot access this method."""
+        # A request that was already on its way here when the reader closed.
+        # _save, _start and _listen refuse too, whenever closing happens.
+        require(not self._closed, *_CLOSED)
         if action == "status":
             with self._lock:
                 if not self._cfg and not self._listener:
@@ -399,7 +496,8 @@ class Service:
             require(data.get("confirm") is True)
             with self._lock:
                 try:
-                    existing = self._configuration()
+                    with _PAIRING:
+                        existing = self._configuration()
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                     raise LinkError("Check the existing pairing file first.", "pairing_unreadable") from None
                 require(not existing and not self._cfg and not self._listener,
@@ -439,7 +537,7 @@ class Service:
                 # the old device key after its sequence history was cleared.
                 self._save(dict(kept, disconnecting=True) if action == "disable" else kept)
                 self._invitation = None
-                self.close()
+                self._halt()
                 self._error = self._code = None
                 if action == "pause":
                     return self.status()
@@ -528,13 +626,82 @@ class Service:
                 "Open media on its source computer.", "media_unavailable")
         return self._send(peer["address"], "media", data, peer["send"])
 
-    def receive(self, action, data, token):
+    def _holder(self, digest):
+        """Say whether the paired computer holds this key. Refuse a key that
+        nobody holds now, and every key while sharing is off.
+
+        Call with the gate held.
+        """
+        access = self._access
+        require(access.address, *_DENIED)
+        computer = secrets.compare_digest(access.computer, digest)
+        phone = secrets.compare_digest(access.phone, digest)
+        require(phone or computer, *_DENIED)
+        # Pausing or closing is temporary. Never tell a paired reader to forget its key.
+        require(not access.paused and self._listener is not None, *_PAUSED)
+        return computer
+
+    def _cut(self):
+        """Stop every request whose key no longer stands. Call with the gate held.
+
+        A request still waiting for the library is taken off the record, and
+        sending() then refuses it. An answer being written has its socket shut,
+        which fails the write in progress, so nothing more reaches the network.
+        """
+        for connection, (digest, writing) in list(self._turns.items()):
+            try:
+                self._holder(digest)
+            except LinkError:
+                del self._turns[connection]
+                if writing:
+                    try:
+                        connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    @contextmanager
+    def sending(self, token, connection):
+        """Write one answer to a reader. `token` is None when nobody's key is needed.
+
+        receive() reads the library without any lock, so the owner can remove
+        or pause the reader, or Uoink can close, while a request waits. This is
+        the last step before the first byte: the answer leaves only if the
+        request is still on record, which means its key has stood since it was
+        accepted. A refusal raises LinkError and nothing has been written.
+        After that, _cut() ends the answer if the key stops standing.
+        """
+        if token is None:
+            yield
+            return
+        digest = _digest(token)
+        with self._gate:
+            turn = self._turns.get(connection)
+            if turn is None or turn[0] != digest:
+                self._holder(digest)  # Say why, if the key does not stand now.
+                # It stands again, after a pause. What this request read while
+                # sharing was off is not sent. The reader keeps its key and retries.
+                raise LinkError(*_PAUSED)
+            turn[1] = True
+        try:
+            yield
+        except OSError:
+            with self._gate:
+                if connection in self._turns:
+                    raise  # The reader went away by itself.
+        finally:
+            self.finished(connection)
+
+    def finished(self, connection):
+        with self._gate:
+            self._turns.pop(connection, None)
+
+    def receive(self, action, data, token, connection=None):
         digest = _digest(token)
         with self._lock:
             require(self.address, *_DENIED)
-            # Pausing or closing is temporary. Never tell a paired reader to forget its key.
-            paused = bool(self._cfg.get("paused") or not self.port)
             if action == "claim":
+                # Pausing or closing is temporary. Never tell a paired reader to forget its key.
+                paused = bool(self._cfg.get("paused") or not self.port)
                 require(not paused, *_PAUSED)
                 require(self._invitation, *_DENIED)
                 kind, secret, deadline = self._invitation
@@ -548,13 +715,14 @@ class Service:
                 else:
                     self._record(data.get("address"), data.get("device"), data.get("send"), issued, pending=True)
                 return {"device": self.catalog.device, "token": issued}
-            peer = self._cfg.get("peer") or {}
-            computer = secrets.compare_digest(peer.get("receive", ""), digest)
-            phone = secrets.compare_digest(self._cfg.get("phone") or "", digest)
-            require(phone or computer, *_DENIED)
-            require(not paused, *_PAUSED)
+            with self._gate:
+                computer = self._holder(digest)
+                if connection is not None:
+                    self._turns[connection] = [digest, False]
             if computer:
-                self._confirm(peer)
+                self._confirm(self._cfg["peer"])
+        # No lock is held from here on. The caller passes the answer through
+        # sending(), which lets it leave only if the key has stood throughout.
         if action == "search":
             return self._query(data, allow_hidden=False)
         if action == "read":

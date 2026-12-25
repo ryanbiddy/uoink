@@ -67,9 +67,12 @@ Tailscale must be running on the phone. The phone can search, read, copy and
 open media. It can't change shelves, notes, pins or hidden saves, and it never
 sees hidden saves. Pairing a new phone replaces the old one.
 
-**Remove phone** on the computer stops that phone's access right away. It also
-works while sharing is paused. On its next request after sharing is on, the
-phone clears its key and its offline copies.
+**Remove phone** on the computer stops that phone's access right away. A
+request the phone had already sent gets no library data, and an answer on its
+way is cut off. Pausing, disconnecting and quitting Uoink do the same for
+every paired device. **Remove phone** also works while sharing is paused. On
+its next request after sharing is on, the phone clears its key and its
+offline copies.
 
 ## What crosses the connection
 

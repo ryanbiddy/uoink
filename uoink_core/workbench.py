@@ -62,9 +62,15 @@ def close():
         _pairing_was_missing = False
         for stop in _jobs.values():
             stop.set()
-        service, _reader = _reader, None
-    if service is not None:
-        service.close()
+        if _reader is not None:
+            # Close under the lock, before forgetting the reader. A request that
+            # arrives now waits here, so no new reader opens on this profile
+            # until the old one answers nobody and has given up its port.
+            # Closing never waits for a request in progress, so this is short.
+            try:
+                _reader.close()
+            finally:
+                _reader = None
 
 
 def _device(backend, action, params):

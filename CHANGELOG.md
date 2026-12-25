@@ -43,6 +43,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   other computer, even if it still runs 3.21.0.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
+- Removing a phone, pausing sharing, disconnecting or quitting Uoink also stops requests
+  from a paired device that are already under way. A request still waiting gets no library
+  data, even if sharing is back on by then, and an answer being sent is cut off. Both used
+  to finish.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Coverage counts videos whose IDs start with `sk-`.
 - Highlights saves skip a frame that times out instead of failing.
