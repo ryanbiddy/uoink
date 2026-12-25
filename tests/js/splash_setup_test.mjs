@@ -75,7 +75,8 @@ test('links that cannot be a first save say what to do and keep what was typed',
     ['https://www.youtube.com/@channel',{ok:false,note:"That's a YouTube page, not a video."},"That's a YouTube page, not a video."],
     ['https://www.youtube.com/playlist?list=PL1',{ok:true,source:'youtube_playlist',endpoint:'/playlists',payload_key:'url'},/more than one item/],
     ['https://example.com/feed.xml',{ok:true,source:'podcast_feed',endpoint:'/podcasts/feeds',payload_key:'feed_url'},/more than one item/],
-    ['https://x.com/a/status/1',{ok:true,source:'x_video',endpoint:'/extract/x',payload_key:'url'},/X posts in the dashboard/],
+    ...['https://x.com/nasa/status/1870000000000000000','x.com/nasa','https://www.twitter.com/a/status/2','https://mobile.twitter.com/a/status/2','https://x.com/a/article/3','https://t.co/abc']
+      .map(link=>[link,{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url'},"X links don't work in this box. Paste a YouTube link, or choose Save a 19-second video below."]),
     ['https://example.com/a',{ok:true,source:'web_page',endpoint:'/extract/page',payload_key:'url',needs_allow:true},/needs your OK/]];
   for (const [link,answer,message] of cases) {
     const s=await setup({routes:{'/detect':answer||{ok:false}}});

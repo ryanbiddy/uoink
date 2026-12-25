@@ -279,7 +279,7 @@
     // ---- the first save ----
     const EXAMPLE_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
     // One item at a time here. Playlists and feeds have their own choices in the dashboard.
-    const SINGLE_SOURCES = ["youtube_video", "short_video", "x_article", "reddit_thread", "hn_thread", "web_page"];
+    const SINGLE_SOURCES = ["youtube_video", "short_video", "reddit_thread", "hn_thread", "web_page"];
     const WAITING = {
       capture_busy:"Waiting for another save to finish", live_stream:"Waiting for the live stream to end",
       youtube_rate_limit:"YouTube asked Uoink to slow down. It tries again by itself.",
@@ -454,9 +454,10 @@
       liveCapture = null;
       draw();
       try {
+        // X turns away most apps that ask for a post, so a first save must not lean on it.
+        if (/^(https?:\/\/)?([\w-]+\.)?(x|twitter|t)\.com?(\/|$)/i.test(link)) throw Error("X links don't work in this box. Paste a YouTube link, or choose Save a 19-second video below.");
         const route = await authFetch("/detect?url=" + encodeURIComponent(link), undefined, true);
         if (!route.ok) throw Error(/^\S+\.\S+$/.test(link) ? route.note : "That doesn't look like a link. In YouTube, copy the address of the video's page and paste it here.");
-        if (route.source === "x_video") throw Error("Start with a YouTube video here. You can save X posts in the dashboard.");
         if (!SINGLE_SOURCES.includes(route.source)) throw Error("That link holds more than one item. Start with one video here. You can add playlists and podcasts in the dashboard.");
         if (route.needs_allow) throw Error("Uoink needs your OK to read that site. Paste the link in the dashboard to allow it, or start with a YouTube video here.");
         run.id = videoId(route.canonical);
