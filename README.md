@@ -7,8 +7,9 @@
 <p align="center"><b>Save what you watch. Your AI cites it to the minute.</b></p>
 
 <p align="center">
-  Search saved videos, podcasts, posts and web pages on your computer.<br>
-  Open a line in the transcript or ask Claude, Cursor or Codex to find it for you.
+  A free desktop app that saves YouTube and podcast transcripts on your computer as Markdown,<br>
+  with timestamps and screenshots. Search them yourself, or connect Claude, Cursor or Codex<br>
+  over MCP and ask for the line. It can save Reddit threads and web pages too.
 </p>
 
 <p align="center">
@@ -88,7 +89,7 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 |---|---|
 | **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
 | **Podcasts** | Feeds you follow and Apple Podcasts episode links, with new episodes transcribed on your computer if you turn that on |
-| **X posts and videos** | Post text, video transcript, author credit and thread context. Long posts and X Articles save in full from the open tab |
+| **X posts and videos** | Not working in 3.21.0, because X closed the public lookup Uoink used. When it works: post text, video transcript, author credit and thread context. X Articles save from the open tab |
 | **Reddit** | The thread and its top comments |
 | **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
