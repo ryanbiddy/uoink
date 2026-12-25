@@ -347,6 +347,12 @@ def from_embed(post):
     return "X embed" in sources and "syndication" not in sources
 
 
+def bare_embed(post):
+    """True for a post that is X's embed and nothing else: no words from the
+    person's open tab, no other service."""
+    return _sources(post) == {"X embed"}
+
+
 def embed_only(post):
     """True for a post known only from X's embed: one post, with no word on
     its parent, its counts or its media files."""

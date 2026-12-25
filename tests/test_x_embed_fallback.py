@@ -559,3 +559,70 @@ def test_a_cut_off_save_takes_a_full_copy_that_holds_all_of_it(net, helper):  # 
     switch(net, False)
     third = tools.call_tool("uoink_x", {"url": URL})  # cut short again: the whole text stays
     assert saved_posts(helper, third["item_id"])[1][0] == post
+
+
+# ---- one record, whole: the sequences found in review ------------------------
+
+LONG = "A long story about the harbor and its many boats. " * 5
+
+
+def resave(saved, **options):
+    """What a second save of the link keeps, as the save route joins them."""
+    merged = x_extractor.keep_fuller(x_extractor.extract_x_thread(URL, **options), saved)
+    return merged, merged["metadata"]["x_capture"]["posts"][0]
+
+
+def post_of(result):
+    return result["metadata"]["x_capture"]["posts"][0]
+
+
+def test_words_from_the_open_tab_survive_a_later_embed(refused):
+    refused["embed"][ID] = embed(ID, LONG + "And\u2026")
+    first = x_extractor.extract_x_thread(URL, dom_post={"id": ID, "text": LONG + "And the lamp was lit."})
+    refused["embed"][ID] = embed(ID, "New words")
+    again, post = resave(first)
+    assert post == post_of(first) and "different words now" in again["notice"]
+
+
+def test_a_link_that_does_not_answer_keeps_its_saved_address(refused):
+    """The photo link still resolves, so only the website link is unread."""
+    refused["embed"][ID] = embed(ID, "Tide tables " + tco("site") + " " + tco("pic", "pic.twitter.com/pic"))
+    refused["short"].update({"https://t.co/site": "https://example.org/tides",
+                             "https://t.co/pic": f"https://twitter.com/harbor_notes/status/{ID}/photo/1"})
+    first = x_extractor.extract_x_thread(URL)
+    del refused["short"]["https://t.co/site"]
+    assert post_of(x_extractor.extract_x_thread(URL))["media"]
+    assert resave(first)[1] == post_of(first)
+
+
+@pytest.mark.parametrize("start", [LONG, "Other words. " + LONG])
+def test_a_cut_lookup_never_mixes_with_a_whole_embed(net, start):  # noqa: F811
+    net["syndication"][ID] = forbidden()
+    net["embed"][ID] = embed(ID, LONG + "And the lamp was lit.")
+    first = x_extractor.extract_x_thread(URL)
+    net["syndication"][ID] = dict(RICH, text=start + "And", truncated=True)
+    again, post = resave(first)
+    assert post == post_of(first)
+    assert ("different words now" in again["notice"]) == (start != LONG)
+    # A whole answer from the lookup that has the same words replaces it whole.
+    net["syndication"][ID] = dict(RICH, text=LONG + "And the lamp was lit.")
+    assert resave(first)[1] == post_of(x_extractor.extract_x_thread(URL))
+
+
+def test_a_cut_edit_never_replaces_a_whole_copy(refused):
+    refused["embed"][ID] = embed(ID, "Original complete words")
+    first = x_extractor.extract_x_thread(URL)
+    refused["embed"][ID] = embed(ID, LONG + "And\u2026")
+    again, post = resave(first)
+    assert post == post_of(first) and "different words now" in again["notice"]
+
+
+def test_a_second_shelf_repeats_the_edit_warning(net, helper, capsys):  # noqa: F811
+    net["syndication"][ID] = RICH
+    tools.call_tool("uoink_x", {"url": URL, "shelf": "One"})
+    net["syndication"][ID] = forbidden()
+    net["embed"][ID] = embed(ID, "The pier at dawn")
+    warned = tools.call_tool("uoink_x", {"url": URL, "shelf": "One"})["notice"]
+    assert "different words now" in warned
+    assert uoink_cli.main(["capture", URL, "--shelf", "Two"]) == 0
+    assert json.loads(capsys.readouterr().out)["notice"] == warned

@@ -1456,8 +1456,8 @@ def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: 
                 "or the thread is longer than Uoink keeps in one save. Save the link to a later post "
                 "to keep its part of the thread.")
     if embed in ("kept", "edited"):
-        return ("X no longer answers Uoink's usual post lookup. Uoink kept the fuller copy it already had"
-                + ("." if later_posts_checked else " and could not check for other posts in the thread.")
+        return ("X sent less than before, so Uoink kept the fuller copy it already had"
+                + ("." if later_posts_checked else " and did not check for other posts in the thread.")
                 + (" X shows different words now. To take those instead, remove this item and save the link again."
                    if embed == "edited" else ""))
     if embed:
@@ -1611,6 +1611,9 @@ def _thread_result(tweets: list[dict], tweet_id: str, *, later_posts_checked: bo
             "cut_off_reason": reason,
             "later_posts_checked": bool(later_posts_checked),
             "fxtwitter_thread": fxtwitter_thread,
+            # What `notice` says about the copy, so a later answer from the
+            # library can say it again (library_lookup.reuse_for_shelf).
+            "embed_copy": embed,
             "x_capture": x_evidence.capture([t["evidence"] for t in tweets], scope),
         },
         "extraction_engine": "+".join([
@@ -1758,19 +1761,39 @@ def _completes(full: dict, embed: dict) -> bool:
                              media=[{"type": item.get("type")} for item in embed.get("media") or []]))
 
 
+def _lost_links(fresh: dict, saved: dict) -> bool:
+    """True when both records show a link and only the saved one knows where
+    it goes. The post's own media links and the link to its quoted post say
+    nothing the media and the quote don't."""
+    known = _addresses(fresh)
+    followed = {str(link.get("url")) for link in fresh.get("expanded_links") or [] if isinstance(link, dict)
+                and link.get("expanded_url") and link.get("expanded_url") != link.get("url")}
+    quote_id = str((fresh.get("quote") or {}).get("id"))
+    for link in saved.get("expanded_links") or []:
+        target = str(link.get("expanded_url") or "") if isinstance(link, dict) else ""
+        short = str(link.get("url")) if target else ""
+        if target in ("", short) or target in known or short in followed or short not in known:
+            continue
+        post = x_embed._STATUS_LINK_RE.fullmatch(target)
+        if not post or not (post.group(3) or post.group(2) == quote_id):
+            return True
+    return False
+
+
 def _pick(fresh: dict, saved: dict) -> dict:
     """The one record a re-save keeps for a post, whole."""
-    if not x_evidence.embed_only(saved):
-        # The embed never holds what the lookup or another service gave.
-        return fresh if not x_evidence.embed_only(fresh) and _holds(fresh, saved) else saved
-    # Both are X's own words for the post, so the newer one stands (an edit),
-    # unless it is the same words with a part that did not load this time.
-    if fresh.get("text_completeness") == "truncated" and saved.get("text_completeness") != "truncated" and (
-            _continues(fresh, saved)):
+    if not x_evidence.bare_embed(saved):
+        # The bare embed never holds what another source gave.
+        whole = not x_evidence.bare_embed(fresh) and _holds(fresh, saved) and not _lost_links(fresh, saved)
+        return fresh if whole else saved
+    # The saved record is only X's embed, so the newer one stands (an edit),
+    # unless X cut it or it is the same words with a part that did not load.
+    if fresh.get("text_completeness") == "truncated" and saved.get("text_completeness") != "truncated":
         return saved
     old_quote, quote = saved.get("quote") or {}, fresh.get("quote") or {}
-    lost = (old_quote.get("text") and not quote.get("text")) or (
-        fresh.get("media_status") == "unread links" and saved.get("media_status") != "unread links")
+    lost = _lost_links(fresh, saved) or (old_quote.get("text") and (
+        not quote.get("text") or (quote.get("text_completeness") == "truncated"
+                                  and old_quote.get("text_completeness") != "truncated")))
     return saved if lost and _same_words(fresh, saved) else fresh
 
 
@@ -1779,7 +1802,7 @@ def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
     it continues the fresh words (a post X cut short this time), or has the
     same words already marked complete. None when the fresh copy stands (an
     edited post takes its new words)."""
-    if fresh.get("providers") and not x_evidence.from_lookup(fresh):
+    if (fresh.get("providers") and not x_evidence.from_lookup(fresh)) or x_evidence.from_embed(saved):
         return copy.deepcopy(saved) if _pick(fresh, saved) is saved else None
     out, changed = copy.deepcopy(fresh), False
     if _continues(fresh, saved) or (
@@ -1851,7 +1874,8 @@ def keep_fuller(result: dict, saved: dict | None) -> dict:
             if better is not None:
                 merged[old["id"]] = better
                 changed = True
-                if old["id"] == tweet_id and new.get("providers") and not x_evidence.from_lookup(new):
+                if old["id"] == tweet_id and (x_evidence.from_embed(old) or (
+                        new.get("providers") and not x_evidence.from_lookup(new))):
                     same = _same_words(new, old) or any(
                         a.get("text_completeness") == "truncated" and _continues(a, b)
                         for a, b in ((new, old), (old, new)))

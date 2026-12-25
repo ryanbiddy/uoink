@@ -374,7 +374,6 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                          text_cut_off=None, notice=None)
         if row["source_type"] == "x_thread":
             import x_extractor
-            from uoink_core import x_evidence
             posts = _object(metadata.get("x_capture")).get("posts") or []
             reply.update(tweets_captured=len(posts), posts_saved=metadata.get("posts_saved", len(posts)),
                          text_cut_off=metadata.get("text_cut_off"), cut_off_reason=metadata.get("cut_off_reason"),
@@ -387,7 +386,7 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                 fxtwitter_thread=metadata.get("fxtwitter_thread"), later_posts_checked=reply["later_posts_checked"],
                 may_have_later=last.get("id") == x_extractor.tweet_id_from_url(url) and
                 _object(last.get("engagement")).get("replies") != 0,
-                embed="only" if x_evidence.embed_only(shared) else None,
+                embed=metadata.get("embed_copy"),
                 links_unread=shared.get("media_status") == "unread links")
     if generic:
         reply.update(mode="generic", platform=side.get("platform"), host=side.get("host"),

@@ -50,8 +50,10 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
     never mixes two (`_pick`): the embed cannot say whether a field it lacks
     is gone, edited or just not given. A record from the lookup, the page or
     FxTwitter leaves only for one that holds everything in it (`_holds`).
-    Between two embeds the newer stands, unless the words are the same and
-    links or the quote did not load. The save says when X's words differ.
+    Between two bare embeds the newer stands, unless X cut it and the saved
+    one is whole, or the words are the same and a link or the quote did not
+    load. The save says when X's words differ, and `embed_copy` in the saved
+    metadata lets a second shelf say it again.
   - FxTwitter's record replaces the embed's whole, and only when it matches
     the embed's words, links, media and quote (`_completes`). An older copy
     of an edited post does not.
