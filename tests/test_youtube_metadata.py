@@ -183,7 +183,7 @@ def test_replay_peaks_validate_overlap_ties_and_bounds():
 
 def test_capture_sidecar_and_index_carry_only_normalized_peaks(env):
     result = capture._run(env, "transcript", capture._metadata(
-        subtitles={"en": [{"ext": "vtt"}]}, heatmap=[point(3, 8, .75)]))
+        duration=8, subtitles={"en": [{"ext": "vtt"}]}, heatmap=[point(3, 8, .75)]))
     sidecar = capture._sidecar(result)
     saved = json.loads(env.idx.get_yoink("showep00001")["metadata_json"])
     assert sidecar["replay_peaks"] == saved["replay_peaks"] == [

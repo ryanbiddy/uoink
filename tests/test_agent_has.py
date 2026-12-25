@@ -97,7 +97,8 @@ def test_has_file_filter_counts_and_read_only(library, capsys, tmp_path):
     assert result["ok"] and result["summary"]["missing"] == 2
     assert result["results"][2]["key"] is None and result["results"][2]["note"]
     assert cli.main(["has", X, WEB, "--shelf", "Media", "--text"]) == 3
-    assert capsys.readouterr().out.splitlines() == ["saved | Media | 123 [123]", "not saved | " + WEB]
+    assert capsys.readouterr().out.splitlines() == [
+        "saved | Media | 123 [123] | completeness unknown", "not saved | " + WEB]
     assert cli.main(["shelves", "counts"]) == 0
     counts = json.loads(capsys.readouterr().out)
     assert counts == {"ok": True, "total": 7, "shelves": [

@@ -372,7 +372,7 @@ Uoink can't tell captions that were cut off from a video that goes quiet: both a
 - It was saved during a live stream or right after one, whether the words are captions or a local transcription. Save it again once the recording is ready.
 - Local transcription heard only sections of it.
 
-Captions that label the rest as sound, such as `[Music]`, explain it, and so does local transcription of the whole finished video. The first two cases also have `caption_coverage`: `state` (`cut_short` when the captions stop in the first quarter, `ends_early` later, or `gap`), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing." Text mode adds the note after the item.
+Captions that label the rest as sound, such as `[Music]`, explain it, and so does local transcription of the whole finished video. The first two cases also have `caption_coverage`: `state` (`cut_short` when the captions stop in the first quarter, `ends_early` later, or `gap`), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing." Text mode adds `completeness unknown` to any saved item that reads that way, then the note.
 
 What this means for a script: an exit of 0 from `has --complete` says there is nothing known to save again. It doesn't say every word is there, because it accepts `unknown`. Use `--strict`, or check for `complete: true`, when you need the whole transcript. A tail shorter than a minute can still be missing from a `complete` save.
 
