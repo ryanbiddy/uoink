@@ -7655,7 +7655,7 @@ def _fetch_metadata(url: str, *,
         PLATFORM_TWITTER, PLATFORM_TIKTOK, PLATFORM_INSTAGRAM)
     if not _is_youtube_ytdlp_call([*YTDLP_CMD, url]) and not strict_platform_url:
         url = (resolve_url or source_subscriptions.resolve_public_http_url)(
-            url, user_agent=page_extractor._USER_AGENT)
+            url, user_agent=page_extractor._USER_AGENT, **page_extractor.active_link_options())
     else:
         url = source_subscriptions.check_public_http_url(url)
     options = []
@@ -16678,6 +16678,28 @@ def _fetch_youtube_atom(url, headers):
         raise source_subscriptions.ServiceError(exc.reason, str(exc), retry_after_ms=exc.seconds * 1000) from exc
 
 
+def _fetch_podcast_feed(url, headers):
+    """A scheduled or manual check of a followed show. The block list applies
+    each time, so blocking a site also stops the feeds already followed there."""
+    rules = page_extractor.LinkRules(_get_index(), actor=page_extractor.ACTOR_USER)
+    try:
+        rules.check(url)
+    except page_extractor.LinkRefused as exc:
+        raise source_subscriptions.ServiceError(exc.result["code"], str(exc)) from exc
+    return source_subscriptions.default_http_fetch(
+        url, headers, podcast_limit=source_subscriptions.PODCAST_ENTRIES_PER_POLL, **rules.fetch_options)
+
+
+def _feed_link_rules(feed_url: str, actor: str) -> "page_extractor.LinkRules":
+    """Refuse a feed the site rules do not allow; return the rules for reading it."""
+    idx = _get_index()
+    if actor != page_extractor.ACTOR_USER and podcasts.follows_feed(idx, feed_url):
+        actor = page_extractor.ACTOR_USER  # asking again for a show in the library tells nobody anything new
+    rules = page_extractor.LinkRules(idx, actor=actor, known=page_extractor.PODCAST_SITES)
+    rules.check(feed_url)
+    return rules
+
+
 def _source_service() -> "source_subscriptions.SourceSubscriptionService":
     """The one service instance behind HTTP, MCP, the dashboard and the tick."""
     global _source_service_instance
@@ -16685,7 +16707,8 @@ def _source_service() -> "source_subscriptions.SourceSubscriptionService":
         if _source_service_instance is None:
             _source_service_instance = source_subscriptions.SourceSubscriptionService(
                 index=_get_index(), backend=_ServerCaptureBackend(),
-                adapters=source_subscriptions.default_adapters(youtube_fetch=_fetch_youtube_atom),
+                adapters=source_subscriptions.default_adapters(
+                    youtube_fetch=_fetch_youtube_atom, podcast_fetch=_fetch_podcast_feed),
                 instance_id=_source_instance_id(),
                 jitter=lambda: random.randint(0, 30_000))
         return _source_service_instance
@@ -16784,19 +16807,22 @@ def _poll_podcast_feed_for_watch(feed_id: int) -> dict:
     return result
 
 
-def _follow_podcast_link(feed_url: str, *, poll_interval_min=60, auto_ingest=False, display_name=None) -> dict:
+def _follow_podcast_link(feed_url: str, *, poll_interval_min=60, auto_ingest=False, display_name=None,
+                         actor=page_extractor.ACTOR_AGENT) -> dict:
     """Resolve a pasted show or episode before creating anything in the library."""
     apple = podcasts.apple_link_ids(feed_url)
     show_title = selected = None
     if apple:
         feed_url, show_title, selected = podcasts.resolve_apple_podcast(*apple)
+        actor = page_extractor.ACTOR_USER  # Apple's directory chose this address, not the caller
     try:
         url = source_subscriptions.normalize_podcast_feed_url(podcasts._validate_feed_url(feed_url) or "")
     except source_subscriptions.ServiceError as exc:
         raise ValueError(str(exc)) from exc
+    rules = _feed_link_rules(url, actor)
     # A follow only needs to recognize the RSS channel or Atom root on this
     # thread. Looking up an individual episode needs the bounded episode list.
-    parsed = podcasts.read_pasted_feed(url, limit=200 if selected else 0)
+    parsed = podcasts.read_pasted_feed(url, limit=200 if selected else 0, **rules.fetch_options)
     title = (str(display_name or show_title or parsed["feed"]["title"] or "").strip() or None)
     idx = _get_index()
     if selected:
@@ -24821,7 +24847,9 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False, "error": "auto_ingest (boolean) required"})
         try:
             result = _follow_podcast_link(feed_url, poll_interval_min=interval, auto_ingest=auto_ingest,
-                                          display_name=body.get("display_name"))
+                                          display_name=body.get("display_name"), actor=self._page_capture_actor())
+        except page_extractor.LinkRefused as e:
+            return self._send_json(403, e.result)
         except ValueError as e:
             return self._send_json(400, {"ok": False, "error": str(e)})
         except Exception as e:
@@ -25128,7 +25156,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             feed_url = suggestions.resolve_feed_url(DATA_ROOT, sid)
             item = suggestions.get_item(DATA_ROOT, sid) or {}
-            result = _follow_podcast_link(feed_url, display_name=item.get("show"))
+            result = _follow_podcast_link(feed_url, display_name=item.get("show"),
+                                          actor=page_extractor.ACTOR_USER)  # from the suggestion list
             feed_id = result["feed"]["id"]
         except suggestions.SuggestionError as exc:
             status = 404 if exc.code == "not_found" else 502 if exc.code == "fetch_failed" else 422
@@ -27644,7 +27673,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_sources_tool(self, tool_name: str, body):
         tools = _mcp_tools_module()
         try:
-            result = tools.sources_call(tool_name, body, transport="dashboard")
+            result = tools.sources_call(tool_name, body, transport="dashboard",
+                                        link_actor=self._page_capture_actor())
         except Exception:
             log.exception("/sources %s failed", tool_name)
             return self._send_json(500, source_subscriptions.error_envelope(
@@ -29722,6 +29752,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(*_capture_x_post_any(self, body))
             return self._handle_extract(body)
 
+        # Site rules first, as for pages: a refused link is refused even when saved.
+        rules = page_extractor.LinkRules(_get_index(), actor=Handler._page_capture_actor(self),
+                                         known=page_extractor.VIDEO_SITES)
+        try:
+            rules.check(canonical)
+        except page_extractor.LinkRefused as e:
+            reply = {**e.result, "url": canonical, "platform": platform}
+            if e.by_site_rule:
+                return self._send_json(403, reply)
+            return self._send_json(400, {**reply, "error": f"URL refused or unreachable: {e}"})
         if body.get("shelf") and (saved := _reuse_capture_shelf(body, ("video", "short_video", "generic"),
                                                               light=getattr(self, "agent_light", False))):
             return self._send_json(200, saved)
@@ -29754,7 +29794,8 @@ class Handler(BaseHTTPRequestHandler):
                 busy = getattr(owner, "busy", None)
                 metadata = None
                 if not busy:
-                    metadata = _fetch_metadata(canonical, light=True) if light else _fetch_metadata(canonical)
+                    with rules.active():
+                        metadata = _fetch_metadata(canonical, light=True) if light else _fetch_metadata(canonical)
                     stored = _indexed_video_capture(canonical, metadata)
                     if light and stored:
                         # The same rule as a YouTube light re-save: keep the
@@ -29796,6 +29837,7 @@ class Handler(BaseHTTPRequestHandler):
         except (source_subscriptions.ServiceError, urllib.error.URLError) as e:
             return self._send_json(400, {
                 "ok": False, "error": f"URL refused or unreachable: {e}",
+                **({"code": e.code} if getattr(e, "code", None) in page_extractor.SITE_RULE_CODES else {}),
                 **source_subscriptions.capture_network_facts(e), "url": canonical, "platform": platform})
         except subprocess.CalledProcessError as e:
             detail = friendly_error(e) if callable(globals().get(

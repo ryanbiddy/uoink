@@ -35,6 +35,7 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_source_service_instance", None)
     monkeypatch.setattr(server, "_podcast_suggestion_setup_problem", lambda: None)
     monkeypatch.setattr(tools, "_b", lambda: server)
+    server.page_extractor.add_allowed(idx, "feeds.example.test")
     yield idx
     idx.close()
 
@@ -42,7 +43,7 @@ def library(tmp_path, monkeypatch):
 def wire(monkeypatch, *, feed=None, apple=None):
     calls = []
 
-    def fetch(url, *, headers, timeout):
+    def fetch(url, *, headers, timeout, **_):
         calls.append(url)
         if urlparse(url).hostname == "itunes.apple.com":
             assert timeout <= 8
@@ -105,7 +106,7 @@ def test_name_is_read_in_background_after_feed_type_check(library, monkeypatch):
     title_requested, allow_title, title_read = (threading.Event() for _ in range(3))
     calls = []
 
-    def feed(row, *, limit=None):
+    def feed(row, *, limit=None, **_):
         assert row["feed_url"] == FEED
         calls.append(limit)
         if limit == 0:
@@ -146,6 +147,7 @@ with redirect_stdout(sys.stderr):
     root = Path(sys.argv[1])
     server.DATA_ROOT = root
     idx = index.Index.open(root / 'index.db')
+    server.page_extractor.add_allowed(idx, 'feeds.example.test')
 server._get_index = lambda: idx
 server._podcast_suggestion_setup_problem = lambda: None
 runtime.helper_running = lambda backend: False

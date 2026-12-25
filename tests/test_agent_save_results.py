@@ -99,6 +99,7 @@ def test_video_schema_requires_failure_detail_or_completed_capture(payload):
 ])
 def test_generic_index_write_failure_is_a_failed_save(helper, monkeypatch, options, resave):
     import server
+    server.page_extractor.add_allowed(helper, "example.test")
     attempts = []
     def metadata(_, *, light=False):
         assert light is (options.get("detail") != "full")
@@ -290,8 +291,9 @@ def test_specific_save_refusal_survives_status(helper, monkeypatch, code):
     assert tools.call_tool("uoink_url", {"url": PAGE})["code"] == code
 
 
-def test_service_error_keeps_upstream_status(media, monkeypatch):
+def test_service_error_keeps_upstream_status(helper, media, monkeypatch):
     import server
+    server.page_extractor.add_allowed(helper, "example.test")
     error = server.source_subscriptions.ServiceError("fetch_failed", "fixture", http_status=502)
     monkeypatch.setattr(server, "_fetch_metadata", _raise_at_fetch(error))
     assert tools.call_tool("uoink_url", {"url": PAGE})["code"] == "busy"

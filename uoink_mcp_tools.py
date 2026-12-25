@@ -1175,8 +1175,14 @@ def check_live_status(args: dict[str, Any]) -> dict[str, Any]:
         canonical, _platform = server._normalize_any_url(url.strip())
     if not canonical:
         return _err("url is not a valid http(s) video URL")
+    import page_extractor as _pe  # noqa: WPS433
+    rules = _pe.LinkRules(server._get_index(), known=_pe.VIDEO_SITES)
     try:
-        metadata = server._fetch_metadata(canonical)
+        rules.check(canonical)
+        with rules.active():
+            metadata = server._fetch_metadata(canonical)
+    except _pe.LinkRefused as e:
+        return e.result
     except Exception as e:
         return _err(f"yt-dlp could not fetch: {e}")
     state = server._detect_live_state(metadata)
@@ -1201,7 +1207,8 @@ def add_podcast_feed(args: dict[str, Any]) -> dict[str, Any]:
     try:
         return server._follow_podcast_link(feed_url.strip(), poll_interval_min=interval, auto_ingest=auto_ingest)
     except ValueError as e:
-        return _err(str(e))
+        # page_extractor.LinkRefused carries the reply for a site the rules refuse.
+        return getattr(e, "result", None) or _err(str(e))
     except Exception as e:
         return _err(f"add_podcast_feed failed: {e}")
 
@@ -4025,7 +4032,8 @@ def _sources_normalize(result: Any, tool_name: str) -> dict[str, Any]:
     return out
 
 
-def sources_call(tool_name: str, args: Any, *, transport: str = "registry") -> dict[str, Any]:
+def sources_call(tool_name: str, args: Any, *, transport: str = "registry",
+                 link_actor: str = "agent") -> dict[str, Any]:
     """Common adapter path for the four tools on every transport: rate limit,
     trusted context, service (which performs the strict schema validation and
     the capability check), contract envelope."""
@@ -4051,6 +4059,19 @@ def sources_call(tool_name: str, args: Any, *, transport: str = "registry") -> d
     fn = getattr(service, tool_name, None)
     if not callable(fn):
         return _sources_unavailable()
+    if tool_name == "register_source" and args.get("kind") == "podcast_rss":
+        # Checked here because poll_podcast_feed can fetch a registered feed
+        # before the user approves it. The other kinds only accept youtube.com ids.
+        import page_extractor as _pe  # noqa: WPS433
+        try:
+            url = mod.normalize_podcast_feed_url(mod.validate_arguments(tool_name, args)["url"])
+        except mod.ServiceError:
+            url = None  # the service below names what is wrong with the request
+        try:
+            if url:
+                _b()._feed_link_rules(url, link_actor)
+        except _pe.LinkRefused as exc:
+            return mod.error_envelope("unsupported_source", str(exc), details={"reason": exc.result["code"]})
     try:
         context = _sources_context(transport)
         result = fn(context, dict(args))
@@ -7260,8 +7281,9 @@ _FETCH_SAVE_CODES = _LINK_SAVE_CODES | {"blocked", "network", "not_found"}
 _HN_CODES = {"fetch_failed", "parse_failed", "unsupported_item"}
 SAVE_ERROR_CODES_BY_TOOL = {
     "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
-    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
-                                                  "x_login_wall"},
+    "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {
+        "bad_url", "bot_check", "disabled", "host_blocked", "host_not_allowed", "media_requires_ffmpeg",
+        "port_not_allowed", "unsupported_source", "video_failed", "x_login_wall"},
     "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "parse_failed",
                                    "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {

@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   other computer, even if it still runs 3.21.0.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
+- Agents follow your site list for video links and podcast feeds too, not only web pages.
+  Known video sites and podcast hosts still work without a list entry. Your blocked sites
+  now also cover video links, feeds and the scheduled checks of shows you follow.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Coverage counts videos whose IDs start with `sk-`.
 - Highlights saves skip a frame that times out instead of failing.

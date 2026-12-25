@@ -23,6 +23,7 @@ import uoink_usage
 
 from collections import Counter
 from contextlib import ExitStack
+import functools
 import hashlib
 import http.client
 import math
@@ -185,6 +186,11 @@ def get_feed(idx, feed_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def follows_feed(idx, feed_url: str) -> bool:
+    with idx._lock:
+        return idx._conn.execute("SELECT 1 FROM podcast_feeds WHERE feed_url=?", (feed_url,)).fetchone() is not None
+
+
 def _episode_date_sql(idx, prefix="") -> str:
     # A read-only client may open the library before the upgraded helper
     # runs migration 0040. Keep that read local, without writing a backfill.
@@ -305,9 +311,11 @@ def resolve_apple_podcast(show_id: str, episode_id: str | None) -> tuple[str, st
     return show["feedUrl"], show.get("collectionName"), episode
 
 
-def read_pasted_feed(url: str, *, limit: int) -> dict:
+def read_pasted_feed(url: str, *, limit: int, **open_options) -> dict:
+    """open_options: a caller's redirect and address rules (page_extractor.LinkRules)."""
+    http_open = functools.partial(source_subscriptions.public_http_open, **open_options) if open_options else None
     try:
-        body, _ = fetch_feed({"feed_url": url}, limit=limit)
+        body, _ = fetch_feed({"feed_url": url}, limit=limit, http_open=http_open)
         return parse_feed_body(body or b"", limit=limit)
     except (ET.ParseError, OSError, http.client.HTTPException) as exc:
         raise ValueError("Couldn't read the podcast feed. Check its address and try again.") from exc
@@ -350,7 +358,10 @@ def fetch_title_in_background(idx, feed: dict) -> None:
 
     def read_title():
         try:
-            title = str(read_pasted_feed(url, limit=1)["feed"].get("title") or "").strip()[:200]
+            import page_extractor
+            rules = page_extractor.LinkRules(idx, actor=page_extractor.ACTOR_USER)
+            rules.check(url)
+            title = str(read_pasted_feed(url, limit=1, **rules.fetch_options)["feed"].get("title") or "").strip()[:200]
             if title:
                 host = urlparse(url).hostname
                 with idx.write_transaction() as conn:

@@ -983,6 +983,12 @@ Register an RSS or Atom feed. The helper automatically polls enabled feeds for
 metadata after their stored interval elapses. Audio processing stays off unless
 `auto_ingest` is explicitly set for that feed; it defaults to `false`.
 
+Agents can follow Apple Podcasts links, feeds on well-known podcast hosts, feeds
+on sites listed in the dashboard and shows already in the library. Other feeds
+return `host_not_allowed` unless the user sets `agent_page_capture` to `public`.
+The user can follow any show from the dashboard or extension. `register_source`
+applies the same rules to `podcast_rss`.
+
 Parameters:
 
 ```json
@@ -1566,7 +1572,7 @@ Arguments: `role`. The registry schema in `tools/list` defines required fields a
 
 ### check_live_status
 
-Probe a URL to find out if it is a live broadcast without extracting. Returns one of: not_live | live | upcoming | post_live | was_live. The agent uses this to decide between immediate extraction and 'wait until the broadcast ends' (the helper's live_stream_behavior setting handles the latter for /extract; this tool is the read-only probe path).
+Probe a URL to find out if it is a live broadcast without extracting. Returns one of: not_live | live | upcoming | post_live | was_live. The agent uses this to decide between immediate extraction and 'wait until the broadcast ends' (the helper's live_stream_behavior setting handles the latter for /extract; this tool is the read-only probe path). The site rules under `uoink_url` apply.
 
 Arguments: `url`. The registry schema in `tools/list` defines required fields and bounds.
 
@@ -1759,6 +1765,8 @@ Arguments: `anchor_id`, `id`. The registry schema in `tools/list` defines requir
 ### uoink_url
 
 Capture an HTTP or HTTPS URL through the helper's universal extractor. Use `detail=light` for research batches. For videos, this requests metadata, the full transcript and up to 20 top comments when available. Other sites use the metadata and transcript fallback. An omitted `detail` follows `agent_default_detail`, as for `uoink_video`.
+
+Agents can use the video sites Uoink knows (YouTube, X, TikTok, Instagram, Facebook, Reddit, Vimeo, Twitch, Dailymotion and SoundCloud) and the sites listed in the dashboard. Other sites return `host_not_allowed` unless the user sets `agent_page_capture` to `public`. Sites on the blocked list return `host_blocked`.
 
 Arguments include `url`, `interval`, `long_video_mode`, `shelf`, `detail` (`light`, `full` or `captions`), `original_language` and `highlights`. `captions`, `original_language` and `highlights` need a YouTube video and work as described under `uoink_video`. They can't be combined with `long_video_mode` other than `full`. The registry schema in `tools/list` defines required fields and bounds.
 

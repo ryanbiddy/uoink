@@ -142,6 +142,7 @@ def test_the_retry_queue_still_waits_its_turn(slot):
 
 
 def test_generic_extract_any_answers_busy_instead_of_waiting(slot):
+    server.page_extractor.add_allowed(server._get_index(), "media.example.com")
     server._extract_lock.acquire()
     try:
         probe = Probe()

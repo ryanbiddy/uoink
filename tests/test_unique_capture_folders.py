@@ -855,6 +855,11 @@ def _generic_handler(capture):
     scope["_ManualOwnership"] = lambda: SimpleNamespace(process_slot=nullcontext)
     scope["_fetch_metadata"] = lambda url: _metadata(url)
     scope["_extract_generic_transcript"] = lambda metadata: []
+    # test_agent_link_rules.py covers the site rules; this fixture allows the link.
+    scope["Handler"] = SimpleNamespace(_page_capture_actor=lambda handler: "user")
+    vars(scope["page_extractor"]).update(
+        VIDEO_SITES=(), LinkRefused=type("LinkRefused", (ValueError,), {}),
+        LinkRules=lambda *a, **k: SimpleNamespace(check=lambda url: None, active=nullcontext))
     handler = SimpleNamespace()
     handler._send_json = lambda status, payload: setattr(handler, "response", (status, payload))
     return handler
