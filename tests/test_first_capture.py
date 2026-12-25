@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ DASHBOARD = (ROOT / "assets" / "dashboard" / "index.html").read_text(encoding="u
     "https://www.youtube.com/@mkbhd/videos", "https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ",
     "https://www.youtube.com/results?search_query=cats", "https://m.youtube.com/feed/subscriptions",
     "https://www.youtube.com/feed/history", "https://www.youtube.com/watch",
+    "https://music.youtube.com/search?q=test",
 ])
 def test_a_youtube_page_that_is_not_a_video_says_so(url):
     result = server._classify_capture_url(url)
@@ -43,6 +45,7 @@ def test_a_youtube_page_that_is_not_a_video_says_so(url):
     ("https://www.youtube.com/feeds/videos.xml?channel_id=UCBJycsmduvYEL83R_U4JriQ", "podcast_feed"),
     ("https://www.youtube.com/post/UgkxAbCdEf", "web_page"),
     ("https://notyoutube.com/@mkbhd", "web_page"),
+    ("https://music.youtube.com/watch?v=jNQXAC9IVRw", "web_page"),
 ])
 def test_links_that_do_save_keep_their_route(url, source):
     result = server._classify_capture_url(url)
@@ -66,6 +69,16 @@ OFFLINE = (
 def test_no_connection_is_named_in_the_reply(line):
     assert server._plain_error_from_text(line) \
         == "Uoink couldn't reach YouTube. Check your internet connection, then try again."
+
+
+def test_a_name_lookup_that_fails_before_the_download_is_named_too(monkeypatch):
+    def offline(*_args, **_kwargs):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+    monkeypatch.setattr(socket, "getaddrinfo", offline)
+    with pytest.raises(Exception) as caught:
+        server._fetch_metadata("https://www.youtube.com/watch?v=jNQXAC9IVRw")
+    assert server.friendly_error(caught.value) \
+        == "Uoink couldn't reach the source. Check your internet connection, then try again."
 
 
 def test_the_dashboard_names_the_same_connection_failures():
@@ -190,10 +203,12 @@ def test_an_ai_app_connected_before_the_first_save_sees_an_empty_library(tmp_pat
         listed = client.wait_for(2)
         assert "error" not in listed, listed
         assert listed["result"]["resources"] == []
-        client.send(rpc(3, "tools/call", {"name": "search_library", "arguments": {"query": "anything"}}))
-        assert client.wait_for(3)["result"]["isError"] is False
     finally:
         client.close()
+    # Looking must not make a database. An empty one here would stop the helper
+    # from moving an older Yoink library over (migrate_install), and could race
+    # a restore or the helper's own first start.
+    assert not list(Path(env["UOINK_ISOLATED_PROFILE"]).glob("index.db*"))
 
 
 def test_a_library_that_went_missing_is_still_reported(tmp_path):

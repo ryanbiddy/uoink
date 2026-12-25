@@ -9199,7 +9199,7 @@
         return `${source} is still live. Try again once the broadcast becomes a replay.`;
       }
       // Same list as _plain_error_from_text in server.py.
-      if (["getaddrinfo", "failed to resolve", "name or service not known", "name resolution", "nodename nor servname",
+      if (["getaddrinfo", "dns resolution failed", "failed to resolve", "name or service not known", "name resolution", "nodename nor servname",
         "no address associated", "unable to connect to proxy", "network is unreachable", "no route to host",
         "failed to establish a new connection", "actively refused it", "connection refused", "connection timed out"].some((text) => haystack.includes(text))) {
         return `Uoink couldn't reach ${source.replace("The", "the")}. Check your internet connection, then try again.`;
@@ -24069,11 +24069,13 @@
       });
       if (els.yoinkBack) els.yoinkBack.addEventListener("click", goBack);
       document.addEventListener("keydown", closeReaderOnEscape);
-      // The app windows allow the right-click menu for text only: Paste in a
-      // field, Copy on a selection. A browser tab keeps its own menu.
+      // The Windows app windows allow the right-click menu for text only: Paste in
+      // a field, Copy on a selection. The Mac windows and a browser tab keep theirs.
+      const TEXT_FIELD = "textarea, [contenteditable]:not([contenteditable=false]), " +
+        "input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color], [type=image], [type=reset])";
       document.addEventListener("contextmenu", (event) => {
-        if (!(window.pywebview || (window.chrome && window.chrome.webview))) return;
-        if (event.target.closest?.("input, textarea, [contenteditable]") || String(window.getSelection?.() || "")) return;
+        if (!(window.chrome && window.chrome.webview)) return;
+        if (event.target.closest?.(TEXT_FIELD) || String(window.getSelection?.() || "")) return;
         event.preventDefault();
       });
       // switchTab places the scroll for every route (the Library's saved

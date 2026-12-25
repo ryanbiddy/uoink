@@ -40,7 +40,7 @@ export async function setup({browser, store = '', clients = [], seen = [], count
   win.pywebview={api:{focus_after_extension:()=>calls.push(['focus']),close:()=>calls.push(['close']),
     open_url:url=>calls.push(['open',url]), ...api}};
   const context = vm.createContext({window:win,document:{...element('doc'),getElementById:element,querySelector:element},
-    navigator:{clipboard:{writeText:v=>clipboard.push(v)}},location:{search:'',origin:'http://127.0.0.1:5179'},URLSearchParams,
+    navigator:{clipboard:{writeText:v=>clipboard.push(v)}},location:{search:'',origin:'http://127.0.0.1:5179'},URLSearchParams,URL,
     Option:class {constructor(text,value){this.text=text;this.value=value;}},
     fetch:async(path,init={})=>{
       const body=init.body && JSON.parse(init.body);

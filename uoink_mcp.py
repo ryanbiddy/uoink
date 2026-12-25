@@ -637,10 +637,27 @@ def _register_phase4_stdio() -> None:
         return mcp_types.ListResourceTemplatesResult(resource_templates=[
             mcp_types.ResourceTemplate(**template) for template in library_resources.TEMPLATES])
 
+    def library_not_started(exc) -> bool:
+        """An AI app can connect before Uoink has made its library: there is
+        nothing to list yet, and that is no error. Only look (AV-1r D7: a
+        bounded read never creates index.db). A database that went missing
+        leaves a quarantined copy or a journal beside it, and still refuses."""
+        path = server.INDEX_PATH
+        try:
+            return (exc.code == "library_unavailable" and exc.details.get("storage") == "FileNotFoundError"
+                    and not any(path.parent.glob(path.name + "*")))
+        except OSError:
+            return False
+
     async def _phase4_list_resources(ctx, params):
         try:
             active = reader()
-            entries = active.list_resources()
+            try:
+                entries = active.list_resources()
+            except ResourceError as exc:
+                if not library_not_started(exc):
+                    raise
+                entries = []
             resources = []
             for entry in entries:
                 fields = {"uri": entry["uri"], "name": entry["name"],
@@ -1486,21 +1503,6 @@ async def run_bounded_stdio_async() -> None:
         await mcp.run(reads, writes, mcp.create_initialization_options())
 
 
-def _start_new_library() -> None:
-    """An AI app can connect before Uoink has opened its library once.
-    Bounded reads never create index.db (AV-1r D7), so resources/list and
-    search_library answered library_unavailable until some other tool did.
-    Create the empty library a first save would. A library that went missing
-    leaves a quarantined copy beside it, and still refuses as before."""
-    path = server.INDEX_PATH
-    try:
-        if path.exists() or any(path.parent.glob(path.name + "*")):
-            return
-        server.index.Index.open_or_recover(path)[0].close()
-    except Exception as exc:
-        server.log.warning("could not start a new library: %s", type(exc).__name__)
-
-
 def main():
     argv = sys.argv[1:]
     if "--doctor" in argv or "--migrate-dry-run" in argv:
@@ -1508,7 +1510,6 @@ def main():
     # A stdio session can live for days: speech models run in a child process
     # that exits when idle, never in this process (3.18).
     server.asr_worker.enable_offload(log_dir=server.DATA_ROOT)
-    _start_new_library()
     try:
         anyio.run(run_bounded_stdio_async)
     finally:

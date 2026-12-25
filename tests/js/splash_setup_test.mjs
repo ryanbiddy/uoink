@@ -49,7 +49,7 @@ test('a pasted link saves without the browser button and opens the saved video',
   s=await setup({api:{open_item:id=>opened.push(id)},routes:{
     '/detect':VIDEO,
     '/extract':async body=>{ref=body.capture_ref;await hold.wait;
-      s.data.saves={count:1,latest:{id:'jNQXAC9IVRw',title:'Me at the zoo',source_kind:'video'}};return {ok:true};},
+      s.data.saves={count:1,latest:{id:'jNQXAC9IVRw',title:'Me at the zoo',source_kind:'video'}};return {ok:true,title:'Me at the zoo'};},
     '/jobs':()=>({ok:true,live_captures:[{capture_ref:'another',phase:'metadata'},...(ref?[{capture_ref:ref,phase}]:[])]})}});
   s.el('firstLink').value='  https://youtu.be/jNQXAC9IVRw ';
   await s.key('firstLink','Enter');
@@ -98,25 +98,102 @@ test('a failed first save says why, points at nothing it does not show and allow
   assert.equal(s.el('saveForm').hidden,false);
 });
 
+const ZOO={id:'jNQXAC9IVRw',title:'Me at the zoo',source_kind:'video'}, OTHER={id:'other',title:'Another save',source_kind:'video'};
+
+test('another save finishing never stands in for the one that was asked for', async()=>{
+  const hold=gate(), opened=[]; let s, ref='';
+  s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,
+    '/extract':async body=>{ref=body.capture_ref;await hold.wait;return {ok:false,error:'This video is private or unavailable in your region.'};},
+    '/jobs':()=>({ok:true,live_captures:[{capture_ref:'other',phase:'transcribing'}]})}});
+  s.el('firstLink').value=VIDEO.canonical; await s.key('firstLink','Enter');
+  await s.poll(); assert.equal(s.el('savePhase').textContent,"Getting the video's details",'not the other save\'s phase');
+  s.data.saves={count:1,latest:OTHER}; await s.poll();
+  assert.equal(s.el('saveTitle').textContent,'Saving your video'); assert.equal(s.page(),'save');
+  hold.open(); for(let i=0;i<6;i++) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(s.page(),'save'); assert.equal(s.el('saveForm').hidden,false);
+  assert.equal(s.el('saveError').textContent,'This video is private or unavailable in your region.');
+  await s.poll(); assert.equal(s.el('saveError').hidden,false,'the reason stays');
+  assert.deepEqual(opened,[]); assert.equal(s.el('skip').hidden,false);
+});
+
+test('Open it opens the save it names, whatever lands afterwards', async()=>{
+  const opened=[]; let s;
+  s=await setup({api:{open_item:id=>opened.push(id)},routes:{'/detect':VIDEO,
+    '/extract':()=>{s.data.saves={count:1,latest:ZOO};return {ok:true,title:ZOO.title};}}});
+  await s.act('example'); s.data.saves={count:2,latest:OTHER}; await s.poll();
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+  await s.act('open-saved'); assert.deepEqual(opened,[ZOO.id]);
+  s.data.saves={count:0,latest:null}; await s.poll();
+  assert.equal(s.el('saveForm').hidden,false,'an emptied library goes back to the box');
+});
+
+test('a queued save reports its own failure, cancellation and success', async()=>{
+  const run=async(queue,details={ok:false,error:'uoink not found'})=>{
+    let reply={ok:true,pending:[{pending_id:23,status:'pending'}],recent_failed:[]};
+    const s=await setup({routes:{'/detect':VIDEO,'/queue/status':()=>reply,['/yoinks/'+ZOO.id+'/details']:details,
+      '/extract':{ok:true,queued:true,reason:'live_stream',message:'This stream is still live.',pending_id:23}}});
+    await s.act('example'); await s.poll();
+    assert.equal(s.el('savePhase').textContent,'This stream is still live.');
+    reply.pending[0].status='running'; await s.poll(); assert.equal(s.el('savePhase').textContent,'Saving it now');
+    reply={ok:true,pending:[],recent_failed:[],...queue}; await s.poll();
+    return s;
+  };
+  let s=await run({recent_failed:[{pending_id:9,last_error:'Someone else.'},{pending_id:23,last_error:'code\nYouTube kept refusing this one.'}]});
+  assert.equal(s.el('saveError').textContent,'YouTube kept refusing this one.'); assert.equal(s.el('saveForm').hidden,false);
+  s=await run({}); assert.match(s.el('saveError').textContent,/stopped before it finished/);
+  s=await run({},{ok:true,title:ZOO.title}); assert.equal(s.el('savedTitle').textContent,'✓ Saved “Me at the zoo”');
+});
+
+test('the link keeps its Shorts format and start time', async()=>{
+  for (const [link,source,url] of [
+    ['https://www.youtube.com/shorts/jNQXAC9IVRw','short_video','https://www.youtube.com/shorts/jNQXAC9IVRw'],
+    ['https://youtu.be/jNQXAC9IVRw?si=x&t=13','youtube_video',VIDEO.canonical+'&t=13'],
+    [VIDEO.canonical+'&t=<b>','youtube_video',VIDEO.canonical]]) {
+    const s=await setup({routes:{'/detect':{...VIDEO,source},'/extract':{ok:true}}});
+    s.el('firstLink').value=link; await s.act('save-link');
+    assert.equal(s.calls.find(c=>c[0]==='/extract')[1].url,url);
+  }
+});
+
 test('a queued first save says what it waits for, offers another link and still shows the result', async()=>{
   const s=await setup({routes:{'/detect':VIDEO,'/jobs':{ok:true,live_captures:[{capture_ref:null,phase:'download'}]},
-    '/extract':{ok:true,queued:true,reason:'capture_busy',message:'unused'}}});
+    '/queue/status':{ok:true,pending:[{pending_id:4,status:'pending',reason:'capture_busy'}],recent_failed:[]},
+    '/extract':{ok:true,queued:true,reason:'capture_busy',message:'unused',pending_id:4}}});
   await s.act('example');
   assert.equal(s.el('savePhase').textContent,'Waiting for another save to finish');
   await s.poll(); assert.equal(s.el('savePhase').textContent,'Waiting for another save to finish');
   assert.equal(s.el('tryAnother').hidden,false);
-  s.data.saves={count:1,latest:{id:'x',title:'',source_kind:'video'}}; await s.poll();
-  assert.equal(s.el('savedTitle').textContent,'✓ First save in your library');
+  // The save it waits for is not this one.
+  s.data.saves={count:1,latest:OTHER}; await s.poll();
+  assert.equal(s.el('savePhase').textContent,'Waiting for another save to finish');
+  await s.act('another'); assert.equal(s.page(),'save'); assert.equal(s.el('saveForm').hidden,false);
 });
 
 test('a save already running when setup opens is shown, and the paste box comes back if it ends', async()=>{
   let live=[{capture_ref:null,phase:'waiting'}];
   const s=await setup({routes:{'/jobs':()=>({ok:true,live_captures:live})}});
   assert.equal(s.el('saveTitle').textContent,'Saving your video');
+  // Nobody is stuck behind it.
+  assert.equal(s.el('tryAnother').hidden,false); assert.equal(s.el('hideSetup').hidden,false);
+  await s.act('another'); assert.equal(s.el('saveForm').hidden,false);
+  await s.poll(); assert.equal(s.el('saveForm').hidden,false);
+  s.data.saves={count:1,latest:OTHER}; await s.poll();
+  assert.equal(s.el('savedTitle').textContent,'✓ Saved “Another save”');
+});
+test('the paste box comes back when a save seen running on open ends without a result', async()=>{
+  let live=[{capture_ref:null,phase:'waiting'}];
+  const s=await setup({routes:{'/jobs':()=>({ok:true,live_captures:live})}});
   live=[]; await s.poll();
   assert.equal(s.el('saveTitle').textContent,'Save your first video'); assert.equal(s.el('saveForm').hidden,false);
 });
 
+test('right-click is limited to text in the Windows windows only', async()=>{
+  for (const [shell,blocked] of [[{chrome:{webview:{}}},true],[{webkit:{messageHandlers:{}}},false],[{},false]]) {
+    const s=await setup(); Object.assign(s.el('window'),shell); let prevented=false;
+    s.el('doc').listeners.get('contextmenu')({target:{closest:()=>null},preventDefault(){prevented=true;}});
+    assert.equal(prevented,blocked);
+  }
+});
 test('explicit opt-out persists and closes', async()=>{
   const s=await setup(); await s.act('hide');
   assert.deepEqual(s.calls.filter(c=>c[0]==='/setup/progress').map(c=>c[1].action),['hide']);

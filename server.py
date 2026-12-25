@@ -11656,7 +11656,7 @@ def _plain_error_from_text(text: str) -> str:
     # The connection never got as far as the site: no DNS, no route, or a proxy
     # or firewall in the way. The dashboard's translateMachineMessage has the same list.
     if any(signal in lower for signal in (
-            "getaddrinfo", "failed to resolve", "name or service not known",
+            "getaddrinfo", "dns resolution failed", "failed to resolve", "name or service not known",
             "name resolution", "nodename nor servname", "no address associated",
             "unable to connect to proxy", "network is unreachable", "no route to host",
             "failed to establish a new connection", "actively refused it",
@@ -11699,7 +11699,8 @@ def friendly_error(e: BaseException) -> str:
         # Classification returns fixed UI copy; keep paths/tool names available
         # here without logging the same raw diagnostic a second time.
         return _plain_error_from_text(str(e) + "\n" + _subprocess_output(e))
-    if isinstance(e, RuntimeError):
+    # The address check runs before the downloader and raises its own error.
+    if isinstance(e, RuntimeError) or str(e).startswith("DNS resolution failed"):
         return _plain_error_from_text(str(e))
     return "Uoink couldn't finish this one. Details are tucked below."
 
@@ -12189,9 +12190,11 @@ def _is_youtube_page(raw: str) -> bool:
         parts = urlparse(raw if "://" in raw else "https://" + raw)
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in _YOUTUBE_HOSTS:
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or host not in _YOUTUBE_HOSTS | {"music.youtube.com"}:
         return False
-    return not parts.path.startswith(("/feeds/", "/post/"))
+    # A song on YouTube Music names a video, so it isn't "a page, not a video".
+    return not parts.path.startswith(("/feeds/", "/post/") + (("/watch",) if host == "music.youtube.com" else ()))
 
 
 def _classify_capture_url(raw: str) -> dict:
