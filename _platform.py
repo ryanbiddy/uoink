@@ -267,22 +267,9 @@ def ytdlp_js_runtime_args(bin_dir: Path | None = None) -> list[str]:
     return ["--js-runtimes", f"deno:{path}"]
 
 
-# X lists each video twice: MP4 files with sound, and video-only streams with
-# the sound in a separate one. "worst*" in the usual rule picks a video-only
-# stream, so a kept clip is silent. Ask first for one file that holds both and
-# only then fall back to the usual rule. Joining the two streams is left out
-# on purpose: it leaves part files beside the video and passes the size cap.
-SOUND_FIRST = "worst[height>=360]/worst/"
-
-
-def video_format(default: str, *, video_only: bool = False, with_sound: bool = False) -> str:
+def video_format(default: str, *, video_only: bool = False) -> str:
     if sys.platform != "darwin" or mac_bundle_contents() is None:
-        if video_only:
-            return "worstvideo[height>=360]/worstvideo"
-        return SOUND_FIRST + default if with_sound else default
-    # The Mac app keeps its codec rule: X does not name the codec of its MP4
-    # files, so ``with_sound`` changes nothing here and a kept X clip from the
-    # Mac app can still be silent. Words come from the separate audio fetch.
+        return "worstvideo[height>=360]/worstvideo" if video_only else default
     # No unknown-codec or unrestricted fallback: AV1/HEVC have not been enabled.
     native = '[vcodec~="^(avc1|h264|vp0?8|vp0?9)"]'
     stream = "worstvideo" if video_only else "worst*"

@@ -50,8 +50,9 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 - **Going back to 3.21.0 on paired computers.** After you install 3.22.0 on paired computers, don't go back to 3.21.0. An older transcript could replace a newer one if both computers saved the same video.
 - **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
+- **Video files kept from X have no sound.** This only applies if you turned on `keep_media`, which is off by default. The post's words and the transcript still save.
 - **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.
-- **The Mac app is a preview.** It has had less testing than the Windows app. If you turned on `keep_media` to keep video files, a clip kept from X can have no sound there. Its words still save.
+- **The Mac app is a preview.** It has had less testing than the Windows app.
 - **Private and age-restricted YouTube videos can't be saved,** because Uoink never signs in to YouTube.
 
 ## For people who use it with an AI or a script
