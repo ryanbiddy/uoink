@@ -125,6 +125,27 @@ def test_single_use_link_real_pair_sync_offline_and_read_only_phone(machines, li
     assert b.catalog.read(VIDEO)["title"] == "On the water"
 
 
+def test_a_phone_can_be_removed_while_sharing_is_paused(machines, linked):
+    a, b, proxy = linked
+    b.manage("join", {"confirm": True, "link": a.manage("invite", {"kind": "computer"})["link"]})
+    invite = a.manage("invite", {"kind": "phone"})["link"]
+    token = proxy.request(A, "/api/claim", {"kind": "phone"}, urlsplit(invite).fragment)[1]["token"]
+    a.manage("pause", {})
+    status = a.manage("revoke_phone", {})
+    assert status["paused"] and not status["phone"] and not a.port
+    a.manage("resume", {})
+    assert proxy.request(A, "/api/search", {}, token)[1]["code"] == "not_paired"
+    assert b.sync()["online"] is True
+
+
+def test_removing_a_phone_needs_a_connected_library(machines):
+    m = machines[0]
+    svc = Service(m.idx, m.root, m.roots, port=0, auto=False)
+    with pytest.raises(LinkError) as caught:
+        svc.manage("revoke_phone", {})
+    assert caught.value.code == "disabled"
+
+
 def test_disable_and_resume_from_private_profile(machines, linked):
     a, b, proxy = linked
     capture(machines[0])

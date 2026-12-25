@@ -471,6 +471,13 @@ class Service:
                 require(not self._cfg.get("disconnecting"),
                         "Finish disconnecting before making changes.", "disconnect_pending")
                 return self.catalog.edit(data.get("item_id"), data.get("operation"), data.get("value"))
+        if action == "revoke_phone":
+            # A lost phone must be removable without turning sharing back on.
+            with self._lock:
+                require(self._cfg, "Connect this library first.", "disabled")
+                self._invitation = None
+                self._save(dict(self._cfg, phone=None))
+            return self.status()
         require(self.port, "Enable the connected library first.", "disabled")
         if action == "invite":
             kind = data.get("kind")
@@ -496,12 +503,6 @@ class Service:
             with self._lock:
                 require(self.port and self._cfg.get("device") == own)
                 self._record(address, reply.get("device"), reply.get("token"), secret)
-            return self.status()
-        if action == "revoke_phone":
-            with self._lock:
-                require(self.port and self.address, *_DENIED)
-                self._invitation = None
-                self._save(dict(self._cfg, phone=None))
             return self.status()
         if action == "sync":
             self._wake.set()
