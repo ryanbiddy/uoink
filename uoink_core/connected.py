@@ -892,7 +892,10 @@ class Service:
         Once _cut() has marked the request, the check stops the answer there.
         """
         if token is None:
-            yield lambda: None
+            try:
+                yield lambda: None
+            except OSError:
+                pass  # The device went away, or this reader closed. There is nobody to tell.
             return
         digest = _digest(token)
         with self._gate:
@@ -911,12 +914,8 @@ class Service:
 
         try:
             yield standing
-        except _Cut:
-            pass
-        except OSError:
-            with self._gate:
-                if not turn.cut:
-                    raise  # The reader went away by itself.
+        except (_Cut, OSError):
+            pass  # Stopped here, or the device went away by itself. Either way nothing more is sent.
         finally:
             self.finished(connection)
 
