@@ -175,6 +175,7 @@ $coreModules = @(
     'storage.py',
     'study_cli.py',
     'workbench.py',
+    'x_embed.py',
     'x_evidence.py'
 )
 $dashboardFiles = @(
