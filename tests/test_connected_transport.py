@@ -715,7 +715,7 @@ def test_removing_a_phone_stops_a_write_that_is_waiting_on_the_network(machines,
     blocked, finished, accepted, failure = threading.Event(), threading.Event(), [], []
 
     def in_pieces(sock, data, *args):
-        if len(data) < size:
+        if len(data) < connected._PIECE:  # Not one of the pieces the answer's body leaves in.
             return sendall(sock, data, *args)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
         try:
@@ -726,9 +726,8 @@ def test_removing_a_phone_stops_a_write_that_is_waiting_on_the_network(machines,
                 accepted.append(time.monotonic())
         except OSError as error:
             failure.append(error)
+            finished.set()  # The answer ended here. Its later pieces are never written.
             raise
-        finally:
-            finished.set()
 
     monkeypatch.setattr(socket.socket, "sendall", in_pieces)
     client = _raw_request(a, "search", {}, token, receive_buffer=32768)

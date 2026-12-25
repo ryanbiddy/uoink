@@ -42,6 +42,7 @@ _PRIVATE_ONLY = ("Check the private Tailscale Serve connection.", "private_only"
 # Transient. Readers keep their device key and retry later.
 _PAUSED = ("This library is paused. Try again soon.", "paused")
 _CLOSED = ("The connected library is restarting. Try again.", "unavailable")
+_PIECE = 64 * 1024  # An answer leaves in pieces of this size, with a check before each.
 _POLL = 0.1  # How often the listener looks up from waiting for a connection.
 _SETTLE = 2.0  # How long to wait for a closing reader's threads before giving up for now.
 
@@ -59,7 +60,15 @@ def _digest(token):
 def _resolve(host, port):
     # Limit the caller's wait even if the OS resolver is stalled.
     require(_DNS.acquire(blocking=False), "Name lookup is busy. Try again.", "peer_offline")
-    addresses = []
+    addresses, slot = [], ["taken"]
+
+    def free():
+        # Once, whether the lookup ran or its thread never started.
+        with _PROFILES_LOCK:
+            taken, slot[0] = slot[0] == "taken", "free"
+        if taken:
+            _DNS.release()
+
     def lookup():
         try:
             for answer in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
@@ -69,15 +78,31 @@ def _resolve(host, port):
         except (OSError, ValueError):
             pass
         finally:
-            _DNS.release()
-    worker = threading.Thread(target=lookup, name="Library DNS", daemon=True)
-    worker.start()
+            free()
+
+    # A lookup can outlast its caller's four seconds. When a reader asked for
+    # it, it is one of that reader's threads: counted until the resolver
+    # returns, so no other reader has the profile while it is alive.
+    lease = getattr(_ASKING, "lease", None)
+    try:
+        if lease is None:
+            worker = _thread(lookup, "Library DNS")
+            worker.start()
+        else:
+            worker = lease.spawn(lookup, name="Library DNS")
+    except BaseException:
+        free()
+        raise
+    if worker is None:
+        free()
+        raise LinkError(*_CLOSED)  # The reader closed before the lookup could start.
     worker.join(4)
     require(not worker.is_alive() and addresses, "The computer has no private address.", "peer_offline")
     return addresses[0]
 
 
 _DNS = threading.BoundedSemaphore(3)
+_ASKING = threading.local()  # The lease of the reader that the calling thread is asking another computer for.
 
 # One reader per profile, where "a reader" is every thread working for it.
 # Each Service has a lease. _PROFILES says which lease holds each profile.
@@ -88,6 +113,17 @@ _event, _clock, _nap = threading.Event, time.monotonic, lambda: time.sleep(0.01)
 
 def _thread(run, name):
     return threading.Thread(target=run, name=name, daemon=True)
+
+
+def _profile(root):
+    """One name for a profile folder, however the path to it is spelled."""
+    try:
+        folder = os.stat(root)
+        if folder.st_ino:
+            return folder.st_dev, folder.st_ino
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(root))
 
 
 class _Lease:
@@ -326,8 +362,11 @@ class _Reader(BaseHTTPRequestHandler):
                              "img-src 'self' blob:; media-src blob:")
             standing()
             self.end_headers()
-            standing()
-            self.wfile.write(data)
+            # In pieces, so that an answer which is stopped part way has at
+            # most a piece or two waiting in the system's buffers, not all of it.
+            for start in range(0, len(data), _PIECE):
+                standing()
+                self.wfile.write(data[start:start + _PIECE])
 
     def _reply(self, code, response, reader):
         """Answer a reader, or say why its key no longer gets an answer."""
@@ -416,7 +455,7 @@ class Service:
         self._stop = _event()
         self._closed = False
         self._listener = self._worker = None
-        self._lease = _Lease(str(self._statefile))
+        self._lease = _Lease(_profile(root))
         # A reader that could not get the profile only shows what the pairing
         # file says. It reads the file again before it acts on anything.
         self._passive, self._restored = False, False
@@ -837,8 +876,8 @@ class Service:
             require(self._open(), "A computer is already paired.", "already_paired")
             own = self.catalog.device
             secret = secrets.token_urlsafe(32)
-            reply = self._send(address, "claim", {"kind": "computer", "address": self.address,
-                                                  "device": own, "send": secret}, code)
+            reply = self._ask(address, "claim", {"kind": "computer", "address": self.address,
+                                                 "device": own, "send": secret}, code)
             with self._lock:
                 require(self.port and self._cfg.get("device") == own)
                 self._record(address, reply.get("device"), reply.get("token"), secret)
@@ -849,6 +888,16 @@ class Service:
         if action == "media":
             return self._medium(data)
         raise LinkError()
+
+    def _ask(self, address, action, body, token):
+        """Ask the other computer. A name lookup started on the way is counted
+        as this reader's thread. Call from a thread that has entered."""
+        before = getattr(_ASKING, "lease", None)
+        _ASKING.lease = self._lease
+        try:
+            return self._send(address, action, body, token)
+        finally:
+            _ASKING.lease = before
 
     def _query(self, data, *, allow_hidden=True):
         require(allow_hidden or not data.get("hidden"), *_DENIED)
@@ -865,7 +914,7 @@ class Service:
         require(not local_only and peer and device == peer["id"] and
                 any(m["device"] == device and m["key"] == key for m in self.catalog.read(item)["media"]),
                 "Open media on its source computer.", "media_unavailable")
-        return self._send(peer["address"], "media", data, peer["send"])
+        return self._ask(peer["address"], "media", data, peer["send"])
 
     def _holder(self, digest):
         """Say whether the paired computer holds this key. Refuse a key that
@@ -889,8 +938,9 @@ class Service:
         A stopped request is marked, and if its answer is being written its
         socket is shut here, in the same step. That fails a write in progress.
         sending() refuses a marked request, and the writer checks the mark
-        before each part of an answer, so a socket that could not be shut still
-        gets no more of it.
+        before each piece of an answer. So if a socket could not be shut and
+        still took writes, which no supported system has been seen to do, the
+        piece being written at that moment is the last.
         """
         for connection, turn in self._turns.items():
             if not turn.cut:
@@ -1023,7 +1073,7 @@ class Service:
                         if stop.is_set():
                             return {"cancelled": True}
                         cursor = catalog.cursor(peer["id"])
-                        page = self._send(peer["address"], "changes", {"cursor": cursor}, peer["send"])
+                        page = self._ask(peer["address"], "changes", {"cursor": cursor}, peer["send"])
                         require(page.get("device") == peer["id"] and isinstance(page.get("changes"), list))
                         with self._lock:
                             if stop.is_set() or self._cfg.get("peer") != peer:

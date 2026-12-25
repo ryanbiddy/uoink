@@ -473,7 +473,9 @@ class World:
                          **({"pending": True} if self.pending else {}))}),
             encoding="utf-8")
         self.shown = self._file()
+        self.spellings = self._spellings(root)
         patch = monkeypatch.setattr
+        patch(socket, "getaddrinfo", self._lookup)
         patch(connected, "_thread", self.sched.thread)
         patch(connected, "threading", Threads(self.sched))  # Any other thread the reader's module starts.
         patch(connected, "_event", lambda: Event(self.sched))
@@ -565,7 +567,10 @@ class World:
         return False
 
     def reader(self):
-        service = Service(None, self.root, (), port=PORT, send=self.peer)
+        # The same profile, by whichever path this reader was given.
+        spelled = self.sched.rng.choice(self.spellings)
+        self.counts["readers given another spelling of the folder"] += spelled is not self.root
+        service = Service(None, spelled, (), port=PORT, send=self.peer)
         service.world, service.number = self, len(self.readers) + 1
         service._lock, service._gate = Lock(self.sched, "lock"), Lock(self.sched, "gate", again=False)
         self.readers.append(service)
@@ -573,7 +578,36 @@ class World:
 
     def peer(self, address, action, body, token):
         self.sched.point("ask the other computer")
+        # As the real transport does before it connects. The lookup runs in a
+        # thread of its own, and can outlast the four seconds its caller waits.
+        connected._resolve("two.private.ts.net", 8443)
         return {"device": "b" * 32, "changes": [], "data": MARK.decode(), "ok": True}
+
+    def _lookup(self, host, port, *args):
+        stalled = self.sched.rng.choice([0, 2, 120])
+        self.counts["a name lookup outlasted its caller"] += stalled > 40
+        for _ in range(stalled):
+            self.sched.point("name lookup", idle=True)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.2", port))]
+
+    def _spellings(self, root):
+        """Other paths to the same folder that the reader can work with."""
+        found = [root]
+        shouted = root.with_name(root.name.upper())
+        link = root.with_name(root.name + "-link")
+        try:
+            if not link.exists():
+                link.symlink_to(root, target_is_directory=True)
+        except OSError:
+            pass  # Not allowed here.
+        for other in (shouted, link):
+            try:
+                if str(other) != str(root) and other.samefile(root):
+                    connected.storage.read_checked_bytes(other, other / "connected" / "device.json", limit=8192)
+                    found.append(other)
+            except (OSError, ValueError):
+                pass
+        return found
 
     def did(self, reader, kind):
         self.done.append((self.sched.step, reader, kind))
@@ -776,7 +810,8 @@ def test_seeded_interleavings_keep_both_rules(tmp_path, fail_rate):
     # The runs have to have reached the cases that matter, or passing means nothing.
     needed = ["answer: library data", "answer: 403", "answer: 404", "answer: 503", "answer cut part way",
               "connection shut by the reader", "closed with work still running", "closed clean",
-              "revoke_phone -> unavailable", "the other computer's key confirmed", "close ended"]
+              "revoke_phone -> unavailable", "the other computer's key confirmed", "close ended",
+              "a name lookup outlasted its caller"]
     if fail_rate:
         needed += ["made to fail: " + what for what in ("thread", "interrupted", "bind", "pairing", "listener", "index")]
     for what in needed:

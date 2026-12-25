@@ -2,6 +2,7 @@
 import random
 import select
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -9,9 +10,9 @@ import time
 import pytest
 
 from uoink_core import connected
-from uoink_core.connected import LinkError, Service
+from uoink_core.connected import LinkError, Service, post
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
-from test_connected_transport import (A, _beside, _drain, _phone_key, _raw_request,  # noqa: F401
+from test_connected_transport import (A, B, _beside, _drain, _phone_key, _raw_request,  # noqa: F401
                                       hold, linked)
 
 
@@ -145,22 +146,17 @@ def _wait_for(condition, seconds=5):
     return condition()
 
 
-def _write_in_pieces(monkeypatch, size):
-    """Send an answer of `size` bytes in small writes through a small buffer, so
-    that a phone which is not reading makes the writer wait. Set when it does."""
-    sendall, waiting = socket.socket.sendall, threading.Event()
+def _pieces_handed(monkeypatch):
+    """When each piece of an answer was handed to its socket, and how long it was."""
+    write, handed = socketserver._SocketWriter.write, []
 
-    def in_pieces(sock, data, *args):
-        if len(data) < size:
-            return sendall(sock, data, *args)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
-        for start in range(0, len(data), 16384):
-            if not select.select([], [sock], [], 0)[1]:
-                waiting.set()
-            sendall(sock, data[start:start + 16384], *args)
+    def recorded(writer, data):
+        count = write(writer, data)
+        handed.append((time.monotonic(), len(data)))
+        return count
 
-    monkeypatch.setattr(socket.socket, "sendall", in_pieces)
-    return waiting
+    monkeypatch.setattr(socketserver._SocketWriter, "write", recorded)
+    return handed
 
 
 def test_two_calls_at_once_on_a_waiting_reader_start_it_once(machines, linked, hold):
@@ -295,12 +291,13 @@ def test_a_device_that_stalls_cannot_hold_a_closed_reader_past_its_timeout(devic
     if device == "stops reading":
         # An answer far larger than the socket buffers, to a phone that never reads it.
         monkeypatch.setattr(a.catalog, "search", lambda *args, **kwargs: {"items": ["x" * size]})
-        waiting = _write_in_pieces(monkeypatch, size)
+        handed = _pieces_handed(monkeypatch)
         client = _raw_request(a, "search", {}, token, receive_buffer=4096)
-        if not waiting.wait(5):
+        # The writer has stopped making progress: the phone is not reading.
+        assert _wait_for(lambda: handed and time.monotonic() - handed[-1][0] > 0.3)
+        if sum(length for _, length in handed) >= size:
             client.close()
             pytest.skip("This platform took the whole answer without making the writer wait.")
-        time.sleep(0.2)
     else:
         client = socket.create_connection(("127.0.0.1", a.port))
         assert _wait_for(lambda: a._accepted)
@@ -372,3 +369,139 @@ def test_close_always_returns_whatever_else_is_happening(machines, linked, monke
         if reader.status()["paused"]:
             reader.manage("resume", {})
     reader.close()
+
+
+@pytest.mark.parametrize("spelling", ["through another folder", "in capitals", "through a link"])
+def test_another_spelling_of_the_folder_is_the_same_profile(spelling, machines, linked, tmp_path):
+    a, _, proxy = linked
+    root = machines[0].root
+    if spelling == "through another folder":
+        other = root / "output" / ".."
+    elif spelling == "in capitals":
+        other = root.with_name(root.name.upper())
+    else:
+        other = tmp_path / "link"
+        try:
+            other.symlink_to(root, target_is_directory=True)
+        except OSError:
+            pytest.skip("Links cannot be made here.")
+    if str(other) == str(root) or not other.exists() or not other.samefile(root):
+        pytest.skip("That is not another spelling of the folder on this system.")
+    again = Service(machines[0].idx, other, machines[0].roots, port=0, send=proxy, auto=False)
+    try:
+        again.boot()
+        assert a.port and again._passive and again.port is None
+        assert again.manage("status", {})["warning_code"] == "unavailable"
+    finally:
+        again.close()
+
+
+def test_a_name_lookup_counts_as_the_reader_until_the_resolver_returns(machines, linked, monkeypatch):
+    monkeypatch.setattr(connected, "_SETTLE", 0.2)
+    a, _, proxy = linked
+    a._send = post  # The real transport, as far as its name lookup.
+    answered = threading.Event()
+
+    def stalled(*args):
+        answered.wait(30)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", stalled)
+    try:
+        with pytest.raises(LinkError) as refused:
+            a.manage("join", {"confirm": True, "link": B + "/#" + "A" * 43})
+        assert refused.value.code == "peer_offline"  # The caller gave up after four seconds.
+        lookups = [thread for thread in threading.enumerate() if thread.name == "Library DNS"]
+        assert len(lookups) == 1 and lookups[0].is_alive()
+        assert a.close() is False  # The lookup is still one of this reader's threads.
+        again = _another(machines[0], proxy)
+        try:
+            again.boot()
+            assert again._passive
+            answered.set()
+            lookups[0].join(5)
+            assert a._lease.drained(2) and again.manage("status", {})["enabled"]
+        finally:
+            again.close()
+    finally:
+        answered.set()
+
+
+def test_a_name_lookup_gives_its_place_back_when_its_thread_cannot_start(monkeypatch):
+    start = threading.Thread.start
+
+    def no_thread(thread):
+        if thread.name == "Library DNS":
+            raise RuntimeError("can't start new thread")
+        return start(thread)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(threading.Thread, "start", no_thread)
+        for _ in range(4):  # More times than there are places.
+            with pytest.raises(RuntimeError):
+                connected._resolve("two.private.ts.net", 8443)
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, port, *args: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.2", port))])
+    assert connected._resolve("two.private.ts.net", 8443) == "100.64.0.2"
+
+
+def test_an_answer_leaves_in_pieces_and_stops_between_them(machines, linked, monkeypatch):
+    """Even if the socket cannot be shut and still takes writes, at most the
+    piece being written when the phone is removed follows."""
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    piece = connected._PIECE
+    monkeypatch.setattr(a.catalog, "search", lambda *args, **kwargs: {"items": ["x" * (20 * piece)]})
+    monkeypatch.setattr(a, "_shut", lambda connection: None)  # As if every shutdown failed.
+    write = socketserver._SocketWriter.write
+    written, third, go = [], threading.Event(), threading.Event()
+
+    def held(writer, data):
+        if len(data) == piece:
+            if len(written) == 2:
+                third.set()
+                go.wait(20)
+            written.append(len(data))
+        return write(writer, data)
+
+    monkeypatch.setattr(socketserver._SocketWriter, "write", held)
+    client, received = _raw_request(a, "search", {}, token), []
+    reading = _beside(lambda: received.append(_drain(client)))
+    assert third.wait(5)
+    a.manage("revoke_phone", {})
+    go.set()
+    assert reading.done(10)
+    body = received[0].partition(b"\r\n\r\n")[2]
+    assert len(written) == 3 and len(body) == 3 * piece
+
+
+def test_a_phone_that_stops_reading_gets_no_more_once_it_is_removed(machines, linked, monkeypatch):
+    """On a real connection. What the system had already taken may still
+    arrive. Nothing is handed over after the removal."""
+    monkeypatch.setattr(connected._Reader, "timeout", 1.5)
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    piece, size = connected._PIECE, 8 * 1024 * 1024
+    monkeypatch.setattr(a.catalog, "search", lambda *args, **kwargs: {"items": ["x" * size]})
+    handed = _pieces_handed(monkeypatch)
+    client = _raw_request(a, "search", {}, token, receive_buffer=4096)
+    # The writer has stopped making progress: the phone is not reading.
+    assert _wait_for(lambda: handed and time.monotonic() - handed[-1][0] > 0.3)
+    before = sum(length for _, length in handed)
+    if before >= size:
+        client.close()
+        pytest.skip("This platform took the whole answer without making the writer wait.")
+    a.manage("revoke_phone", {})
+    removed = time.monotonic()
+    received = len(_drain(client))
+    assert _no_turns(a)
+    assert all(moment < removed for moment, _ in handed), "a piece was handed over after the phone was removed"
+    assert received <= before + piece < size
+
+
+def _no_turns(service):
+    return _wait_for(lambda: not service._turns)
