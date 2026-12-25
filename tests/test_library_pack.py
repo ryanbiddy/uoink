@@ -77,6 +77,108 @@ def test_flat_export_uses_separate_safe_files(pack, library, tmp_path):
         assert path.parent == output and path.suffix == ".md" and path.is_file()
 
 
+def test_flat_export_says_who_when_and_how_many_views(pack, library, tmp_path):
+    _, _, db = library
+    _, sidecar = video(library)
+    saved = json.loads(sidecar.read_text(encoding="utf-8"))
+    sidecar.write_text(json.dumps({**saved, "view_count": 4052, "upload_date": "20260304"}), encoding="utf-8")
+    save(library, "note_two", kind="note")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel='Harbor [Notes]', yoinked_at='2026-05-06T07:08:09Z' "
+                         "WHERE video_id='abcdefghijk'")
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL WHERE video_id='note_two'")
+    output = tmp_path / "flat"
+    result = pack.pack_library(shelf="Research", output=output, flat=True)
+    items = {item["item_id"]: item for item in result["items"]}
+    clip = items["abcdefghijk"]
+    assert (clip["channel"], clip["published"], clip["views_when_saved"], clip["saved"]) == (
+        "Harbor [Notes]", "2026-03-04", 4052, "2026-05-06")
+    text = (output / clip["files"][0]).read_text(encoding="utf-8")
+    assert ("Channel: Harbor \\[Notes\\]\nPublished: 2026-03-04\nViews when saved: 4052\nSaved: 2026-05-06\n"
+            in text)
+    # A fact that was not saved is null in the index and left out of the file.
+    note = items["note_two"]
+    assert note["channel"] is note["views_when_saved"] is None
+    if note["files"]:
+        assert "Channel:" not in (output / note["files"][0]).read_text(encoding="utf-8")
+    # Pack parts repeat their header, so these stay in index.json there.
+    packed = pack.pack_library(shelf="Research", output=tmp_path / "pack")
+    part = next(p for p in packed["files"] if p["item_id"] == "abcdefghijk")
+    assert "Channel:" not in (tmp_path / "pack" / part["name"]).read_text(encoding="utf-8")
+    assert next(i for i in packed["items"] if i["item_id"] == "abcdefghijk")["views_when_saved"] == 4052
+
+
+def test_flat_export_finds_facts_in_any_record_and_skips_odd_ones(pack, library, tmp_path):
+    _, _, db = library
+    _, old = video(library)
+    held = json.loads(old.read_text(encoding="utf-8"))
+    old.write_text(json.dumps({**held, "channel": "Stored", "published_at": "9999-12-31T23:59:00-08:00"}),
+                   encoding="utf-8")
+    _, odd = video(library, "zyxwvutsrqp")
+    odd.write_text(json.dumps({**held, "channel": ["x"], "author": 7, "view_count": True, "published_at": {},
+                               "upload_date": 20260304}), encoding="utf-8")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL")
+        db._conn.execute("UPDATE yoinks SET metadata_json=json_set(metadata_json,'$.view_count',132) "
+                         "WHERE video_id='abcdefghijk'")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "flat", flat=True)
+    assert result["ok"] and result["exported_count"] == 2
+    facts = {item["item_id"]: (item["channel"], item["published"], item["views_when_saved"])
+             for item in result["items"]}
+    assert facts == {"abcdefghijk": ("Stored", None, 132), "zyxwvutsrqp": (None, None, None)}
+
+
+def test_flat_export_reads_an_older_saves_dates_and_broken_text(pack, library, tmp_path):
+    _, _, db = library
+    dates = {"abcdefghijk": {"yoinked_at": "2026-01-02T10:22:33Z", "release_date": "20250504"},
+             "zyxwvutsrqp": {"channel": "Tide \ud83d", "published_at": "Fri, 01 Jan 9999999999999999 01:00:00 GMT"},
+             "aaaaaaaaaaa": {"published_at": "Fri, 01 Jan 2026 01:00:00 +99999999999999999999"}}
+    for item, extra in dates.items():
+        _, sidecar = video(library, item)
+        held = json.loads(sidecar.read_text(encoding="utf-8"))
+        sidecar.write_text(json.dumps({**held, **extra}), encoding="utf-8")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET channel=NULL, author=NULL, yoinked_at='', published_day=NULL")
+    for flat in (True, False):
+        result = pack.pack_library(shelf="Research", output=tmp_path / f"out-{flat}", flat=flat)
+        assert result["ok"] and result["exported_count"] == 3, result
+        items = {item["item_id"]: item for item in result["items"]}
+        assert (items["abcdefghijk"]["saved"], items["abcdefghijk"]["published"]) == ("2026-01-02", "2025-05-04")
+        assert (items["zyxwvutsrqp"]["channel"], items["zyxwvutsrqp"]["published"]) == ("Tide \ufffd", None)
+        assert items["aaaaaaaaaaa"]["published"] is None
+
+
+def test_export_repairs_half_an_emoji_anywhere_in_a_saved_record(pack, library, tmp_path):
+    """The row's metadata and the sidecar are repaired once, as they are read."""
+    _, _, db = library
+    _, sidecar = video(library)
+    held = json.loads(sidecar.read_text(encoding="utf-8"))
+    broken = {key: "Tide \ud83d" for key in ("title", "description", "uploader", "channel", "language")}
+    held.pop("url", None)
+    sidecar.write_text(json.dumps({**held, **broken, "yoinked_at": "2025-01-01T00:00:00Z", "tags": ["\ud83d"]}),
+                       encoding="utf-8")
+    with db._lock, db._conn:
+        db._conn.execute("UPDATE yoinks SET metadata_json=?, yoinked_at='2026-02-15garbage'",
+                         (json.dumps({**broken, "url": "https://example.com/a\ud83d"}),))
+    for flat in (True, False):
+        output = tmp_path / f"out-{flat}"
+        result = pack.pack_library(shelf="Research", output=output, flat=flat)
+        assert result["ok"] and result["exported_count"] == 1, result
+        assert (result["items"][0]["saved"], result["items"][0]["channel"]) == ("2025-01-01", "Tide \ufffd")
+        assert (output / result["items"][0]["files"][0]).read_text(encoding="utf-8")
+
+
+def test_a_comment_with_half_an_emoji_is_repaired_and_marked_edited(pack, library, tmp_path):
+    _, sidecar = video(library)
+    held = json.loads(sidecar.read_text(encoding="utf-8"))
+    sidecar.write_text(json.dumps({**held, "comments_status": "fetched", "comments": [
+        {"id": "c1", "text": "Hi \ud83d"}, {"id": "c2", "text": "Hello"}]}), encoding="utf-8")
+    result = pack.pack_library(shelf="Research", output=tmp_path / "out", comments=True)
+    assert result["ok"], result
+    saved = [json.loads(line) for line in (tmp_path / "out" / "comments.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(c["text"], c["edited"]) for c in saved] == [("Hi \ufffd", True), ("Hello", False)]
+
+
 def test_pack_refuses_existing_output_and_invalid_budget(pack, library, tmp_path):
     video(library)
     output = tmp_path / "existing"

@@ -19,8 +19,10 @@ import uuid
 from urllib.parse import urlsplit
 
 import library_lookup as lookup
+from index import published_day, published_day_from_metadata
 from library_resources import LibraryReader, label, safe_url
 from moments import citation_link, cited_url
+from provenance import well_formed
 from timed_cues import cues_of
 from uoink_core.storage import atomic_output, pinned_parent, read_checked_bytes, unlink_regular
 
@@ -159,8 +161,9 @@ def _source(row, roots, budget):
     if row.get("sidecar_path"):
         try:
             sidecar = json.loads(_read(row["sidecar_path"], roots, budget))
-            if not isinstance(sidecar, dict):
-                sidecar = {}
+            # Comments stay as saved: _comment_records says when it changed one.
+            sidecar = ({key: value if key == "comments" else well_formed(value) for key, value in sidecar.items()}
+                       if isinstance(sidecar, dict) else {})
         except PackError as exc:
             if exc.code == "input_limit":
                 raise
@@ -214,7 +217,7 @@ def _comment_records(row, item, sidecar, reader):
     seen = set()
     for position, comment in enumerate(comments):
         original = comment.get("text") if isinstance(comment, dict) else None
-        if not isinstance(original, str) or not original.strip() or re.search(r"[\ud800-\udfff]", original):
+        if not isinstance(original, str) or not original.strip():
             item["comments_skipped"] += 1
             continue
         saved_id = comment.get("id")
@@ -224,7 +227,7 @@ def _comment_records(row, item, sidecar, reader):
         if saved_id and saved_id in seen:
             item["comments_skipped"] += 1
             continue
-        text = _clean(original, row, reader)
+        text = _clean(well_formed(original), row, reader)
         if not text:
             item["comments_skipped"] += 1
             continue
@@ -349,10 +352,34 @@ def _content(row, roots, reader, budget, source, sidecar, sidecar_error, *, add_
     return body
 
 
-def _header(item):
-    title = re.sub(r"([\\`*\[\]<>#])", r"\\\1", item["title"])
-    return (f"# {title}\n\nItem: {item['item_id']}\n"
+def _saved_facts(row, sidecar, reader):
+    """Who published this item, when, and its views at save time. None when not saved."""
+    def text(value):
+        return label(reader._redact(value, row)[0], 200) or None if isinstance(value, str) else None
+
+    # An older save can hold these in only one of its records.
+    meta = lookup._object(row.get("metadata_json"))
+    dated = {key: value for key, value in sidecar.items() if isinstance(value, str)}
+    views = next((v for v in (sidecar.get("view_count"), meta.get("view_count")) if type(v) is int and v >= 0), None)
+    channel = next((name for record in (row, sidecar, meta) for key in ("channel", "author")
+                    if (name := text(record.get(key)))), None)
+    return {"channel": channel,
+            "published": (published_day(row.get("published_day")) or published_day_from_metadata(dated)
+                          or published_day_from_metadata(meta)),
+            "views_when_saved": views,
+            "saved": next((day for record in (row, sidecar, meta) if isinstance(record.get("yoinked_at"), str)
+                           and (day := published_day(record["yoinked_at"]))), None)}
+
+
+def _header(item, *, facts=False):
+    def plain(value):
+        return re.sub(r"([\\`*\[\]<>#])", r"\\\1", value)
+
+    lines = [("Channel", plain(item["channel"] or "")), ("Published", item["published"]),
+             ("Views when saved", item["views_when_saved"]), ("Saved", item["saved"])] if facts else []
+    return (f"# {plain(item['title'])}\n\nItem: {item['item_id']}\n"
             + (f"Source: <{item['source_url']}>\n" if item["source_url"] else "Source: unavailable\n")
+            + "".join(f"{name}: {value}\n" for name, value in lines if value not in (None, ""))
             + f"Completeness: {item['completeness']}\nMissing: {', '.join(item['missing']) or 'none recorded'}\n\n")
 
 
@@ -418,6 +445,9 @@ def _prepare(rows, *, roots, reader, shelf, token_budget, flat, comments, cues, 
 
     for row in rows:
         row["source_type"] = row.get("source_type") or "video"
+        # Saved records are read here and in _source, and nowhere else, so half
+        # an emoji in an older one is repaired before anything uses it.
+        row["metadata_json"] = json.dumps(well_formed(lookup._object(row.get("metadata_json"))))
         facts = lookup.item_completeness(row, lookup._object(row.get("metadata_json")),
                                          indexed_words=bool(row.get("indexed_words")))
         item = {"item_id": label(row["item_id"], 200), "title": label(reader._redact(row.get("title") or row["item_id"], row)[0], 300),
@@ -425,6 +455,7 @@ def _prepare(rows, *, roots, reader, shelf, token_budget, flat, comments, cues, 
         items.append(item)
         source, sidecar, sidecar_error = _source(row, roots, budget)
         item["source_url"] = source
+        item.update(_saved_facts(row, sidecar, reader))
         if comments:
             for line in _comment_lines(row, item, sidecar, reader, audience_sample=audience_sample):
                 comment_bytes += len(line.encode("utf-8"))
@@ -453,7 +484,7 @@ def _prepare(rows, *, roots, reader, shelf, token_budget, flat, comments, cues, 
                 raise
             item.update(status="skipped", code=exc.code, reason=exc.message)
             continue
-        header = _header(item)
+        header = _header(item, facts=flat)  # a pack repeats its header in every part
         room = token_budget * 4 - len(header.encode("utf-8")) - 1
         if not flat and room < 16:
             raise PackError("invalid_budget", "The token budget is too small for source attribution; increase it.")

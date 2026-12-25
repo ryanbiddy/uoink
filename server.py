@@ -134,6 +134,7 @@ import research  # noqa: E402  -- Research run storage and source discovery
 import voice_dna  # noqa: E402  -- v3.2 voice DNA banned-phrase guard
 import writing_studio  # noqa: E402  -- v3.2 Writing Studio (tweet/blog)
 import page_extractor  # noqa: E402  -- v3.2 Universal Site Uoinking
+from provenance import well_formed  # noqa: E402
 import source_manifest  # noqa: E402  -- v3.2.1 site/dashboard product manifests
 import openapi_bridge  # noqa: E402  -- v3.3 OpenAPI bridge for non-MCP AIs
 import reddit_extractor  # noqa: E402  -- v3.3 Reddit thread capture (.json)
@@ -7673,7 +7674,7 @@ def _fetch_metadata(url: str, *,
         errors="replace",
         timeout=COMMENTS_TIMEOUT_SEC,
     )
-    return json.loads(cp.stdout)
+    return well_formed(json.loads(cp.stdout))
 
 
 def _download_thumbnail(metadata: dict, output_folder: Path, *,
@@ -7850,7 +7851,7 @@ def _fetch_channel_context(channel_url: str, *,
         return empty
 
     try:
-        data = json.loads(cp.stdout)
+        data = well_formed(json.loads(cp.stdout))
     except json.JSONDecodeError as e:
         log.warning("channel context parse failed: %s", e)
         return empty
@@ -8951,7 +8952,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
             _comments_fetch_failed(output_folder, yoink_path, "*Comments could not be retrieved.*", "unavailable")
             _start_hook_after_comments()
             return
-        info = json.loads(info_files[0].read_text(encoding="utf-8"))
+        info = well_formed(json.loads(info_files[0].read_text(encoding="utf-8")))
         raw_comments = info.get("comments") or []
         if not raw_comments:
             _replace_comments_section(yoink_path,
@@ -9935,7 +9936,7 @@ def _light_comments(metadata, url=None, cancel_event=None, captions_reason=None)
                  "--print", "%(comments)j", "--", admitted],
                 cancel_event=cancel_event, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", timeout=COMMENTS_TIMEOUT_SEC)
-            comments = json.loads(done.stdout)
+            comments = well_formed(json.loads(done.stdout))
         except (OSError, ValueError, subprocess.SubprocessError, source_subscriptions.ServiceError) as exc:
             log.warning("light comments unavailable: %s", type(exc).__name__)
     rows = (c for c in comments if isinstance(c, dict) and c.get("text")) if isinstance(comments, list) else ()
@@ -13720,7 +13721,7 @@ def _fetch_playlist_preview(url: str) -> tuple[dict | None, str | None, int]:
             errors="replace",
             timeout=COMMENTS_TIMEOUT_SEC,
         )
-        data = json.loads(cp.stdout)
+        data = well_formed(json.loads(cp.stdout))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             json.JSONDecodeError, OSError) as e:
         log.warning("playlist preview failed: %s", e)
@@ -20449,6 +20450,8 @@ def _extract_and_save_x_thread(url, options, *, topic=None):
 def _persist_x_thread(result: dict, *, topic: str | None = None):
     """Merge and write the thread while the caller holds its cross-process lock."""
     tweet_id = x_extractor.tweet_id_from_url(result.get("url") or "")
+    # Before the merge, so a repeat save compares the same text the last one stored.
+    result.update(well_formed(result))
     with _corpus_update_lock:
         existing_url, saved = _saved_x_thread(tweet_id)
         if existing_url and existing_url != result.get("url"):
@@ -20924,7 +20927,7 @@ def _research_ytsearch(query: str, n: int) -> dict:
             [*YTDLP_CMD, "--dump-single-json", "--flat-playlist", "--", f"ytsearch{n}:{query}"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", timeout=COMMENTS_TIMEOUT_SEC)
-        return json.loads(cp.stdout)
+        return well_formed(json.loads(cp.stdout))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             json.JSONDecodeError, OSError) as error:
         code = "rate_limited" if _is_rate_limit_error(error) else "fetch_failed"
@@ -21170,7 +21173,7 @@ def _list_import_ytdlp(url: str, start: int, end: int) -> dict:
              source_subscriptions.check_public_http_url(listing["url"])],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             encoding="utf-8", errors="replace", timeout=COMMENTS_TIMEOUT_SEC)
-        return json.loads(cp.stdout)
+        return well_formed(json.loads(cp.stdout))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             json.JSONDecodeError, OSError) as e:
         log.warning("import list: playlist listing failed: %s", e)
