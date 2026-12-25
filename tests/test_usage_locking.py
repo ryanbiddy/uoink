@@ -201,3 +201,22 @@ def test_exit_flush_is_bounded(store, monkeypatch):
     finally:
         release.set()
         assert usage.flush()
+
+
+def test_counting_recovers_after_its_thread_could_not_start(store, monkeypatch):
+    """A failed start used to leave a dead worker behind. Every later count then
+    waited in the queue for nobody, and each exit waited out the flush."""
+    enabled()
+    monkeypatch.setattr(usage, "_worker", None)
+    monkeypatch.setattr(usage, "_queue", usage.queue.Queue(maxsize=8))
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("can't start new thread")))
+        usage.count("searches")
+        usage.count("searches")
+    usage.count("searches")
+    saved = usage.flush(timeout=6)
+    while not saved and not usage._queue.empty():  # The fixture waits for an empty queue.
+        usage._queue.get_nowait()
+        usage._queue.task_done()
+    assert saved, "no thread picked up the counts"
+    assert usage.disclosure()["next_payload"]["searches"] == 1
