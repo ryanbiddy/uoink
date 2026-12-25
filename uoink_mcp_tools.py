@@ -500,7 +500,7 @@ def uoink_playlist(args: dict[str, Any]) -> dict[str, Any]:
         return refusal
     playlist, error, _status = b._fetch_playlist_preview(url)
     if error:
-        return _err(error)
+        return _err(error, code=b.missing_program_code(error))
     job_id, _job = b._create_playlist_job(playlist, interval)
     return _ok(job_id=job_id)
 

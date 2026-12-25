@@ -11411,8 +11411,9 @@ _PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp|ffmpeg|ffprobe) on thi
 def missing_media_program(e: BaseException) -> str | None:
     """The one program whose absence stopped this save, or None.
 
-    Every message and code asks here, so they cannot disagree. A reason yt-dlp
-    gives for the video itself (gone, blocked, rate limited) always wins."""
+    Every message and code asks here, so they cannot disagree. A program is
+    named only when nothing else went wrong: any other ERROR line (a video that
+    is gone, blocked or new to us) is the reason instead, whatever its order."""
     if isinstance(e, FileNotFoundError):
         # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
         name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
@@ -11420,16 +11421,13 @@ def missing_media_program(e: BaseException) -> str | None:
     if isinstance(e, subprocess.CalledProcessError):
         # yt-dlp runs as "python -m yt_dlp", so without it Python itself starts
         # and exits. When yt-dlp needs ffmpeg and has none, its ERROR says so.
-        if _video_refusal_facts(e):
-            return None
         output = _subprocess_output(e)
         errors = _error_lines(output)
         if not errors and any(_YTDLP_MISSING_RE.search(line) for line in output.splitlines()
                               if not line.lstrip().upper().startswith("WARNING")):
             return "yt-dlp"
-        # The last ERROR line is the one yt-dlp stopped on.
-        named = _FFMPEG_MISSING_RE.search(errors[-1]) if errors else None
-        return named[1].lower() if named else None
+        named = [_FFMPEG_MISSING_RE.search(line) for line in errors]
+        return named[-1][1].lower() if named and all(named) else None
     return None
 
 
@@ -11438,13 +11436,19 @@ def missing_program_facts(e: BaseException) -> dict:
     missing program caused. Empty for every other failure."""
     program = missing_media_program(e)
     if program:
-        return {"code": "media_requires_ytdlp" if program == "yt-dlp" else "media_requires_ffmpeg",
-                "error": _missing_program_message(program)}
+        message = _missing_program_message(program)
+        return {"code": missing_program_code(message), "error": message}
     # A failed launch has an error number and no file name: Windows never says
     # which program it was. Any other missing file is not a program.
     if isinstance(e, FileNotFoundError) and e.errno is not None and not e.filename:
         return {"error": _missing_program_message(None)}
     return {}
+
+
+def missing_program_code(message: str | None) -> str | None:
+    """The code that goes with a stored or returned missing-program sentence."""
+    named = _PROGRAM_NAMED_RE.search(message or "")
+    return ("media_requires_ytdlp" if named[1] == "yt-dlp" else "media_requires_ffmpeg") if named else None
 
 
 def _missing_file_message(e: FileNotFoundError) -> str:
@@ -11551,9 +11555,10 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
 
 def _save_refusal_facts(e: BaseException) -> dict:
     """The code, and any wait, for a save that yt-dlp or a missing program stopped."""
-    facts = _video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}
     missing = missing_program_facts(e)
-    return facts or ({"code": missing["code"]} if "code" in missing else {})
+    if missing:
+        return {"code": missing["code"]} if "code" in missing else {}
+    return _video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}
 
 
 def _youtube_block_detail(e: BaseException) -> str:
@@ -11750,11 +11755,9 @@ def friendly_error(e: BaseException) -> str:
         missing = missing_program_facts(e)
         if missing:
             return missing["error"]
-        output = _subprocess_output(e)
-        if _video_refusal_facts(e):
-            # The sentence follows the code: the video's own reason, not a
-            # missing program yt-dlp also mentions.
-            output = "\n".join(line for line in output.splitlines() if not _FFMPEG_MISSING_RE.search(line))
+        # Another reason stopped this run, so the sentence must not turn to a
+        # program yt-dlp also mentions.
+        output = "\n".join(line for line in _subprocess_output(e).splitlines() if not _FFMPEG_MISSING_RE.search(line))
         # Classification returns fixed UI copy; keep paths/tool names available
         # here without logging the same raw diagnostic a second time.
         return _plain_error_from_text(str(e) + "\n" + output)
@@ -13792,7 +13795,7 @@ def _fetch_playlist_preview(url: str) -> tuple[dict | None, str | None, int]:
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
             json.JSONDecodeError, OSError) as e:
         log.warning("playlist preview failed: %s", e)
-        return None, "yt-dlp playlist preview failed", 200
+        return None, missing_program_facts(e).get("error") or "yt-dlp playlist preview failed", 200
 
     entries = [e for e in (data.get("entries") or []) if isinstance(e, dict)]
     videos = []
@@ -29214,7 +29217,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
                                          "error": str(exc)})
         if err:
-            return self._send_json(status, {"ok": False, "error": err})
+            return self._send_json(status, {"ok": False, "error": err,
+                                            **({"code": code} if (code := missing_program_code(err)) else {})})
         self._send_json(200, {"ok": True, "playlist": playlist})
 
     # ---- /playlist/start ----
@@ -29233,7 +29237,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(429, {"ok": False, "code": exc.reason, "retry_after_seconds": exc.seconds,
                                          "error": str(exc)})
         if err:
-            return self._send_json(status, {"ok": False, "error": err})
+            return self._send_json(status, {"ok": False, "error": err,
+                                            **({"code": code} if (code := missing_program_code(err)) else {})})
 
         job_id, public = _create_playlist_job(playlist, interval)
         self._send_json(200, {"ok": True, "job_id": job_id, "job": public})

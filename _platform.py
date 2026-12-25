@@ -301,7 +301,8 @@ def media_capability() -> dict:
                           f"{'are' if len(missing) > 1 else 'is'} missing from PATH. The ffmpeg package installs both: "
                           "sudo apt-get install ffmpeg (Debian/Ubuntu), "
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
-                          "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}
+                          "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine). "
+                          "More help: https://uoink.app/install"}
     if sys.platform == "darwin" and mac_bundle_contents() is not None:
         missing = []
         for name in ("ffmpeg", "ffprobe"):
@@ -320,7 +321,7 @@ def media_capability() -> dict:
         return {"available": False, "code": "media_requires_ffmpeg",
                 "reason": (f"Uoink's own {' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} missing. "
                            if missing else "Uoink's own ffmpeg and ffprobe failed their decode self-test. ")
-                          + "Media extraction is unavailable. Reinstall Uoink."}
+                          + "Media extraction is unavailable. Reinstall Uoink from https://uoink.app/install"}
     return {"available": True, "code": None, "reason": None}
 
 

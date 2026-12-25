@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A save that stops because yt-dlp, ffmpeg or ffprobe is missing names that one program.
-  So does `check`. Agents get `media_requires_ytdlp` or
+  So do `check` and playlist saves. Agents get `media_requires_ytdlp` or
   `media_requires_ffmpeg` instead of `failed`.
 - Calling a tool name that does not exist returns `code: unknown_tool` from the CLI, MCP and HTTP.
 - Every refused shelf name says the limit: 1 to 64 characters that also work as a folder name.

@@ -112,14 +112,26 @@ def test_the_videos_own_reason_beats_a_missing_program(monkeypatch, capsys, stde
     assert row["code"] == "not_found" and "ffmpeg" not in row["error"]
 
 
-def test_an_earlier_ffmpeg_error_is_not_what_stopped_the_run():
-    error = _yt_dlp("ERROR: ffmpeg not found\nERROR: [youtube] dQw4w9WgXcQ: Something new went wrong")
-    assert server.missing_program_facts(error) == {} == server._save_refusal_facts(error)
+@pytest.mark.parametrize("other", [
+    "[youtube] dQw4w9WgXcQ: Something new went wrong", "[twitter] 1: No video could be found in this tweet",
+    "[generic] Unable to download webpage: HTTP Error 403: Forbidden",
+    "[youtube] dQw4w9WgXcQ: This video is available to this channel's members on level Silver or above."])
+@pytest.mark.parametrize("last", [True, False])
+def test_any_other_error_beats_a_missing_program(other, last):
+    lines = ["ERROR: Postprocessing: ffmpeg not found. Please install", "ERROR: " + other]
+    error = _yt_dlp("\n".join(lines if last else lines[::-1]))
+    if "HTTP Error 403" not in other:
+        assert "ffmpeg" not in str(cli._youtube_refusal(server, error))
+    assert server.missing_program_facts(error) == {}
+    assert not str(server._save_refusal_facts(error).get("code")).startswith("media_requires_")
     assert "Install" not in server.friendly_error(error)
 
 
 @pytest.mark.parametrize("error,code,named", [
     (_yt_dlp("ERROR: Postprocessing: ffmpeg not found. Please install"), "media_requires_ffmpeg", "ffmpeg"),
+    # A side request's warning is not what stopped the run.
+    (_yt_dlp("WARNING: [youtube] HTTP Error 429: Too Many Requests\nERROR: ffmpeg not found."),
+     "media_requires_ffmpeg", "ffmpeg"),
     (FileNotFoundError(2, "missing", "ffprobe.exe"), "media_requires_ffmpeg", "ffprobe"),
     (FileNotFoundError(2, "The system cannot find the file specified"), "failed", "yt-dlp or ffmpeg"),
 ])
@@ -133,6 +145,17 @@ def test_check_stops_on_any_missing_program(monkeypatch, capsys, error, code, na
     assert checked["ok"] is False and checked["code"] == checked["results"][0]["code"] == code
     assert checked["error"] == server.friendly_error(error)
     assert f"can't find {named} on this machine" in checked["error"] and server.INSTALL_HELP_URL in checked["error"]
+
+
+@pytest.mark.parametrize("error", [NO_YTDLP[0], NO_YTDLP[1]])
+def test_a_playlist_names_a_missing_program(monkeypatch, error):
+    def start(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(server, "_run_subprocess", start)
+    monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url: url)
+    answer = tools.call_tool("uoink_playlist", {"url": "https://www.youtube.com/playlist?list=PLtide00000001"})
+    assert answer["ok"] is False and answer["code"] == "media_requires_ytdlp"
+    assert "can't find yt-dlp" in answer["error"] and server.INSTALL_HELP_URL in answer["error"]
 
 
 def test_a_stored_failure_keeps_the_install_link():
@@ -150,7 +173,8 @@ def test_a_stored_failure_keeps_the_install_link():
 def test_linux_names_the_missing_media_program(monkeypatch, missing, start):
     monkeypatch.setattr(_platform.sys, "platform", "linux")
     monkeypatch.setattr(_platform.shutil, "which", lambda name: None if name in missing else "/usr/bin/" + name)
-    assert _platform.media_capability()["reason"].startswith(start)
+    reason = _platform.media_capability()["reason"]
+    assert reason.startswith(start) and server.INSTALL_HELP_URL in reason
 
 
 @pytest.mark.parametrize("missing", [{"ffprobe"}, {"ffmpeg", "ffprobe"}])
