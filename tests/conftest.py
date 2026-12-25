@@ -65,21 +65,51 @@ if os.environ.get("PYTEST_XDIST_WORKER"):
     _isolate_worker(os.environ["PYTEST_XDIST_WORKER"])
 
 
-def _slow_tests():
-    lines = (TESTS / "slow_tests.txt").read_text(encoding="utf-8").splitlines()
+def _listed(name):
+    lines = (TESTS / name).read_text(encoding="utf-8").splitlines()
     return {line.split("#")[0].strip() for line in lines} - {""}
+
+
+def _nothing_was_chosen(config):
+    """True for a plain run of the whole suite.
+
+    pytest has already read the command line, PYTEST_ADDOPTS, the ini file and
+    any @file by now, so ask it. Reading the arguments again would miss some.
+    """
+    return (config.args_source is not pytest.Config.ArgsSource.ARGS
+            and not any(config.getoption(name, None) for name in ("keyword", "markexpr", "lf", "stepwise")))
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: listed in tests/slow_tests.txt; skipped by the fast lane")
+    config.addinivalue_line("markers", "alone: listed in tests/alone_tests.txt; runs with nothing beside it")
+    # Workers inherit the answer. Their own arguments no longer show it.
+    if os.environ.get("UOINK_FAST_LANE") == "1" and not _nothing_was_chosen(config):
+        os.environ["UOINK_FAST_LANE"] = "0"
+
+
+def pytest_terminal_summary(terminalreporter):
+    if os.environ.get("UOINK_FAST_LANE") == "1":
+        terminalreporter.write_line(
+            "Fast lane: the tests in tests/slow_tests.txt did not run. Add --full for those.")
 
 
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items):
-    slow = _slow_tests()
-    for item in items:
-        if item.nodeid in slow or item.nodeid.split("[")[0] in slow:
-            item.add_marker(pytest.mark.slow)
+def pytest_collection_modifyitems(config, items):
+    for name in ("slow", "alone"):
+        listed = _listed(f"{name}_tests.txt")
+        for item in items:
+            if item.nodeid in listed or item.nodeid.split("[")[0] in listed:
+                item.add_marker(name)
+    # The two passes split whatever was chosen, so together they always run all of it.
+    part = os.environ.get("UOINK_TEST_PASS")
+    assert part in (None, "together", "alone"), part
+    left_out = [item for item in items
+                if (os.environ.get("UOINK_FAST_LANE") == "1" and item.get_closest_marker("slow"))
+                or (part and (item.get_closest_marker("alone") is not None) != (part == "alone"))]
+    if left_out:
+        items[:] = [item for item in items if item not in set(left_out)]
+        config.hook.pytest_deselected(items=left_out)
 
 
 def copying_open(folder):

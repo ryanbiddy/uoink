@@ -110,20 +110,6 @@ def install_reader_dom() -> None:
         [npm, "ci", "--prefix", str(NPM_FOLDER), "--ignore-scripts", "--no-audit", "--no-fund"], check=True))
 
 
-def selection(extra: list[str], full: bool) -> tuple[list[str], bool]:
-    """The pytest arguments, and whether the slow tests are left out.
-
-    Only a plain run leaves them out. A path, -k, --lf or any other bare word
-    keeps them in, so a slow test that was asked for always runs.
-    """
-    narrows = ("-k", "-m", "--lf", "--last-failed", "--sw", "--stepwise", "--pyargs")
-    fast = not full and all(arg.startswith("-") and not arg.startswith(narrows) for arg in extra)
-    named = any(arg.startswith("@") or arg == "--pyargs"
-                or (not arg.startswith("-") and (ROOT / arg.split("::")[0].replace("\\", "/"))
-                    .resolve().is_relative_to(ROOT / "tests")) for arg in extra)
-    return ([] if named else ["tests/"]) + (["-m", "not slow"] if fast else []) + extra, fast
-
-
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -141,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
 
     python = options.python or test_python()
     environment = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONNOUSERSITE="1", PYTHONOPTIMIZE="0",
-                       UOINK_USAGE_SHARING="0", UOINK_DISABLE_AVAILABILITY_CHECK="1")
+                       UOINK_DISABLE_AVAILABILITY_CHECK="1")
+    # Turning usage counts off here, which CI does not do, once hid a failure from every local run.
+    for name in ("UOINK_USAGE_SHARING", "UOINK_TEST_PASS"):
+        environment.pop(name, None)
     install_reader_dom()
     environment["UOINK_READER_BENCH_REQUIRED"] = "1"
 
@@ -155,16 +144,22 @@ def main(argv: list[str] | None = None) -> int:
     environment.pop("PYTHONDONTWRITEBYTECODE", None)
     environment["PYTHONPYCACHEPREFIX"] = str(run / "c")
 
-    command = [str(python), "-m", "pytest", f"--basetemp={run / 't'}"]
-    if options.workers:
-        # Keep pytest's order. xdist would run the files with the fewest tests
-        # last, and those hold the slowest ones, so one worker ends far behind.
-        command += ["-n", str(options.workers), "--dist", "loadfile", "--no-loadscope-reorder"]
-    chosen, fast = selection(extra, options.full)
-    environment["UOINK_TEST_COPY_INDEX"] = "0" if options.full else "1"
-    code = subprocess.run(command + chosen, cwd=ROOT, env=environment).returncode
-    if fast:
-        print("Fast lane: the tests in tests/slow_tests.txt did not run. Add --full for those.", flush=True)
+    command = [str(python), "-m", "pytest", f"--basetemp={run / 't'}", "-o", "testpaths=tests"]
+    # tests/conftest.py decides what a fast run leaves out, once pytest knows what was asked for.
+    environment.update(UOINK_FAST_LANE="0" if options.full else "1",
+                       UOINK_TEST_COPY_INDEX="0" if options.full else "1")
+    # Keep pytest's order. xdist would run the files with the fewest tests
+    # last, and those hold the slowest ones, so one worker ends far behind.
+    parallel = ["-n", str(options.workers), "--dist", "loadfile", "--no-loadscope-reorder"]
+    if options.full and options.workers:
+        codes = [subprocess.run(command + (parallel if part == "together" else []) + extra, cwd=ROOT,
+                                env=dict(environment, UOINK_TEST_PASS=part)).returncode
+                 for part in ("together", "alone")]
+        # 5 means that pass had no tests, which only matters when both had none.
+        code = next((c for c in codes if c not in (0, 5)), min(codes))
+    else:
+        code = subprocess.run(command + (parallel if options.workers else []) + extra,
+                              cwd=ROOT, env=environment).returncode
     if code:
         print(f"Test files kept in {run}", flush=True)
     else:

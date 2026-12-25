@@ -356,6 +356,7 @@ jobs:
           # from outside the checkout instead of each compiling server.py.
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pyc
           UOINK_READER_BENCH_REQUIRED: "1"
+          UOINK_TEST_PASS: together
         # Four workers, one per runner core. Each file stays on one worker, and
         # tests/conftest.py gives every worker its own library and port. Files run
         # in order: xdist would otherwise keep the slowest four for the end.
@@ -365,3 +366,14 @@ jobs:
         # migration. Workers add a folder level, so start from a short one: in the
         # default place two long-title tests skip because the path is too deep.
         run: python -m pytest -n 4 --dist loadfile --no-loadscope-reorder --basetemp "${{ runner.temp }}/t" --durations=25 -rs tests/
+      - name: Run the tests that need the processor to themselves
+        # The other half of the same run: the tests in tests/alone_tests.txt. Runs
+        # after a failure above too, so one report shows everything. tests/conftest.py
+        # splits by UOINK_TEST_PASS, and any other value stops the run.
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pyc
+          UOINK_READER_BENCH_REQUIRED: "1"
+          UOINK_TEST_PASS: alone
+        run: python -m pytest --basetemp "${{ runner.temp }}/a" -rs tests/

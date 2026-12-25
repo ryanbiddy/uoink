@@ -1,9 +1,7 @@
 """Checks on the test setup itself: the slow list, the index template and workers."""
 from __future__ import annotations
 
-import ast
 from contextlib import closing
-import importlib.util
 import os
 from pathlib import Path
 import socket
@@ -18,38 +16,33 @@ import index
 TESTS = Path(__file__).resolve().parent
 
 
-def _slow_entries():
-    lines = (TESTS / "slow_tests.txt").read_text(encoding="utf-8").splitlines()
+def _entries(name):
+    lines = (TESTS / name).read_text(encoding="utf-8").splitlines()
     return [line.split("#")[0].strip() for line in lines if line.split("#")[0].strip()]
 
 
-def _tests_in(path):
-    """Every test in a file as 'name' or 'Class::name'."""
-    found = set()
-    for node in ast.parse(path.read_text(encoding="utf-8-sig")).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-            found.add(node.name)
-        elif isinstance(node, ast.ClassDef):
-            found |= {f"{node.name}::{item.name}" for item in node.body
-                      if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                      and item.name.startswith("test")}
-    return found
-
-
-def test_every_slow_entry_names_one_test_that_exists():
-    entries = _slow_entries()
-    assert len(entries) == len(set(entries))
-    for entry in entries:
-        file, _, name = entry.partition("::")
-        assert name, f"{entry}: list single tests, so new tests in the file stay in the fast lane"
-        assert name.split("[")[0] in _tests_in(TESTS.parent / file), f"{entry} no longer exists"
+def test_every_listed_test_exists():
+    """Ask pytest, so a mistyped parameter counts as missing too."""
+    for name in ("slow_tests.txt", "alone_tests.txt"):
+        entries = _entries(name)
+        assert entries and len(entries) == len(set(entries))
+        assert all("::" in entry for entry in entries), "list single tests, so new ones in the file stay in the fast lane"
+        files = sorted({entry.partition("::")[0] for entry in entries})
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("PYTEST_", "UOINK_FAST_LANE", "UOINK_TEST_PASS"))}
+        found = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", *files], cwd=TESTS.parent,
+                               env=env, capture_output=True, text=True).stdout.splitlines()
+        assert found, "pytest collected nothing"
+        known = set(found) | {line.split("[")[0] for line in found}
+        assert not set(entries) - known, f"{name} lists tests that do not exist"
 
 
 def test_a_slow_test_is_marked_and_others_are_not(request):
-    slow = set(_slow_entries())
-    for item in request.session.items:
-        listed = item.nodeid in slow or item.nodeid.split("[")[0] in slow
-        assert (item.get_closest_marker("slow") is not None) == listed, item.nodeid
+    for name in ("slow", "alone"):
+        entries = set(_entries(f"{name}_tests.txt"))
+        for item in request.session.items:
+            listed = item.nodeid in entries or item.nodeid.split("[")[0] in entries
+            assert (item.get_closest_marker(name) is not None) == listed, item.nodeid
 
 
 def _contents(path):
@@ -157,26 +150,54 @@ def test_two_uoink_processes_use_one_writer_gate():
     assert len(names) == 1 and names.pop().startswith("Local\\uoink-mirror-writer-admission ")
 
 
-@pytest.mark.parametrize("args,command", [
-    ([], ["tests/", "-m", "not slow"]),
-    (["-q", "--durations=5"], ["tests/", "-m", "not slow", "-q", "--durations=5"]),
-    (["--full"], ["tests/"]),
-    (["tests/test_clips.py"], ["tests/test_clips.py"]),
-    ([".\\tests\\test_clips.py::test_a"], [".\\tests\\test_clips.py::test_a"]),
-    ([str(TESTS / "test_clips.py") + "::test_a[x/y]"], [str(TESTS / "test_clips.py") + "::test_a[x/y]"]),
-    (["@chosen.txt"], ["@chosen.txt"]),
-    (["--pyargs", "tests.test_clips"], ["--pyargs", "tests.test_clips"]),
-    # Anything that narrows the run keeps the slow tests in: too much, never too little.
-    (["-k", "receipt"], ["tests/", "-k", "receipt"]),
-    (["-kreceipt"], ["tests/", "-kreceipt"]),
-    (["--lf"], ["tests/", "--lf"]),
-    (["-m", "slow"], ["tests/", "-m", "slow"]),
+def _collect(tmp_path, *args, **environment):
+    """The tests pytest picks in a tiny suite that uses this folder's conftest."""
+    suite = tmp_path / "tests"
+    if not suite.exists():
+        suite.mkdir()
+        (suite / "conftest.py").write_bytes((TESTS / "conftest.py").read_bytes())
+        (suite / "slow_tests.txt").write_text("tests/test_a.py::test_slow  # reason\n", encoding="utf-8")
+        (suite / "alone_tests.txt").write_text("tests/test_a.py::test_alone\n", encoding="utf-8")
+        (suite / "test_a.py").write_text("def test_slow(): pass\ndef test_quick(): pass\ndef test_alone(): pass\n",
+                                         encoding="utf-8")
+        (tmp_path / "chosen.txt").write_text("tests/test_a.py\n", encoding="utf-8")
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(("PYTEST_", "UOINK_FAST_LANE", "UOINK_TEST_PASS"))}
+    env.update(environment, PYTHONPATH=os.pathsep.join([str(tmp_path), str(TESTS.parent)]))
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-o", "testpaths=tests",
+                           f"--rootdir={tmp_path}", "-p", "no:cacheprovider", *args],
+                          cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode in (0, 5), done.stdout + done.stderr
+    return {line.rpartition("::test_")[2] for line in done.stdout.splitlines() if "::test_" in line}
+
+
+@pytest.mark.parametrize("args,addopts,slow_runs", [
+    ([], "", False),
+    (["--durations=5"], "-ra", False),
+    (["tests/test_a.py"], "", True),
+    ([str(Path("tests", "test_a.py"))], "", True),
+    (["@chosen.txt"], "", True),
+    (["--pyargs", "tests.test_a"], "", True),
+    (["-k", "slow or quick"], "", True),
+    ([], "-k 'slow or quick'", True),
+    ([], "tests/test_a.py", True),
+    ([], "-m slow", True),
 ])
-def test_only_a_plain_run_leaves_slow_tests_out(args, command):
-    spec = importlib.util.spec_from_file_location("run_tests", TESTS.parent / "scripts" / "run_tests.py")
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
-    full = "--full" in args
-    chosen, fast = runner.selection([arg for arg in args if arg != "--full"], full)
-    assert chosen == command
-    assert fast is ("not slow" in command)
+def test_only_a_plain_run_leaves_slow_tests_out(tmp_path, args, addopts, slow_runs):
+    picked = _collect(tmp_path, *args, UOINK_FAST_LANE="1", PYTEST_ADDOPTS=addopts)
+    assert ("slow" in picked) is slow_runs
+    assert slow_runs or picked == {"quick", "alone"}
+
+
+@pytest.mark.parametrize("args", [[], ["-k", "slow or alone"], ["tests/test_a.py::test_alone"]])
+def test_the_two_passes_together_run_whatever_was_chosen(tmp_path, args):
+    everything = _collect(tmp_path, *args)
+    together = _collect(tmp_path, *args, UOINK_TEST_PASS="together")
+    alone = _collect(tmp_path, *args, UOINK_TEST_PASS="alone")
+    assert everything and alone == {"alone"}
+    assert together | alone == everything and not together & alone
+
+
+def test_ci_runs_both_passes():
+    ci = (TESTS.parent / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("UOINK_TEST_PASS: together") == ci.count("UOINK_TEST_PASS: alone") == 1
