@@ -169,19 +169,24 @@ replace newer ones on the other computer. 3.21.0 behaves the same way.
 1. Before you restore, choose **Pause sharing** on the other computer. Its
    copies then stay as they are, and you can still search, read and edit them.
 2. Restore the backup.
-3. On the paused computer, copy what you want to keep from the connected
-   library: notes, and the shelves and pins you added there. Turn on **Show
-   hidden saves** too. To read the notes on a hidden save, restore it first.
-4. Look for saves from the restored computer that are newer than the backup.
-   The connected copy may be the only one Uoink can still open. Copy the words
-   you need, or save the link again on the restored computer.
+3. On the computer you didn't restore, open the connected library and copy what
+   you want to keep: notes, shelves and pins. Then turn on **Show hidden saves**,
+   write down which saves are hidden and choose **Restore** on each one. You can't
+   read a hidden save, its notes or its words until you do. Turn the option off
+   again to see them.
+4. On the same computer, compare the saves that came from the restored computer
+   with what the backup has. Look for saves it doesn't have, and for older saves
+   whose transcript was added or changed after the backup. Those keep their old
+   date. The connected copy may be the only one Uoink can still open. Copy the
+   words you need, or save the link again on the restored computer.
 5. Choose **Disconnect** on both computers. This removes the connected copies,
    and what you added to them, from both. Each computer's own saves stay.
-   A computer that made changes in the connected library writes them to a file,
-   but Uoink can't import that file, and it leaves out anything written on the
-   restored computer after the backup.
+   A computer writes the changes you made on it in the connected library to a
+   file. Uoink can't import that file, and it doesn't include changes made on
+   the other computer.
 6. Pair the computers again. Disconnecting also forgets a paired phone, so pair
-   that again too. Then add your notes, shelves, pins and hidden saves back.
+   that again too. Then add your notes, shelves and pins back, and hide the saves
+   you wrote down.
 
 If you already restored without pausing, pause sharing on both computers now and
 start at step 3.
@@ -204,4 +209,4 @@ computers. Which version should win after a restore is still to be decided.
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
 | Uoink couldn't read the other computer's changes | Check that both computers have the latest Uoink, then choose Update now. |
-| The other computer needs to pair again | Update Uoink on both computers. If the message stays, disconnect on both computers and pair again. |
+| The other computer needs to pair again | Disconnect on both computers and pair again. If you restored a backup, follow [Restoring a backup](#restoring-a-backup) first, because disconnecting removes your connected notes. |

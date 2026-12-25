@@ -11,7 +11,7 @@ import pytest
 
 import moments
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
-from test_connected_restore import OTHER, Released, everything, meet, run_as, view
+from test_connected_restore import LOST, OTHER, Released, everything, meet, run_as, view
 from test_connected_transport import A, B, linked  # noqa: F401
 from uoink_core.connected_store import Catalog, LinkError
 
@@ -171,40 +171,74 @@ def test_a_restored_computer_refuses_a_peer_that_saw_later_changes(machines, lin
     assert notes(restored) == ["first wording"] and view(restored, VIDEO)[3] == []
 
 
-def test_the_steps_after_a_restore_keep_the_other_computers_copies_until_disconnect(
-        machines, linked, tmp_path):  # noqa: F811
-    """Paused first, as docs/connected-library.md says, nothing from the backup reaches the other computer."""
+def test_the_documented_steps_keep_a_hidden_note_and_the_newer_transcript(machines, linked, tmp_path):  # noqa: F811
+    """Every step of "Restoring a backup" in docs/connected-library.md, in order."""
     other, restored, _proxy = linked
     capture(machines[1], words="The old transcript.", shelf="Land")
     link = other.manage("invite", {"kind": "computer"})["link"]
     restored.manage("join", {"link": link, "confirm": True})
     meet(other, restored)
+    # The backup catches a shelf and a pin that were not shared yet.
     capture(machines[1], words="The old transcript.", shelf="Water")
     moments.add(machines[1].idx, VIDEO, 5)
     backup = sqlite3.connect(tmp_path / "backup.db")
     machines[1].idx._conn.backup(backup)
     moments.remove(machines[1].idx, VIDEO, 5)
     capture(machines[1], words="The newer transcript.", shelf="Land")
+    capture(machines[1], LOST, words="Saved after the backup.")
     restored.sync()
     restored.catalog.edit(VIDEO, "note", "on a hidden save")
     restored.catalog.edit(VIDEO, "hide", True)
     meet(other, restored)
 
+    def background():
+        # Sharing runs on its own between any two steps.
+        other_result, restored_result = other.port and other.sync(), restored.port and restored.sync()
+        return [r["online"] for r in (other_result, restored_result) if r]
+
+    # 1 and 2. Pause the other computer, then restore.
     other.manage("pause", {})
+    assert background() == [False]
     backup.backup(machines[1].idx._conn)
     backup.close()
     run_as(restored, Catalog)
-    for _ in range(3):
-        assert not restored.sync()["online"]
-    with pytest.raises(LinkError):
-        other.catalog.read(VIDEO)
-    assert other.catalog.search("", hidden=True)["total"] == 1
-    other.manage("edit", {"item_id": VIDEO, "operation": "restore", "value": True})
-    kept = other.catalog.read(VIDEO)
-    assert "newer" in kept["cues"][0]["text"] and kept["shelves"] == ["Land"] and kept["pins"] == []
-    assert notes(other) == ["on a hidden save"]
+    assert background() == [False]
 
+    # 3. Copy, with the hidden saves shown and restored.
+    assert {item["item_id"] for item in other.catalog.search("")["items"]} == {LOST}
+    hidden = [item["item_id"] for item in other.catalog.search("", hidden=True)["items"]]
+    for item in hidden:
+        with pytest.raises(LinkError):
+            other.catalog.read(item)
+        other.manage("edit", {"item_id": item, "operation": "restore", "value": True})
+    copied = {item: other.catalog.read(item) for item in everything(other)}
+    assert [note["text"] for note in copied[VIDEO]["notes"]] == ["on a hidden save"]
+    assert copied[VIDEO]["shelves"] == ["Land"] and copied[VIDEO]["pins"] == []
+
+    # 4. A newer transcript under an old date, and a save the backup doesn't have.
+    assert "newer" in copied[VIDEO]["cues"][0]["text"] and "after the backup" in copied[LOST]["cues"][0]["text"]
+    assert machines[1].idx.get_yoink(LOST) is None
+    assert copied[VIDEO]["saved"] == restored.catalog.search("")["items"][0]["saved"]
+    capture(machines[1], LOST, words="Saved after the backup.")
+
+    # 5. Neither file has the note, so copying it was the only way to keep it.
     archive = other.manage("disable", {"confirm": True})["archive"]
-    saved = (machines[0].root / "connected" / archive).read_text(encoding="utf-8")
-    assert '"hidden"' in saved and "on a hidden save" not in saved  # Step 3 is the only way to keep it.
+    text = (machines[0].root / "connected" / archive).read_text(encoding="utf-8")
+    assert '"hidden"' in text and "on a hidden save" not in text
     assert not restored.manage("disable", {"confirm": True}).get("archive")
+    assert not Catalog.leftovers(machines[0].idx) and not Catalog.leftovers(machines[1].idx)
+
+    # 6. Pair again and add everything back.
+    for service, address in ((other, A), (restored, B)):
+        service.manage("enable", {"address": address, "confirm": True})
+    link = other.manage("invite", {"kind": "computer"})["link"]
+    restored.manage("join", {"link": link, "confirm": True})
+    meet(other, restored)
+    assert everything(other) == everything(restored) == {VIDEO, LOST}
+    other.catalog.edit(VIDEO, "note", copied[VIDEO]["notes"][0]["text"])
+    other.catalog.edit(VIDEO, "hide", True)
+    meet(other, restored)
+    for service in (other, restored):
+        assert service._last["online"] and "reason" not in service._last
+        assert [item["item_id"] for item in service.catalog.search("", hidden=True)["items"]] == hidden == [VIDEO]
+        assert "after the backup" in service.catalog.read(LOST)["cues"][0]["text"]
