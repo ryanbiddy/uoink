@@ -41,6 +41,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Unticking a screenshot in the popup picker removes that screenshot from the copy, not a different one.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
   other computer, even if it still runs 3.21.0.
+- Paired computers keep the longer captions when a save is retried or added to a second
+  shelf. Before, both could switch to a shorter copy. Update both computers to get the fix.
+  After you restore one computer from a backup, a save it had changed since that backup can
+  show different text on the two computers until either one changes it again. Notes, pins
+  and shelves already worked that way.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.

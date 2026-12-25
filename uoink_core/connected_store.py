@@ -428,7 +428,15 @@ class Catalog:
             def update(field, value):
                 _write(db, self.device, key, field, value, self._floor)
             if sig != old.get("signature") or old.get("removed"):
-                update("source", data)
+                # A shelf change or a publication retry rewrites this save's
+                # files without changing what is shared. Writing the same
+                # document again would put this copy after an edit from the
+                # other computer that it never saw, and outvote it.
+                same = db.execute(
+                    "SELECT 1 FROM connected_events WHERE actor=? AND item_id=? AND field='source' AND value=?",
+                    (self.device, key, encode(data))).fetchone()
+                if not same:
+                    update("source", data)
             old_shelves, old_pins = json.loads(old.get("shelves", "{}")), json.loads(old.get("pins", "{}"))
             for k in sorted(old_shelves.keys() | shelves.keys()):
                 if shelves.get(k) != old_shelves.get(k):

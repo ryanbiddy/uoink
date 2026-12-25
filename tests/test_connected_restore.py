@@ -1,4 +1,5 @@
 """One computer's index.db goes back to a backup. The pair keeps syncing."""
+import os
 import sqlite3
 
 import pytest
@@ -236,3 +237,97 @@ def test_a_peer_cannot_use_up_the_numbers(machines):  # noqa: F811
     with pytest.raises(LinkError) as caught:
         b.apply(a.device, page, restored=True)
     assert caught.value.code == "sync_reset" and b.search("")["total"] == 0
+
+
+LONG, SHORT, FIXED = "The longer copy", "Short", "Genuine correction"
+
+
+def texts(a, b, key=VIDEO):
+    return [service.catalog.read(key)["cues"][0]["text"] for service in (a, b)]
+
+
+def rewritten(folder):
+    """The same files written again with new times, as a retry, a shelf change or a file restore does."""
+    for path in folder.iterdir():
+        if path.is_file():
+            path.write_bytes(path.read_bytes())
+            later = path.stat().st_mtime + 7
+            os.utime(path, (later, later))
+
+
+def short_then_long(machines, linked):
+    """The second computer saved a short copy. The first one has the long one, and both show it."""
+    a, b, _ = linked
+    folder = capture(machines[1], words=SHORT)
+    b.manage("join", {"link": a.manage("invite", {"kind": "computer"})["link"], "confirm": True})
+    meet(a, b)
+    capture(machines[0], words=LONG)
+    meet(a, b)
+    assert texts(a, b) == [LONG, LONG]
+    return a, b, folder
+
+
+def test_writing_the_same_save_again_keeps_the_other_computers_copy(machines, linked):
+    a, b, folder = short_then_long(machines, linked)
+    before = b.catalog.cursor(b.catalog.device)
+    rewritten(folder)
+    assert b.sync()["indexed"] == 1
+    meet(a, b)
+    # Nothing was sent, and nothing is found to do on the next pass.
+    assert texts(a, b) == [LONG, LONG] and b.catalog.cursor(b.catalog.device) == before
+    assert b.sync()["indexed"] == 0
+    # A real change to the short copy still counts, even though it is shorter.
+    capture(machines[1], words="Trimmed on purpose")
+    meet(a, b)
+    assert texts(a, b) == ["Trimmed on purpose"] * 2
+
+
+@pytest.mark.parametrize("files_too", [False, True])
+def test_a_restore_leaves_a_save_it_did_not_change_alone(machines, linked, tmp_path, files_too):
+    a, b, folder = short_then_long(machines, linked)
+    rewritten(folder)
+    meet(a, b)
+    with sqlite3.connect(tmp_path / "backup.db") as backup:
+        machines[1].idx._conn.backup(backup)
+    backup.close()
+    capture(machines[1], OTHER, words="Saved after the backup.")
+    meet(a, b)
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    backup.backup(machines[1].idx._conn)
+    backup.close()
+    if files_too:
+        rewritten(folder)
+    run_as(b, Catalog)
+    meet(a, b)
+    meet(a, b)
+    assert texts(a, b) == [LONG, LONG]
+
+
+@pytest.mark.parametrize("before_they_meet", ["nothing", "a_note", "a_scan"])
+def test_a_save_changed_after_the_backup_is_kept_where_it_still_exists(machines, linked, tmp_path, before_they_meet):
+    a, b, folder = short_then_long(machines, linked)
+    with sqlite3.connect(tmp_path / "backup.db") as backup:
+        machines[1].idx._conn.backup(backup)
+    backup.close()
+    capture(machines[1], words=FIXED)
+    meet(a, b)
+    assert texts(a, b) == [FIXED, FIXED]
+    # The second computer goes back to its backup, files and all.
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    backup.backup(machines[1].idx._conn)
+    backup.close()
+    capture(machines[1], words=SHORT)
+    run_as(b, Catalog)
+    if before_they_meet == "a_note":
+        b.catalog.edit(VIDEO, "note", "typed after the restore")
+    elif before_they_meet == "a_scan":
+        b.catalog.refresh()
+    meet(a, b)
+    meet(a, b)
+    # The first computer keeps the correction. The restored one shows what its
+    # backup showed. Neither falls back to the short copy.
+    assert texts(a, b) == [FIXED, LONG]
+    # The next change on either computer brings them back together.
+    capture(machines[0], words="Edited again")
+    meet(a, b)
+    assert texts(a, b) == ["Edited again"] * 2
