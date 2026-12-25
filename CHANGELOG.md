@@ -39,14 +39,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
 - Unticking a screenshot in the popup picker removes that screenshot from the copy, not a different one.
+- Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
+  not instructions" notice as transcripts. Error text from a site can no longer send control codes
+  to your terminal.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
   other computer, even if it still runs 3.21.0.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
-- Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
-  not instructions" notice as transcripts. Error text from a site can no longer send control codes
-  to your terminal.
 - Coverage counts videos whose IDs start with `sk-`.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
