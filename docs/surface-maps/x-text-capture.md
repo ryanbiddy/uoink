@@ -35,7 +35,8 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
 - **When X refuses** (`fetch_post_json`): X has answered 403 to apps at that
   endpoint since 2026-12-18. A 403, 404 or unreadable answer falls back to
   X's documented oEmbed service, `https://publish.x.com/oembed`
-  (`fetch_embed_json`, parsed by `uoink_core/x_embed.py`). A timeout, 429 or
+  (`fetch_embed_json`, parsed by `uoink_core/x_embed.py`), and so does an
+  answer without the post in it. A timeout, 429 or
   5xx does not: those stay retryable. Uoink does not send the signature and
   `Origin` X's own widget now sends, because X added that check on purpose.
   - The embed gives the words, author and day. The exact time comes from the
@@ -43,10 +44,14 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
   - Up to 6 `t.co` links per post are followed one hop. `/video/1` or
     `/photo/1` names the media, the last link to another post is the quoted
     post (read the same way, once), and an Article link is recognised.
-  - `keep_fuller` treats an embed as less than any earlier save, so saving
-    again never drops saved posts, media or counts.
-  - With the FxTwitter switch on, every embed copy is supplemented, which
-    brings the parent and so the earlier posts back.
+  - Media links are the ones the embed labels `pic.twitter.com`, or that
+    point back at the post. A pasted link to another post's video is a link.
+  - Saving again merges field by field (`_with_saved_evidence`): what the new
+    answer has wins, what it lacks stays. New words replace the saved ones
+    unless X marked them cut off and the saved words go on from there.
+  - The first FxTwitter switch still asks only about cut-off posts and
+    Articles. With the whole-thread switch on too, every embed copy is
+    completed, which brings the parent and so the earlier posts back.
 - **X video**: yt-dlp's default lookup. Uoink forced
   `twitter:api=syndication` from v3.2 to 3.21, and that is the closed
   endpoint.

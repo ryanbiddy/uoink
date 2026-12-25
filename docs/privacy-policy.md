@@ -242,7 +242,8 @@ Uoink makes these outbound requests:
     for the author's thread. This second switch stays off on upgrade.
   - a post in that save that X cut short or that only links to an Article,
     when the thread lookup is off or its answer did not include that post: one request to
-    `api.fxtwitter.com/2/status/<post ID>` for that post.
+    `api.fxtwitter.com/2/status/<post ID>` for that post. With whole-thread
+    lookup on, this also covers a post that X's embed service supplied.
   - an X video you save whose post text X cut short: one request to
     `api.fxtwitter.com/2/status/<post ID>`.
   - the "Fix cut-off X posts" job in Settings, Library and export: one
