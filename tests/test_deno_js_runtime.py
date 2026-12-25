@@ -37,7 +37,7 @@ def test_ytdlp_cmd_uses_the_same_rule():
     else:
         assert "--js-runtimes" not in server.YTDLP_CMD
     # The twitter flag and interpreter stay first, so prefix checks still match.
-    assert server.YTDLP_CMD[:4] == [sys.executable, "-m", "yt_dlp", "--extractor-args"]
+    assert server.YTDLP_CMD[:5] == [sys.executable, "-P", "-m", "yt_dlp", "--extractor-args"]
 
 
 def test_ytdlp_ignores_personal_config_on_every_platform():

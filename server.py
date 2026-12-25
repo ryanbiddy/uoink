@@ -2958,7 +2958,11 @@ def _test_anthropic_key(api_key: str) -> tuple[bool, str | None, int | None]:
 # threading platform-detection through every yt-dlp call site.
 # Reference: yt-dlp's twitter:api extractor-arg, values are
 #   {legacy, syndication, graphql}.
-YTDLP_CMD = [sys.executable, "-m", "yt_dlp",
+#
+# -P keeps the folder Uoink was started in off the child's import path. An MCP
+# client or terminal can start Uoink inside any folder, and a bare -m would
+# import a yt_dlp.py found there.
+YTDLP_CMD = [sys.executable, "-P", "-m", "yt_dlp",
               "--extractor-args", "twitter:api=syndication"]
 if sys.platform == "darwin":
     YTDLP_CMD.extend(_platform.ytdlp_media_args())
@@ -7541,7 +7545,7 @@ def _run_child(executable: str, *args: str, cancel_event: threading.Event | None
             )
         return cp
 
-    if cmd[1:3] == ["-m", "yt_dlp"] and _is_youtube_ytdlp_call(cmd):
+    if "yt_dlp" in cmd[1:4] and _is_youtube_ytdlp_call(cmd):
         with _youtube_network_slot(cancel_event):
             try:
                 return run()
