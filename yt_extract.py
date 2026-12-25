@@ -808,7 +808,7 @@ def main():
     out_root.mkdir(parents=True, exist_ok=True)
 
     print("Fetching title...")
-    ytdlp = ([sys.executable, "-m", "yt_dlp", *_platform.ytdlp_media_args()]
+    ytdlp = ([sys.executable, "-P", "-m", "yt_dlp", *_platform.ytdlp_media_args()]
              if sys.platform == "darwin" else ["yt-dlp"])
     metadata = json.loads(subprocess.check_output(
         [*ytdlp, "--dump-single-json", "--skip-download", "--", url], text=True, encoding="utf-8"))

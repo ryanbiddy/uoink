@@ -249,7 +249,7 @@ keeping TorchCodec's supported ABI and checking real audio decoding. The retaine
 archive URL and SHA256 are `$FFMPEG_SHARED_URL` and `$FFMPEG_SHARED_SHA256` in
 `build.ps1`. No model download is needed for the generated-WAV decoder check.
 
-yt-dlp is invoked as `[sys.executable, "-m", "yt_dlp"]`, so the right interpreter (the embeddable) drives the right `yt_dlp` package automatically.
+yt-dlp is invoked as `[sys.executable, "-P", "-m", "yt_dlp"]`, so the right interpreter (the embeddable) drives the right `yt_dlp` package automatically.
 
 ### Dev mode output root override
 

@@ -30,6 +30,13 @@ from typing import Iterable
 
 log = logging.getLogger("uoink.platform")
 
+if sys.platform == "win32":
+    # Windows looks in the current directory before PATH when a program is
+    # started by name. An MCP client or terminal can start Uoink inside any
+    # folder, so skip that folder here and in every child: yt-dlp also starts
+    # ffmpeg and ffprobe by name.
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+
 # When we shell out (open / xdg-open / osascript / explorer / notify-send),
 # detach stdio so the child never blocks on a pipe and the parent doesn't
 # accumulate zombie file descriptors. SUBPROCESS_KW from server.py

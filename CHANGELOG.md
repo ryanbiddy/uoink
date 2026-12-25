@@ -45,6 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Coverage counts videos whose IDs start with `sk-`.
+- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
+  started it in. Files with those names in that folder are ignored.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window

@@ -496,6 +496,12 @@ Capture API validation is separate from the dashboard's link-opening policy:
 - yt-dlp resolves its own requests after admission. During those requests,
   redirect targets are not revalidated by Uoink. The same limit applies to
   subresources loaded by yt-dlp.
+- An MCP client or terminal can start Uoink inside any folder, so media tools
+  skip the automatic current-folder lookup. yt-dlp runs with Python's `-P`. On
+  Windows, `NoDefaultCurrentDirectoryInExePath` is set for Uoink and its
+  children, so `ffmpeg` and `ffprobe` come from the install's `bin` folder or
+  PATH. Uoink keeps the user's own `PATH` and `PYTHONPATH`: a `.` or an empty
+  entry there still means the current folder.
 - Playlist IDs must match ASCII `^[A-Za-z0-9_-]{2,}$`; playlist processing is capped at 10 videos.
 - Session IDs must match `^[A-Za-z0-9_-]{1,64}$`.
 - Job IDs must match `^job_[A-Za-z0-9_-]{1,96}$`.
