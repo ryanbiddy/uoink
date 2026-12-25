@@ -36,8 +36,10 @@ def test_ytdlp_cmd_uses_the_same_rule():
         assert server.YTDLP_CMD[-2:] == extra
     else:
         assert "--js-runtimes" not in server.YTDLP_CMD
-    # The twitter flag and interpreter stay first, so prefix checks still match.
-    assert server.YTDLP_CMD[:4] == [sys.executable, "-m", "yt_dlp", "--extractor-args"]
+    # The interpreter stays first, so prefix checks still match. The forced X
+    # lookup is gone: X closed that endpoint to apps on 2026-12-18.
+    assert server.YTDLP_CMD[:3] == [sys.executable, "-m", "yt_dlp"]
+    assert not any("twitter:api" in arg for arg in server.YTDLP_CMD)
 
 
 def test_ytdlp_ignores_personal_config_on_every_platform():
