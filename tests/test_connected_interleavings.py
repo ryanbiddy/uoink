@@ -8,17 +8,32 @@ what would have changed the index, and file writes go through a wrapper. There
 is no network and no waiting, so one run takes a few milliseconds.
 
 Each thread stops at every lock it takes and at every effect (a write to a
-connection, a pairing file write, an index write, a bind, a thread start). The
-scheduler lets one thread move at a time and picks which with a seeded random
-number generator, so a seed names one order of events. After every step it
-checks the two rules:
+connection, a pairing file write, an index read or write, a bind, a thread
+start). The scheduler lets one thread move at a time and picks which with a
+seeded random number generator, so a seed names one order of events. After
+every step World.check() holds the run against the two rules, clause by clause:
 
-1. Access. No library data is written to a connection after the pairing file
-   shows that its key was withdrawn or sharing paused, or after its reader
-   closed (the step in which close() stopped its requests).
-2. One reader. Readers of one profile never take turns: once a second reader
-   has done anything (a read of the index included), the first does nothing
-   more, and no thread that the first one started is still alive.
+1. Access. From the moment access is withdrawn, no library data is handed to
+   the network for a request accepted before that moment.
+   1a. Withdrawn by the owner (a device removed or replaced, a pause, a
+       disconnect): no write of library data to a connection after the step
+       in which the pairing file shows it.
+   1b. Withdrawn by closing: none after the step in which the closing reader
+       stopped its requests.
+2. One reader at work. Nothing a reader does to its shared things (the pairing
+   file, the index, the port, an answer) happens after another reader of the
+   same profile has started on them.
+   2a. Readers never take turns: once a second reader has written the pairing
+       file, read or written the index, taken the port or written to a
+       connection, the first does none of those again.
+   2b. Work that could still do so is counted, and the next reader waits for
+       it: at the moment a reader does any of those things, no thread another
+       reader started is alive, and no owner call is still inside another
+       reader. A thread given up by an interrupted start, which does nothing
+       when it runs, is not work. If it did anything, 2a would catch it.
+
+The rules are about work, not thread objects. A thread that has finished its
+work and is on its way out is nobody's concern here.
 
 It also checks that nothing gets stuck: every close() returns within a fixed
 number of its own steps, no thread waits for ever, no thread of the reader
@@ -26,6 +41,9 @@ ends with an error, the dashboard is never given an answer it should not get,
 and at the end, whatever was made to fail on the way (a thread that would not
 start, a start that was interrupted, a busy port, a full disk, a listener that
 would not close), a new reader can open the profile.
+
+What it does not model: a socket that cannot be shut and still takes writes,
+an exception raised between two arbitrary lines, two processes.
 
 Run more with UOINK_INTERLEAVINGS=<count> and start elsewhere with
 UOINK_INTERLEAVING_SEED=<number>. A failure prints the seed and its steps.
@@ -54,7 +72,7 @@ PEER = "https://two.private.ts.net:8443"
 PORT = 5386
 MARK = b"lighthouse"
 MAIN = object()  # The test's own thread, which sets a world up before anything runs.
-READER_THREADS = ("Private library", "Private reader", "Library sync")
+READER_THREADS = ("Private library", "Private reader", "Library sync", "Library DNS")
 # Only the main thread is ever interrupted, and it starts these two.
 INTERRUPTED_STARTS = ("Private library", "Library sync")
 CLOSE_BUDGET = 400  # More of its own steps than any close() can need. See World._closing.
@@ -70,6 +88,10 @@ def _digest(token):
 
 class Broken(AssertionError):
     pass
+
+
+class MadeUp(RuntimeError):
+    """Made up by the harness: a thread could not be started."""
 
 
 class Interrupted(KeyboardInterrupt):
@@ -148,17 +170,24 @@ class Task:
     def __init__(self, sched, run, name):
         self.sched, self.run, self.name = sched, run, name
         self.at, self.needs, self.started, self.done, self.error = "start", None, False, False, None
-        self.reader, self.moves, self.weight, self.idle = None, 0, 1.0, False
+        self.reader, self.moves, self.weight, self.idle, self.given_up = None, 0, 1.0, False, False
 
     def start(self):
         world = self.sched.world
         if self.name in READER_THREADS and world.fails("thread " + self.name):
             self.sched.tasks.remove(self)
-            raise RuntimeError("can't start new thread")
+            raise MadeUp("can't start new thread")
         self.started = True
         with self.sched.cv:
             threading.Thread(target=self._body, name=self.name, daemon=True).start()
         if self.name in INTERRUPTED_STARTS and world.fails("interrupted start of " + self.name):
+            if self.sched.rng.random() < 0.5:
+                # The new thread may get to run before its starter learns of the interruption.
+                self.sched.point("the starter is interrupted")
+            # If it has not run a line by now, its starter gives it up, and it
+            # will do nothing when it runs. If it has, it is at work and counted.
+            self.given_up = not self.moves
+            world.counts["interrupted start: the thread %s" % ("was given up" if self.given_up else "ran first")] += 1
             raise Interrupted()
 
     def _body(self):
@@ -322,7 +351,11 @@ class Listener(connected._Listener):
                 request = self.inbox.pop(0)
                 try:
                     self.process_request(request, ("device", 0))
-                except Exception:
+                except MadeUp:
+                    self.shutdown_request(request)  # No thread for it. The real server closes it too.
+                except Exception as error:
+                    # The real server would print this and carry on. Here it fails the run.
+                    self.world.errors.append(("serve thread", repr(error)))
                     self.shutdown_request(request)
         self.finished = True
 
@@ -458,6 +491,7 @@ class World:
         self.withdrawn, self.closed, self.counts = [], {}, collections.Counter()
         self.file_step, self.fail_rate, self.checked, self.spawning = 0, 0.0, 0, None
         self.local = threading.local()  # Which reader each thread is working for, in its own words.
+        self.inside = {}  # thread -> the readers it is inside a call of, and how deep
         self.phones, self.computer = ["P" * 43], "C" * 43
         # Sometimes the other computer has not used its key yet, so its first
         # request makes a handler thread write the pairing file. Sometimes
@@ -488,10 +522,12 @@ class World:
         patch(connected, "_Listener", Listener)
         patch(connected, "storage", Storage(self, connected.storage))
         patch(connected, "Catalog", Catalogs(self))
-        patch(connected, "_PROFILES", {})
+        patch(connected, "_HOLDERS", [])
         patch(Service, "_save", self._watched(Service._save, "writer"))
         patch(Service, "_start", self._watched(Service._start, "starting"))
         patch(Service, "manage", self._watched(Service.manage, "managing"))
+        for name in ("_manage", "_boot", "_sync"):  # Where a calling thread is at work for a reader.
+            patch(Service, name, self._inside(getattr(Service, name)))
         patch(Service, "_cut", self._stopping(Service._cut))
         patch(Service, "close", self._closing(Service.close))
         patch(workbench, "_lock", Lock(self.sched, "workbench"))
@@ -519,6 +555,17 @@ class World:
             finally:
                 setattr(self.local, attribute, before)
         return watched
+
+    def _inside(self, method):
+        """Count the calling thread as at work for this reader while it is in `method`."""
+        def inside(service, *args, **kwargs):
+            at_work = self.inside.setdefault(self.sched.me(), collections.Counter())
+            at_work[service] += 1
+            try:
+                return method(service, *args, **kwargs)
+            finally:
+                at_work[service] -= 1
+        return inside
 
     def doing(self, attribute):
         return getattr(self.local, attribute, None)
@@ -647,7 +694,7 @@ class World:
             self.counts["close raised, made to fail"] += 1
 
     def check(self):
-        """The two rules, after every step."""
+        """The two rules, after every step. The clauses are in the module's first lines."""
         now = self._file()
         if now != self.shown:
             before, self.shown = self.shown, now
@@ -661,26 +708,32 @@ class World:
                 if MARK not in part:
                     continue
                 closed = self.closed.get(conn.reader)
-                if closed is not None and step > closed:
+                if closed is not None and step > closed:  # 1b
                     raise Broken("library data was written at step %d, after its reader closed at step %d"
                                  % (step, closed))
-                for when, dead, everyone in self.withdrawn:
+                for when, dead, everyone in self.withdrawn:  # 1a
                     if when < step and (_digest(conn.token) in dead or everyone and conn.arrived <= when):
                         raise Broken("library data was written at step %d, after access was withdrawn at step %d"
                                      % (step, when))
-        order = []
+        order = []  # 2a
         for step, reader, kind in self.done:
             if not order or order[-1] is not reader:
                 if reader in order:
                     raise Broken("reader %d did something (%s, step %d) after reader %d had started"
                                  % (reader.number, kind, step, order[-1].number))
                 order.append(reader)
-        if len(self.done) > self.checked:
+        if len(self.done) > self.checked:  # 2b
             step, reader, kind = self.done[-1]
             for task in self.sched.tasks:
-                if task.is_alive() and task.reader not in (None, reader):
+                if not task.is_alive() or task.given_up:
+                    continue
+                if task.reader not in (None, reader):
                     raise Broken("reader %d did something (%s, step %d) while a thread of reader %d (%s) was alive"
                                  % (reader.number, kind, step, task.reader.number, task.name))
+                for other, depth in self.inside.get(task, {}).items():
+                    if depth and other is not reader:
+                        raise Broken("reader %d did something (%s, step %d) while %s was still inside reader %d"
+                                     % (reader.number, kind, step, task.name, other.number))
             self.checked = len(self.done)
 
 

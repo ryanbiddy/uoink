@@ -144,17 +144,6 @@ Uoink data folder. Uoink can't import that file yet. It then removes every
 connected copy on this computer and forgets both pairings. If the file can't
 be written, the pairing stays paused and nothing is removed.
 
-Uoink runs one private reader for a library at a time. When a reader closes
-(Uoink quits, or the reader could not start), nothing more is sent from that
-moment. Two things are not promised at that same moment. Port 5386 may still
-be in use for a short while, and a change you had already asked for, such as a
-note, may still finish. A request that was running gets time to end. That is
-usually at once. A wait on a device that has stopped responding ends after 12
-seconds. Until the last one has ended, Uoink doesn't open another reader for
-that library. The dashboard says the library is still open elsewhere in Uoink,
-or that it is restarting, and to try again. Nothing is lost. Try again after a
-moment.
-
 Disconnect doesn't reach the other devices. The other computer keeps its copies
 until you disconnect there too. Before it can pair with a different computer,
 it has to disconnect.
@@ -195,6 +184,39 @@ replaces a later version the other computer had read from it.
 - A phone asks for each save directly, so it doesn't have a position to correct.
   If you open a kept save that the restored computer no longer has, the phone
   removes its offline copy.
+
+## What the reader promises
+
+Two things hold whenever access changes, however busy Uoink is at that moment.
+
+1. **Nothing more is sent.** From the moment you remove or replace a device,
+   pause, disconnect or quit, Uoink hands no library data to the network for a
+   request that was already under way. A request still waiting is refused. An
+   answer being sent is cut off.
+2. **One reader at work.** Uoink runs one private reader for a library at a
+   time. Nothing a reader does to the things it shares (the pairing file, the
+   library index, port 5386, an answer to a device) happens after another
+   reader of the same library has started on them. Work that could still do
+   so is counted, and the next reader waits for the count.
+
+What this does not cover:
+
+- A part of an answer that the system had already taken for sending can still
+  arrive. Answers leave in pieces of 64 KB, so that is at most the piece on its
+  way and what the system holds.
+- A request that was running when a reader closes gets time to end. That is
+  usually at once. On Windows a wait on a device that has stopped responding
+  ends after 12 seconds. Until then Uoink doesn't open another reader for that
+  library. The dashboard says the library is still open elsewhere in Uoink, or
+  that it is restarting, and to try again. Port 5386 may still be in use for
+  that long, and a change you had already asked for, such as a note, may still
+  finish. Nothing is lost.
+- Two copies of Uoink running on the same data folder are not kept apart.
+- If Uoink is interrupted at the instant a reader is starting (Ctrl+C in a run
+  from source), the reader can be left half started. Restart Uoink.
+- For developers: two `Service` objects are one library when they share an
+  index object or a folder. Two built by hand under different spellings of a
+  folder that does not exist yet are not recognised as one.
 
 ## When something fails
 

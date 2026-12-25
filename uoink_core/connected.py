@@ -107,9 +107,12 @@ def _resolve(host, port):
 _DNS = threading.BoundedSemaphore(3)
 _ASKING = threading.local()  # The lease of the reader that the calling thread is asking another computer for.
 
-# One reader per profile, where "a reader" is every thread working for it.
-# Each Service has a lease. _PROFILES says which lease holds each profile.
-_PROFILES = {}
+# One reader at work for a profile. Nothing a reader does to its shared things
+# (the pairing file, the index, the port, an answer) happens after another
+# reader of the same profile has started on them. Each Service has a lease
+# that counts the threads which can still do such work. _HOLDERS lists the
+# leases that have a profile now, oldest first, at most one for each profile.
+_HOLDERS = []
 _PROFILES_LOCK = threading.Lock()
 _event, _clock, _nap = threading.Event, time.monotonic, lambda: time.sleep(0.01)
 
@@ -118,19 +121,8 @@ def _thread(run, name):
     return threading.Thread(target=run, name=name, daemon=True)
 
 
-def _profile(root):
-    """One name for a profile folder, however the path to it is spelled."""
-    try:
-        folder = os.stat(root)
-        if folder.st_ino:
-            return folder.st_dev, folder.st_ino
-    except OSError:
-        pass
-    return os.path.normcase(os.path.realpath(root))
-
-
 class _Lease:
-    """Counts the threads working for one reader.
+    """Counts the threads at work for one reader.
 
     A thread enters before it does anything for the reader and leaves when it
     is done. A thread the reader starts is counted by the thread that starts
@@ -138,16 +130,51 @@ class _Lease:
     enters, so the count only falls. The profile belongs to a lease until it
     is sealed and its count is zero, and no other reader's thread can enter
     before then. So nothing a reader does can land beside another reader.
+
+    The count is of work, not of thread objects. A thread that has left is on
+    its way out and does nothing more. A thread whose start was interrupted
+    is given up by its starter and does nothing if it runs.
+
+    Limits. This is one process: two Uoink processes on one folder are not
+    kept apart. An exception raised between two arbitrary lines here (only an
+    interrupt of the main thread can do that) can leave a place or a listener
+    behind until Uoink restarts. Two readers built by hand under different
+    spellings of a folder that does not exist yet, with different indexes,
+    are not seen as one profile.
     """
 
-    def __init__(self, profile):
-        self.profile, self.count, self.sealed = profile, 0, False
+    def __init__(self, root, index=None):
+        self.root, self.index, self.count, self.sealed = root, index, 0, False
+        self.path = os.path.normcase(os.path.realpath(root))
+
+    def _same(self, other):
+        """Both are for one profile: the same index, or the same folder.
+
+        Asked each time and never kept. A folder that could not be looked at
+        a moment ago may be there now, and a path can be spelled many ways."""
+        if self.index is not None and self.index is other.index or self.path == other.path:
+            return True
+        try:
+            return os.path.samefile(self.root, other.root)
+        except OSError:
+            return False
+
+    def _holder(self):
+        """The lease that has this profile now, if any. Call with _PROFILES_LOCK held."""
+        for lease in _HOLDERS:
+            if lease is self or self._same(lease):
+                return lease
+        return None
 
     def _holds(self):
         """Take the profile if it is free. Call with _PROFILES_LOCK held."""
-        holder = _PROFILES.get(self.profile)
-        if holder is None or holder.sealed and not holder.count:
-            _PROFILES[self.profile] = holder = self
+        holder = self._holder()
+        if holder is not self and (holder is None or holder.sealed and not holder.count):
+            for gone in (holder, self):
+                if gone in _HOLDERS:
+                    _HOLDERS.remove(gone)
+            _HOLDERS.append(self)
+            holder = self
         return holder is self
 
     def enter(self, wait=None):
@@ -162,7 +189,7 @@ class _Lease:
                 if self._holds():
                     self.count += 1
                     return True
-                if not _PROFILES[self.profile].sealed:
+                if not self._holder().sealed:
                     return False
             until = _clock() + (_SETTLE if wait is None else wait) if until is None else until
             if _clock() >= until:
@@ -172,8 +199,8 @@ class _Lease:
     def leave(self):
         with _PROFILES_LOCK:
             self.count -= 1
-            if self.sealed and not self.count and _PROFILES.get(self.profile) is self:
-                del _PROFILES[self.profile]
+            if self.sealed and not self.count and self in _HOLDERS:
+                _HOLDERS.remove(self)
 
     def spawn(self, target, *args, name):
         """Start a thread that is already counted. Call from a thread that has
@@ -458,7 +485,7 @@ class Service:
         self._stop = _event()
         self._closed = False
         self._listener = self._worker = None
-        self._lease = _Lease(_profile(root))
+        self._lease = _Lease(root, idx)
         # A reader that could not get the profile only shows what the pairing
         # file says. It reads the file again before it acts on anything.
         self._passive, self._restored = False, False

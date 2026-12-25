@@ -423,6 +423,44 @@ def test_another_spelling_of_the_folder_is_the_same_profile(spelling, machines, 
         again.close()
 
 
+@pytest.mark.parametrize("trouble", ["the folder is not there yet", "the folder cannot be looked at for a moment",
+                                     "it cannot be looked at, and the second reader spells it differently"])
+def test_a_profile_is_the_same_profile_whenever_it_is_asked(trouble, machines, tmp_path, monkeypatch):
+    """What a profile is, is asked each time and never kept from an earlier
+    look. A first look that fails must not make two profiles of one folder."""
+    m = machines[0]
+    root, other, stat, failed = m.root, m.root, connected.os.stat, []
+    if trouble == "the folder is not there yet":
+        root = other = tmp_path / "later"
+    elif "spells it differently" in trouble:
+        other = m.root / "output" / ".."
+        assert str(other) != str(root) and other.samefile(root)
+
+    def once(path, *args, **kwargs):
+        if str(path) == str(root) and not failed:
+            failed.append(path)
+            raise OSError("The drive is not ready.")
+        return stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        if trouble != "the folder is not there yet":
+            broken.setattr(connected.os, "stat", once)
+        # Not even the same index object as the second reader.
+        first = Service(None if root is not m.root else m.idx, root, m.roots, port=0, auto=False)
+    again = None
+    try:
+        root.mkdir(exist_ok=True)
+        first.boot()
+        assert not first._passive
+        again = Service(None, other, m.roots, port=0, auto=False)
+        again.boot()
+        assert again._passive and again.port is None
+    finally:
+        if again:
+            again.close()
+        first.close()
+
+
 def test_a_name_lookup_counts_as_the_reader_until_the_resolver_returns(machines, linked, monkeypatch):
     monkeypatch.setattr(connected, "_SETTLE", 0.2)
     a, _, proxy = linked
