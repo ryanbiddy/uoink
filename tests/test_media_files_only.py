@@ -62,7 +62,8 @@ def episode(tmp_path, monkeypatch):
            "status": podcasts.EPISODE_STATUS_QUEUED}
     monkeypatch.setattr(podcasts, "get_episode", lambda *a: row)
     monkeypatch.setattr(podcasts, "get_feed", lambda *a: {"id": 1, "title": "Show"})
-    monkeypatch.setattr(podcasts, "_record_audio_result", lambda *a, **k: None)
+    recorded = []
+    monkeypatch.setattr(podcasts, "_record_audio_result", lambda *a, **k: recorded.append(k))
     monkeypatch.setattr(_platform, "media_capability", lambda: {"available": True})
     downloader = tmp_path / "downloader.py"
     downloader.write_text("import shutil, sys\n"
@@ -74,6 +75,7 @@ def episode(tmp_path, monkeypatch):
     def serve(path, **options):
         return podcasts.download_episode_audio(None, 1, **options, data_root=tmp_path / "library", resolve_url=lambda url, **_: url,
                                                ytdlp_cmd=[sys.executable, str(downloader), str(path)])
+    serve.recorded = recorded
     return serve
 
 
@@ -86,7 +88,9 @@ def test_a_feed_cannot_serve_a_manifest_as_an_episode(episode, tmp_path):
 
 COVER = ("-f", "lavfi", "-i", "color=size=32x32:duration=1:rate=1", "-map", "0", "-map", "1",
          "-c:v", "mjpeg", "-disposition:v", "attached_pic")
-TWO_TRACKS = ("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:duration=1", "-map", "0", "-map", "1", "-t", "1")
+# The second track is the default one, and the only one in stereo.
+TWO_TRACKS = ("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:duration=1", "-map", "0", "-map", "1", "-t", "1",
+              "-disposition:a:0", "0", "-disposition:a:1", "default")
 
 
 @pytest.mark.skipif(not shutil.which("ffprobe"), reason="needs ffmpeg")
@@ -103,30 +107,51 @@ def test_episodes_are_saved_in_the_library_format(episode, tmp_path, monkeypatch
     assert saved["ok"], saved
     path = Path(saved["local_path"])
     found = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
-                            "stream=codec_name:format=format_name", "-of", "csv=p=0", str(path)],
+                            "stream=codec_name,channels:format=format_name", "-of", "csv=p=0", str(path)],
                            capture_output=True, text=True).stdout.split()
-    assert (path.suffix, found) == {"mp3": (".mp3", ["mp3", "mp3"]), "wav": (".wav", ["pcm_s16le", "wav"])}[library]
+    channels = 2 if options is TWO_TRACKS else 1
+    assert (path.suffix, found) == {"mp3": (".mp3", [f"mp3,{channels}", "mp3"]),
+                                    "wav": (".wav", [f"pcm_s16le,{channels}", "wav"])}[library]
     if name in ("cover.mp3", "episode.mp3", "episode.wav") and name.endswith(library):
         assert path.read_bytes() == source.read_bytes()  # already right, so not encoded again
 
 
-def test_the_download_and_the_conversion_share_one_time_limit(episode, monkeypatch):
+def fake_tools(monkeypatch, *, seconds, download=b"audio", converted=b"audio"):
+    """Commands that write what a tool would and move the clock. Returns the time limit of each."""
     clock, limits = [1000.0], []
 
-    def slow(command, *, timeout, **_):
+    def run(command, *, timeout, **_):
         limits.append(timeout)
-        clock[0] += 40
-        if timeout < 40:
+        clock[0] += seconds
+        if timeout < seconds:
             raise subprocess.TimeoutExpired(command, timeout)
         if "-o" in command:
-            Path(command[command.index("-o") + 1].replace("%(ext)s", "m4a")).write_bytes(b"audio")
+            if download is not None:
+                Path(command[command.index("-o") + 1].replace("%(ext)s", "m4a")).write_bytes(download)
+        elif "-i" in command:
+            Path(command[-1]).write_bytes(converted)
         return subprocess.CompletedProcess(
             command, 0, '{"streams": [{"codec_name": "aac"}], "format": {"format_name": "mov"}}', "")
     monkeypatch.setattr(podcasts.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(podcasts.subprocess, "run", slow)
-    monkeypatch.setattr("uoink_processes.run_owned", slow)
+    monkeypatch.setattr(podcasts.subprocess, "run", run)
+    monkeypatch.setattr("uoink_processes.run_owned", run)
+    return limits
+
+
+@pytest.mark.parametrize("seconds,limits", [(40, [100, 60, 20]), (50, [100, 50])])
+def test_the_download_and_the_conversion_share_one_time_limit(episode, monkeypatch, seconds, limits):
+    started = fake_tools(monkeypatch, seconds=seconds)
     assert episode("unused.m4a", timeout_sec=100)["error"] == "timeout"
-    assert limits == [100, 60, 20]
+    assert started == limits  # nothing starts once the time is used up
+    assert episode.recorded[-1]["status"] == podcasts.EPISODE_STATUS_NEW
+
+
+@pytest.mark.parametrize("files", [{"download": None}, {"download": b""}, {"converted": b""}])
+def test_a_missing_or_empty_recording_can_be_retried(episode, monkeypatch, files):
+    fake_tools(monkeypatch, seconds=1, **files)
+    assert episode("unused.m4a")["error"] == "output file missing"
+    assert {key: episode.recorded[-1][key] for key in ("error", "status", "local_path")} == {
+        "error": "output file missing post-download", "status": podcasts.EPISODE_STATUS_NEW, "local_path": None}
 
 
 def test_every_command_that_reads_downloaded_media_sets_the_limit():

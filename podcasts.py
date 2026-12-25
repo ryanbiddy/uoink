@@ -2386,8 +2386,8 @@ def download_episode_audio(idx, episode_id: int, *,
                                         ytdlp_cmd, timeout_sec, resolve_url, podcast_storage(data_root))
 
 
-def _as_library_audio(staging: Path, suffix: str, run) -> Path:
-    """Convert a finished download to the library's audio format.
+def _as_library_audio(staging: Path, suffix: str, run) -> Path | None:
+    """Convert a finished download to the library's audio format, or return None if there is none.
 
     Uoink does this instead of yt-dlp's --extract-audio, which lets ffprobe open
     whatever a feed served under an audio name. See _platform.MEDIA_FILES_ONLY."""
@@ -2396,7 +2396,7 @@ def _as_library_audio(staging: Path, suffix: str, run) -> Path:
     downloads = [path for path in staging.glob("audio.*") if path.is_file() and path.stat().st_size
                  and path.suffix != ".ytdl" and ".part" not in path.name]
     if len(downloads) != 1:
-        raise ValueError("output file missing")
+        return None
     download, = downloads
     probe = run([_platform.media_binary("ffprobe"), "-v", "error", *_platform.MEDIA_FILES_ONLY,
                  "-select_streams", "a", "-show_entries", "stream=codec_name:format=format_name",
@@ -2416,7 +2416,7 @@ def _as_library_audio(staging: Path, suffix: str, run) -> Path:
     converted = staging / f"converted{suffix}"
     done = run([_platform.media_binary("ffmpeg"), "-nostdin", "-v", "error", "-y", *_platform.MEDIA_FILES_ONLY,
                 "-i", str(download), "-vn", "-c:a", *encode, str(converted)])
-    if done.returncode or not converted.is_file():
+    if done.returncode:
         raise ValueError("Couldn't convert the recording: " + (done.stderr or "ffmpeg failed").strip()[-400:])
     return converted
 
@@ -2491,8 +2491,10 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
 
     def run(command):
         # The download and the conversion share one time limit.
-        return start(command, capture_output=True, text=True, check=False,
-                     timeout=max(0.1, deadline - time.monotonic()),
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(command, timeout_sec)
+        return start(command, capture_output=True, text=True, check=False, timeout=left,
                      **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
 
     try:
@@ -2516,6 +2518,13 @@ def _download_audio_file(idx, episode_id, episode, out_path, staging, ytdlp_cmd,
                               size_bytes=None, error=err,
                               status=EPISODE_STATUS_NEW)
         return {"ok": False, "episode_id": episode_id, "error": err}
+    if completed is None or not completed.is_file() or completed.stat().st_size == 0:
+        _record_audio_result(idx, episode_id, local_path=None,
+                              size_bytes=None,
+                              error="output file missing post-download",
+                              status=EPISODE_STATUS_NEW)
+        return {"ok": False, "episode_id": episode_id,
+                "error": "output file missing"}
     try:
         with open_regular(staging, completed, binary=True) as audio, atomic_output(out_path, root=root) as output:
             shutil.copyfileobj(audio, output)
