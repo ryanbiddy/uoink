@@ -32,7 +32,7 @@ Uoink is a free app for people who learn from YouTube videos and podcasts. You g
 - Very long video titles no longer break a save on Windows.
 - An AI app you connect before your first save sees an empty library, not an error.
 - Right-click **Paste** works in Uoink's own windows on Windows.
-- Paired computers keep syncing after you restore an older library on one of them. You can remove a paired phone while sharing is paused.
+- You can remove a paired phone while sharing is paused.
 
 Two fixes are in the browser button: unticking a screenshot now removes the one you unticked, and sending your Reddit saves no longer adds threads that a saved post only links to. The button that comes with this app has both. The Chrome Web Store copy is still 3.21.0 and gets them in its next update.
 
@@ -46,8 +46,7 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 ## Known issues
 
 - **Captions that stop early can still count as complete.** You get the warning above, but a search result or `uoink has --complete` can still call that save complete. Check the last timestamp before you rely on it.
-- **Restoring an older library on one of two paired computers.** If you changed a note on that computer after the backup was made, it goes back to the older note and the other computer keeps the newer one. Neither one warns you. To fix it, type the note you want on either computer and both will show it. This problem was already in 3.21.0. New in this version: a transcript, shelf or pin change made in the last minute or two before the backup can replace a later one on the other computer. Let both computers finish an update before you make a backup.
-- **Changes made after a restore on 3.21.0** may never have reached the other computer, and updating doesn't send them. Make the change again. Don't disconnect to fix it, because that removes the connected notes on both computers.
+- **Restoring an older library on one of two paired computers** can stop the two from updating each other, sometimes without a warning. Pair them again after a restore. Copy the notes you added in the connected library first, because disconnecting removes them. [The steps are here](https://github.com/ryanbiddy/uoink/blob/v3.22.0/docs/connected-library.md#restoring-a-backup). 3.21.0 has the same problem.
 - **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
 - **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.

@@ -70,11 +70,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
   not instructions" notice as transcripts. Error text from a site can no longer send control codes
   to your terminal.
-- Paired computers keep syncing after one restores an older `index.db`. New edits reach the
-  other computer, even if it still runs 3.21.0. If you had changed a note on the restored
-  computer after the backup, the other computer keeps the newer version and the restored one
-  shows the older version, as in 3.21.0. See
-  [Restoring a backup](docs/connected-library.md#restoring-a-backup).
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
@@ -112,6 +107,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   writing. The connected library's documents and choice between copies are unchanged.
 - Videos of about an hour or more open in the Reader with their screenshots.
   They fell back to raw text because their details file was over a 2 MB limit.
+
+### Known issue
+
+- If you put an older `index.db` back on one of two paired computers, they can stop updating
+  each other until you pair them again. 3.21.0 does the same. See
+  [Restoring a backup](docs/connected-library.md#restoring-a-backup).
 
 ### For contributors
 
