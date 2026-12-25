@@ -26,7 +26,7 @@ import _platform
 
 import index
 import source_subscriptions
-from test_unique_capture_folders import ROOT, URL_A, _load, _metadata, _snapshot, capture
+from test_unique_capture_folders import ROOT, URL_A, _load, _source_tree, _metadata, _snapshot, capture
 from test_staged_refresh import refresh, _published_snapshot
 
 
@@ -42,7 +42,7 @@ def offline(monkeypatch):
 
 
 def _load_cancelled(scope):
-    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8-sig"))
+    tree = _source_tree(ROOT / "server.py")
     node = next(n for n in tree.body if isinstance(n, ast.ClassDef)
                 and n.name == "PlaylistJobCancelled")
     exec(compile(ast.Module(body=[node], type_ignores=[]), "server.py", "exec"), scope)
