@@ -427,7 +427,8 @@ Return shape:
 `completeness` and `missing` describe the saved item with the same values as
 single-save results: `complete`, `partial`, `empty` or `unknown`, and gaps
 such as `transcript`, `body`, `thread` or `video`. `unknown` with an empty
-`missing` list means the index can't judge an older save.
+`missing` list means that a video's captions may stop early (often with a
+`caption_coverage` note), or that the index can't judge an older save.
 `search_uoinks`, `search_clips`, `search_library`, `find_mentions` and
 `query_by_facets` add the same pair to every hit. If a semantic search
 uses an older running helper that omits these fields, the new client keeps
@@ -2104,8 +2105,8 @@ limit matches to one shelf. For example, call `uoink_has` with these arguments.
 key, whether it was saved, and the matching items. Each item reports
 `completeness` and `missing`. A link has `complete: true` when any match
 is complete, `false` when none is complete and one is `partial` or `empty`,
-and `null` only when every match is `unknown` (an older save the index can't
-judge). Pass `complete_only: true` to
+and `null` only when every match is `unknown` (captions that may stop early,
+or an older save the index can't judge). Pass `complete_only: true` to
 count `false` links as missing. Add `strict: true` to count `null` links as
 missing too. The link's `saved` field still records whether any item matched.
 The summary's `checked` is `saved` plus `missing`. Its `partial` counts saved

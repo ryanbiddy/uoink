@@ -78,8 +78,8 @@ requested URL and the search hit names `rfscVS0vtbw` with end time 16012.
 ## Check the words through the last cue
 
 Compare the saved JSON with a separate download of this course's English
-track. A `complete` flag alone can miss a cutoff. This comparison is specific
-to this track. Silence in another video can be legitimate.
+track. A `complete` flag says the captions run to the last minute, not that
+every line is there. This comparison is specific to this track.
 
 ```powershell
 python -m yt_dlp --ignore-config --skip-download --write-subs --sub-langs en --sub-format vtt -o "$root/source.%(ext)s" $url
@@ -114,12 +114,13 @@ the example.
 
 ## Known failing or unverified
 
-- **False completion reproduced on `034d5108`.** An offline downloader
-  fixture returned success with four cues ending at 39 seconds for a
-  1,800-second source. Re-adding gave `already_saved` and `queue retry 1`
-  returned `changed: 0`. After a direct light save, `has --complete` exited
-  0 with `completeness: complete` and `missing: []`. The saved JSON and
-  search still ended at 39 seconds.
+- Four cues ending at 39 seconds of a 1,800-second source read `complete` on
+  `034d5108`. They now read `unknown` with a `caption_coverage` note. `has
+  --complete` still exits 0 and `has --strict` exits 3. A cut download is
+  repaired only if the second request returns more of the track. A tail under
+  a minute can still read `complete`, and so can a save that is only on another
+  connected computer. See `tests/test_caption_tail_pair.py` and
+  `tests/test_caption_tail_rule.py`.
 - At `034d5108`, `python uoink_cli.py capture https://x.com/SpaceX/status/2108825295310475381 --full --shelf Flight`
   exited 1 with `ok: false`, `code: fetch_failed`, `X returned HTTP 403.`
   The shelf lookup returned `saved: false`, `items: []`. The post fetch

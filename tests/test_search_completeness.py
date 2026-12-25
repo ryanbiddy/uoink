@@ -27,7 +27,7 @@ def library(tmp_path, monkeypatch):
             ("partial", "video", {"has_transcript_words": False, "has_supporting_content": True}),
             ("thread", "x_thread", {"has_body": True, "cut_off_reason": "later_posts"}),
             ("page", "page", {"has_body": False}),
-            ("legacy", "video", {}),
+            ("legacy", "video", {"duration_seconds": 4}),
             ("unknown", "video", {}),
         ):
             corpus = tmp_path / f"{vid}.md"

@@ -101,6 +101,7 @@ def seed_yoink_item(
     clips: list[dict[str, Any]] | None = None,
     yoinked_at: str = "2026-09-08T01:00:00",
     deleted_at: str | None = None,
+    duration_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Seed a single item into the index and write its corpus file."""
     # The corpus file name is a hash of the identity so that a hostile video_id (path
@@ -114,6 +115,8 @@ def seed_yoink_item(
         meta["url"] = url
     else:
         meta["url"] = f"https://example.com/watch?v={video_id}"
+    if duration_seconds is not None:
+        meta["duration_seconds"] = duration_seconds
 
     item_row = {
         "video_id": video_id,

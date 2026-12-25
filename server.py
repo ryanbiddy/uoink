@@ -6141,25 +6141,25 @@ def _saved_coverage(*, row=None, url=None) -> dict:
 
 
 def _run_caption_coverage_backfill_tick(after_video_id: str = "") -> dict:
-    """Judge older long saves the index never checked, 25 rows / 32 MB per tick.
+    """Judge older saves the index never checked, 25 rows / 32 MB per tick.
 
-    A row saved before caption coverage existed has no caption_coverage key.
-    Each sidecar is read once and the fact stored (null when the captions
-    cover the media or the words aren't captions), so a restart skips it.
+    A row saved before caption coverage existed has no caption_coverage key,
+    and an older rule stored null. Each sidecar is read once and the fact
+    stored ("whole", or why the words may stop early), so a restart skips it.
     No file is written and nothing is fetched. A sidecar that can't be read
     or judged is left unchecked and the scan moves on.
     """
-    from library_lookup import video_capture_facts
+    from library_lookup import _INDEXED_WORDS, video_capture_facts
     idx = _get_index()
     with idx.read_snapshot() as db:
         rows = [dict(r) for r in db.execute(
-            "SELECT video_id, sidecar_path, yoinked_at FROM yoinks WHERE deleted_at IS NULL AND video_id > ? "
+            "SELECT video_id, sidecar_path, yoinked_at FROM yoinks y WHERE deleted_at IS NULL AND video_id > ? "
             "AND sidecar_path IS NOT NULL AND sidecar_path != '' AND json_valid(metadata_json) "
-            "AND json_type(metadata_json, '$.caption_coverage') IS NULL "
-            "AND CAST(json_extract(metadata_json, '$.duration_seconds') AS REAL) >= ? "
-            "AND coalesce(source_type, 'video') IN ('video', 'short_video', 'episode') "
-            "ORDER BY video_id LIMIT ?",
-            (after_video_id, transcript_review.COVERAGE_MIN_SECONDS, _COVERAGE_BACKFILL_ROWS))]
+            "AND json_extract(metadata_json, '$.caption_coverage') IS NULL "
+            "AND (coalesce(source_type, 'video') IN ('video', 'short_video', 'episode') "
+            "AND coalesce(json_extract(metadata_json, '$.has_transcript_words'), 1) "
+            f"OR {_INDEXED_WORDS}) ORDER BY video_id LIMIT ?",
+            (after_video_id, _COVERAGE_BACKFILL_ROWS))]
     result = {"after_video_id": after_video_id, "scanned": 0, "updated": 0,
               "bytes_read": 0, "complete": not rows}
     for row in rows:
@@ -6192,7 +6192,7 @@ def _run_caption_coverage_backfill_tick(after_video_id: str = "") -> dict:
                     raise ValueError("sidecar changed size while it was read")
                 sidecar = json.loads(b"".join(chunks))
                 if isinstance(sidecar, dict) and str(sidecar.get("video_id") or row["video_id"]) == row["video_id"]:
-                    fact = video_capture_facts(sidecar).get("caption_coverage")
+                    fact = video_capture_facts(sidecar).get("caption_coverage", _NO_FACT)
         except Exception:  # noqa: BLE001 - one bad sidecar never stops the scan
             log.warning("caption coverage: could not judge %s", row["video_id"])
         if fact is not _NO_FACT:
@@ -6200,7 +6200,7 @@ def _run_caption_coverage_backfill_tick(after_video_id: str = "") -> dict:
                 current = conn.execute(
                     "SELECT metadata_json FROM yoinks WHERE video_id=? AND deleted_at IS NULL AND sidecar_path IS ? "
                     "AND yoinked_at IS ? AND json_valid(metadata_json) "
-                    "AND json_type(metadata_json, '$.caption_coverage') IS NULL",
+                    "AND json_extract(metadata_json, '$.caption_coverage') IS NULL",
                     (row["video_id"], row["sidecar_path"], row["yoinked_at"])).fetchone()
                 stored = transcript_review.with_coverage_fact(current[0], fact) if current else None
                 if stored is not None:
@@ -9943,6 +9943,43 @@ def _light_comments(metadata, url=None, cancel_event=None, captions_reason=None)
     return [_shape_comment_for_sidecar(c) for c in ranked[:20]]
 
 
+def _same_length(one, other):
+    """False only when both lengths are known and belong to different cuts."""
+    one, other = transcript_review._seconds(one), transcript_review._seconds(other)
+    return not one or not other or abs(one - other) <= max(5, other * .02)
+
+
+def _keep_saved_words(existing, entries, duration, *, original_language=False, upgrade=False):
+    """The saved sidecar when a fresh caption download would lose more words
+    than it adds, else None. A save again may replace a short track with a longer
+    one, never the reverse. A different length means a different cut of the
+    video, and a different language is a different request. ``upgrade`` (light
+    to full) keeps the saved words unless the download adds to them."""
+    if not existing:
+        return None
+    try:
+        saved = read_checked_json(DESKTOP_ROOT, Path(existing["sidecar_path"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if (not isinstance(saved, dict) or not _sidecar_has_words(saved) or saved.get("pending_transcript_review")
+            or bool(saved.get("original_language")) is not bool(original_language)):
+        return None
+    if not entries:
+        return saved
+    if not _same_length(saved.get("duration_seconds"), duration):
+        return None
+    if (saved.get("transcript_source") not in (None, "captions")
+            and transcript_review.coverage_fact(saved) == transcript_review.COVERAGE_WHOLE
+            and transcript_review.download_fact(entries, duration) != transcript_review.COVERAGE_WHOLE):
+        return saved  # local transcription of the whole file heard its end
+    words = transcript_review.timed_entries(saved["transcript"])
+    if transcript_review.has_more_words(words, entries, duration):
+        return saved
+    if upgrade and not transcript_review.has_more_words(entries, words, duration):
+        return saved
+    return None
+
+
 def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=None, shelf_hint=None):
     """Reuse verified words locally. Only ordinary light saves can backfill."""
     from library_lookup import saved_video_fields
@@ -10019,7 +10056,6 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
     facts = video_capture_facts(sidecar)
     if comments:
         facts["has_supporting_content"] = True
-    # json_patch drops a null member, and null records "checked, covered".
     coverage = facts.pop("caption_coverage", _NO_FACT)
     with _get_index().write_transaction() as conn:
         # An older row can hold empty or broken JSON; every reader treats that as {}.
@@ -10544,19 +10580,41 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         if phase_callback:
             phase_callback("transcript")
         held_transcript = previous_content.get("transcript")
-        if held_transcript and not original_language and _sidecar_has_words(previous_content):
-            entries = [(cue["start"], cue["end"], cue["text"]) for cue in held_transcript]
+        spare_words = None
+        # A light save's words are reused when they reach the end of this same video.
+        if (held_transcript and not original_language and _sidecar_has_words(previous_content)
+                and _same_length(previous_content.get("duration_seconds"), duration)
+                and transcript_review.coverage_fact(previous_content) == transcript_review.COVERAGE_WHOLE):
+            entries = transcript_review.timed_entries(held_transcript)
             caption_kind = previous_content.get("caption_kind")
             captions_skipped_reason = previous_content.get("captions_skipped_reason")
             if highlights:
                 policy_fields["caption_language"] = previous_content.get("caption_language")
         else:
+            upgrade = bool(held_transcript) and previous_content.get("saved_while_live") is not True
             held_transcript = None
             entries, caption_kind, captions_skipped_reason = _capture_caption_entries(
                 url, asset_folder, metadata, duration, long_video_mode=effective_long_video_mode,
                 cancel_event=cancel_event, reuse=reused_media,
                 **({"original_language": original_language, "selected": policy_fields} if policy.special else {}))
             entries = [entry for entry in entries if entry[2].strip()]
+            saved_words = _keep_saved_words(existing, entries, duration, original_language=original_language,
+                                            upgrade=upgrade)
+            if (saved_words and not entries and not (strict or light or transcript_only or original_language)
+                    and (saved_words.get("transcript_source") not in (None, "captions")
+                         or transcript_review.coverage_fact({**saved_words, "duration_seconds": duration})
+                         != transcript_review.COVERAGE_WHOLE)):
+                # Local transcription runs again, as for any save without captions,
+                # and may do better than words that stop early.
+                spare_words, saved_words = saved_words, None
+            if saved_words:
+                previous_content = {**saved_words, "comments": previous_content.get("comments")}
+                held_transcript = saved_words["transcript"]
+                entries = transcript_review.timed_entries(held_transcript)
+                caption_kind = saved_words.get("caption_kind")
+                captions_skipped_reason = saved_words.get("captions_skipped_reason")
+                if policy.special:
+                    policy_fields["caption_language"] = saved_words.get("caption_language")
         # Only a captions 429 counts as "refused" for the ASR fallback and the
         # retry pacing; a bot check or cooldown is recorded by its own reason.
         captions_refused = captions_skipped_reason == CAPTIONS_RATE_LIMITED
@@ -10732,6 +10790,18 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 # 3.19.1: stop as an unfinished save. The downloaded media and
                 # capture-not-finished.txt stay so Finish can try again.
                 raise _transcription_stalled_error(output_folder, asr_fallback)
+            sampled = isinstance(asr_fallback, dict) and asr_fallback.get("coverage") == "sampled_sections"
+            if spare_words and (not any(entry[2].strip() for entry in entries) or sampled
+                                and transcript_review.has_more_words(
+                                    transcript_review.timed_entries(spare_words["transcript"]), entries, duration)):
+                previous_content = {**spare_words, "comments": previous_content.get("comments")}
+                held_transcript = spare_words["transcript"]
+                entries = transcript_review.timed_entries(held_transcript)
+                caption_kind = spare_words.get("caption_kind")
+                captions_skipped_reason = spare_words.get("captions_skipped_reason")
+                transcript_source = spare_words.get("transcript_source")
+                asr_fallback = spare_words.get("asr_fallback")
+                platform_caption_count = len(entries) if transcript_source == "captions" else 0
         if held_transcript:
             held_lines = previous_content.get("held_transcript_lines") or []
         else:
@@ -10904,6 +10974,8 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "requested_interval_seconds": requested_interval,
                 "screenshot_cap_warning": cap_warning,
                 "duration_seconds": duration,
+                **({"saved_while_live": True} if transcript_review.still_live(metadata)
+                   or (held_transcript and previous_content.get("saved_while_live") is True) else {}),
                 **policy_fields,
                 "requested_long_video_mode": policy.mode if policy.special else requested_long_video_mode,
                 "long_video_mode": effective_long_video_mode,
@@ -29846,6 +29918,7 @@ class Handler(BaseHTTPRequestHandler):
                               else _extract_generic_transcript(metadata))
         transcript_entries, held_lines = transcript_review.partition(
             transcript_entries, whisper=light_facts.get("transcript_source") == "asr")
+        kept_live_words = False
         if existing and not light:
             # Any full re-save: never marked light, and the new captions are
             # read above. When they have no spoken words, the stored words
@@ -29856,11 +29929,14 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 previous = {}
             previous = previous if isinstance(previous, dict) else {}
-            if not _sidecar_has_words({"transcript": transcript_entries}) and _sidecar_has_words(previous):
+            fresh = [(e.get("start"), e.get("end"), e.get("text")) for e in transcript_entries]
+            if ((not _sidecar_has_words({"transcript": transcript_entries}) and _sidecar_has_words(previous))
+                    or _keep_saved_words(existing, fresh, metadata.get("duration"))):
                 light_facts.update({key: previous[key] for key in
                                     ("transcript_source", "asr_fallback", "caption_kind") if key in previous})
                 transcript_entries = previous["transcript"]
                 held_lines = previous.get("held_transcript_lines") or []
+                kept_live_words = previous.get("saved_while_live") is True
             if previous.get("comments"):
                 light_facts["comments"] = previous["comments"]
         if not shelf:
@@ -29877,6 +29953,7 @@ class Handler(BaseHTTPRequestHandler):
             "topic": topic,
             "yoinked_at": _now_iso(),
             "duration_seconds": metadata.get("duration"),
+            **({"saved_while_live": True} if kept_live_words or transcript_review.still_live(metadata) else {}),
             "channel": (metadata.get("channel") or metadata.get("uploader")
                           or metadata.get("creator")),
             "channel_url": (metadata.get("channel_url")
@@ -29923,7 +30000,7 @@ class Handler(BaseHTTPRequestHandler):
             corpus_lines += ["## Transcript", ""]
             for ent in transcript_entries:
                 corpus_lines.append(
-                    f"- [{fmt_time(int(ent.get('start') or 0))}] "
+                    f"- [{fmt_time(int(transcript_review._seconds(ent.get('start')) or 0))}] "
                     f"{ent.get('text') or ''}")
             corpus_lines.append("")
         elif held_lines:

@@ -72,7 +72,9 @@ def test_lite_extraction_path(tmp: Path):
         elif any(a == "--write-subs" or a == "--write-auto-subs" for a in cmd):
             template = cmd[cmd.index("-o") + 1]
             Path(template.replace("%(ext)s", "en.srt")).write_text(
-                "1\n00:00:00,000 --> 00:00:02,000\nhello world\n",
+                # A cue every four minutes, so the track covers the two hours.
+                "".join(f"{n + 1}\n{n // 60:02}:{n % 60:02}:00,000 --> "
+                        f"{n // 60:02}:{n % 60:02}:59,000\nhello world\n\n" for n in range(3, 120, 4)),
                 encoding="utf-8")
         elif "-o" in cmd:
             (tmp / "video.mp4").write_bytes(b"media")
@@ -155,7 +157,7 @@ def test_lite_extraction_path(tmp: Path):
             f"comments marked skipped, not pending: {sidecar['comments_status']}")
     _assert(sidecar["hook_type_status"] == "skipped",
             f"hook typing marked skipped: {sidecar['hook_type_status']}")
-    _assert([row["text"] for row in sidecar["transcript"]] == ["hello world"],
+    _assert([row["text"] for row in sidecar["transcript"]] == ["hello world"] * 30,
             "transcript preserved")
     # Transcript file written from the kept captions.
     _assert((tmp / "transcript.txt").exists(),

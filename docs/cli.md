@@ -362,9 +362,23 @@ saved | Research | Story 4999 [4999]
 not saved | https://example.test/missing
 ```
 
-JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `shelves`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item. Its `complete` is `true` when at least one match is complete, `false` when none is complete and at least one is `partial` or `empty`, and `null` only when every match is `unknown`. A link with no match has `complete: false`. A queued or failed save answer for the link picks its match the same way. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it. Saving it again records those facts.
+JSON lists all matching items, including separate X text and video saves. Text prints the first match per input. Each item has `item_id`, `title`, `shelf`, `shelves`, `source_type`, `saved_at`, `completeness` and `missing`. The format of `saved_at` follows the save type. A link has `saved: true` when it matches any item. Its `complete` is `true` when at least one match is complete, `false` when none is complete and at least one is `partial` or `empty`, and `null` only when every match is `unknown`. A link with no match has `complete: false`. A queued or failed save answer for the link picks its match the same way. An older video, podcast, page or thread can report `unknown` when its index row lacks the facts needed to judge it. Saving it again records those facts. A video whose captions may stop early is `unknown` too, as described below.
 
-A video ten minutes or longer whose captions stop before 90% of it also has `caption_coverage`: `state` (`cut_short` under 25%, `ends_early` from 25%), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00". Exactly 90% or more has no field. This is a warning only: it does not change `completeness`, `missing`, `complete` or the exit code of `--complete`, so a script that saves again on exit 3 behaves as before. Text mode adds the note after the item. Saving a `cut_short` link again usually fetches the same short track. The connected library doesn't carry `caption_coverage` yet.
+Uoink can't tell captions that were cut off from a video that goes quiet: both are a caption track that stops before the video does. So it doesn't call either one complete. A saved video reads `unknown`, with `missing: []`, when nothing explains why its captions stop:
+
+- The video goes on for a minute or more after the last caption, or for more than a quarter of its length and at least five seconds.
+- It has no captions for five minutes or more in the middle or at the start, and that hole is more than a quarter of it.
+- Its length is missing, or the captions run far past it.
+- It was saved during a live stream or right after one, whether the words are captions or a local transcription. Save it again once the recording is ready.
+- Local transcription heard only sections of it.
+
+Captions that label the rest as sound, such as `[Music]`, explain it, and so does local transcription of the whole finished video. The first two cases also have `caption_coverage`: `state` (`cut_short` when the captions stop in the first quarter, `ends_early` later, or `gap`), `reach_seconds`, `covered_seconds`, `duration_seconds` and a `note` such as "The captions stop at 0:39 of 30:00. Uoink can't tell whether words are missing." Text mode adds `completeness unknown` to any saved item that reads that way, then the note.
+
+What this means for a script: an exit of 0 from `has --complete` says there is nothing known to save again. It doesn't say every word is there, because it accepts `unknown`. Use `--strict`, or check for `complete: true`, when you need the whole transcript. A tail shorter than a minute can still be missing from a `complete` save.
+
+For YouTube, Uoink asks for a track that stops early once more and keeps whichever answer has more of the words. It doesn't ask again after a rate limit, and it doesn't ask again on other sites. To ask for the captions of a saved video again, capture it with `--full`. Uoink compares the two tracks cue by cue, by text and time, and the saved words stay when the new track leaves out more than it adds. Sound labels don't count as words, and a corrected cue doesn't count as lost. A video whose length changed takes the new track. As before, a full save again replaces hand edits to the transcript when it takes the new track.
+
+The connected library doesn't carry `caption_coverage` yet, so a save that is only on another computer can read `complete` there.
 
 For example, suppose the only match for `https://youtu.be/abcdefghijk` is a saved video with screenshots and no spoken words. Its item reports `"completeness": "partial"` and `"missing": ["transcript"]`. Running `uoink has https://youtu.be/abcdefghijk` exits 0. Adding `--complete` exits 3 and moves the link from `saved` to `missing` in the summary. The link itself still has `saved: true`, so the runner can distinguish a retry from a first save. Pass `complete_only: true` to `uoink_has` for the same counts.
 
@@ -646,7 +660,7 @@ Use `uoink shelves move` to put an item on just one capture shelf. Undo restores
 | `error` | Human message or the tool's existing structured error on failure. Normally null on success. |
 | `queued` | Uoink kept the request for completion. Check `queue` before resubmitting. |
 | `partial` | True when the post text landed and the video failed. False for complete, queued and wholly failed saves. |
-| `completeness` | `complete` when the item has its expected content, `partial` when some usable content landed, `empty` when a row exists but nothing usable landed, `unknown` for an older save the index can't judge, or `none` when nothing is saved for the link. A queued or failed answer describes the link's existing save, if there is one. |
+| `completeness` | `complete` when the item has its expected content, `partial` when some usable content landed, `empty` when a row exists but nothing usable landed, `unknown` for captions that may stop early or an older save the index can't judge, or `none` when nothing is saved for the link. A queued or failed answer describes the link's existing save, if there is one. |
 | `missing` | List of gaps in the saved content. A complete item has `[]`. |
 | `retryable` | True when a save fails with a bot check, rate limit, network error or busy capture. A partial save uses the video failure's value. |
 

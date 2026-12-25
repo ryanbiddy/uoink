@@ -12,7 +12,7 @@ def seed_library(directory):
     idx = index.Index.open(profile / "index.db")
     try:
         seed_yoink_item(idx, profile, video_id="m2-wire", slug="m2-wire",
-                        title="M2 wire fixture", channel="Fixture channel", topic="Wire",
+                        title="M2 wire fixture", channel="Fixture channel", topic="Wire", duration_seconds=12,
                         corpus_text="A deterministic local corpus for the wire fixture.\n",
                         clips=[{"seq": 0, "start": 0.0, "end": 12.0,
                                 "text": "A deterministic local evidence clip."}])

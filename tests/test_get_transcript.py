@@ -200,7 +200,7 @@ def test_library_hit_returns_provenance_without_downloads(
         transcript, provider, language, transcribed_by):
     transcript.save_library(
         [(0.0, 2.0, "Saved words.")],
-        transcript_source=provider, transcript_language=language,
+        transcript_source=provider, transcript_language=language, duration_seconds=2,
     )
 
     result = transcript.tools.get_transcript({"url": URL})

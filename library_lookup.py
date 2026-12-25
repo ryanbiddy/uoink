@@ -114,13 +114,11 @@ def video_capture_facts(sidecar):
     """Small facts for the index. A caption timestamp alone isn't speech."""
     if "transcript" not in sidecar and sidecar.get("source_type") not in (None, "video", "short_video", "episode"):
         return {}
-    long_media = (sidecar.get("source_type") in (None, "video", "short_video", "episode")
-                  and (transcript_review._seconds(sidecar.get("duration_seconds")) or 0)
-                  >= transcript_review.COVERAGE_MIN_SECONDS)
+    fact = transcript_review.coverage_fact(sidecar)
     return {
-        # Long media always carries the key; null records that the captions
-        # cover it or the words are not captions (transcript_review holds the rule).
-        **({"caption_coverage": transcript_review.caption_coverage(sidecar)} if long_media else {}),
+        # A save with words always carries the key: "whole", or why Uoink can't
+        # say the words reach the end (transcript_review holds the rule).
+        **({"caption_coverage": fact} if fact else {}),
         "has_transcript_words": any(isinstance(entry, dict) and str(entry.get("text") or "").strip()
                                     for entry in sidecar.get("transcript") or []),
         "has_supporting_content": bool(sidecar.get("description") or sidecar.get("screenshots")
@@ -131,8 +129,9 @@ def video_capture_facts(sidecar):
 
 
 def coverage_state(row):
-    """The indexed caption coverage state of a saved row, or None."""
-    return _object(_object(row.get("metadata_json")).get("caption_coverage")).get("state") if row else None
+    """Why a saved row's words may stop early, from the index, or None."""
+    state = _object(_object(row.get("metadata_json")).get("caption_coverage")).get("state") if row else None
+    return state if state in transcript_review.UNKNOWN_STATES else None
 
 
 def is_light_capture(row):
@@ -143,24 +142,56 @@ _INDEXED_WORDS = """EXISTS (SELECT 1 FROM citations c WHERE c.video_id=y.video_i
     AND c.kind='transcript_chunk' AND trim(c.text, char(9,10,11,12,13,32,160)) <> '')"""
 
 
+# A row saved before the coverage fact existed (or judged by an older rule,
+# which stored null) is judged by its indexed cues until the background scan
+# reads its sidecar.
+_INDEXED_CUES = """CASE WHEN json_valid(y.metadata_json)
+    AND json_extract(y.metadata_json, '$.caption_coverage') IS NULL THEN (
+    SELECT json_group_array(json_array(c.timestamp_start, c.timestamp_end, length(trim(c.text)))) FROM citations c
+    WHERE c.video_id=y.video_id AND c.kind='transcript_chunk') END"""
+
+
+def _words_end_state(row, meta, kind):
+    """The stored reason the words may stop early, else one from the indexed
+    cues, else None. A provisional reason has no numbers to show."""
+    state = coverage_state({"metadata_json": meta})
+    fact = meta.get("caption_coverage")
+    if meta.get("transcript_source") not in (None, "captions"):
+        return state if state in ("sampled", "live") else None  # not a caption fact an older save left behind
+    if state or _object(fact).get("state") or "indexed_cues" not in row.keys() or not row["indexed_cues"]:
+        return state
+    if transcript_review.still_live(meta):
+        return "live"
+    if kind in ("episode", "podcast"):
+        return None
+    try:
+        spans = [transcript_review.cue_span(*cue) for cue in json.loads(row["indexed_cues"]) if cue[2]]
+    except (TypeError, ValueError):
+        return None
+    return transcript_review.extent_state(transcript_review.span_extent([span for span in spans if span]),
+                                          transcript_review._seconds(meta.get("duration_seconds")))
+
+
 def uses_indexed_words(meta, kind):
     return kind not in ("note", "image") and "has_transcript_words" not in meta and "has_body" not in meta
 
 
-def saved_item_completeness(row, get_index, *, db=None):
+def saved_item_completeness(row, get_index, *, db=None, coverage=True):
     """For an old row, use the same positive citation evidence as a batch lookup."""
     meta = _object(row.get("metadata_json"))
     words = False
-    if "metadata_json" in row and uses_indexed_words(meta, row.get("source_type")):
+    if "metadata_json" in row and (uses_indexed_words(meta, row.get("source_type"))
+                                   or not meta.get("caption_coverage")):
         try:
             from contextlib import nullcontext
             with (nullcontext(db) if db is not None else get_index().read_snapshot()) as conn:
-                evidence = conn.execute(f"SELECT {_INDEXED_WORDS} FROM yoinks y WHERE y.video_id=?",
-                                        (row["video_id"],)).fetchone()
+                evidence = conn.execute(f"SELECT {_INDEXED_WORDS}, {_INDEXED_CUES} FROM yoinks y "
+                                        "WHERE y.video_id=?", (row["video_id"],)).fetchone()
                 words = bool(evidence and evidence[0])
+                row = dict(row, indexed_cues=evidence and evidence[1])
         except (OSError, sqlite3.Error):
             pass
-    return item_completeness(row, meta, indexed_words=words)
+    return item_completeness(row, meta, indexed_words=words, coverage=coverage)
 
 
 def add_search_completeness(idx, rows, *, key="video_id", query=None):
@@ -176,7 +207,7 @@ def add_search_completeness(idx, rows, *, key="video_id", query=None):
         # can make SQLite scan the entire live library via the deletion index.
         sql = f"""WITH page(id) AS (VALUES {','.join('(?)' for _ in ids)})
                   SELECT y.video_id, y.source_type, y.metadata_json, y.health_score_json,
-                         {_INDEXED_WORDS} AS indexed_words
+                         {_INDEXED_WORDS} AS indexed_words, {_INDEXED_CUES} AS indexed_cues
                   FROM page CROSS JOIN yoinks y ON y.video_id=page.id
                   WHERE y.deleted_at IS NULL"""
         if query is not None:
@@ -201,6 +232,9 @@ def add_search_completeness(idx, rows, *, key="video_id", query=None):
 def item_completeness(row, metadata=None, *, indexed_words=False, coverage=True):
     """Assess the indexed evidence, using the same rules after a save and on lookup.
 
+    Words that may stop early are "unknown", never "complete": nothing proves
+    that any are missing, and nothing proves that they are all there.
+
     coverage=False leaves caption coverage out, as before it existed. The
     connected library uses it, so its documents and how it picks between
     copies stay exactly as they were."""
@@ -213,7 +247,7 @@ def item_completeness(row, metadata=None, *, indexed_words=False, coverage=True)
     indexed_words = indexed_words and uses_indexed_words(meta, kind)
     media = kind in ("video", "short_video", "episode", "podcast") or "has_transcript_words" in meta or indexed_words
     missing = []
-    judge_coverage, coverage = coverage, None
+    judge_coverage, coverage, unexplained = coverage, None, None
     health = _object(row["health_score_json"]) if "health_score_json" in row.keys() else {}
     usable = (meta.get("has_supporting_content") is True or health.get("screenshots") == "ok"
               or str(health.get("comments") or "").startswith("ok"))
@@ -221,8 +255,10 @@ def item_completeness(row, metadata=None, *, indexed_words=False, coverage=True)
         body = True if indexed_words else meta.get("has_transcript_words")
         if body is None and health.get("transcript") in ("missing", "no audio", "no speech"):
             body = False
-        if judge_coverage and meta.get("transcript_source") in (None, "captions"):
-            coverage = transcript_review.coverage_field(meta.get("caption_coverage"))
+        if judge_coverage:
+            if meta.get("transcript_source") in (None, "captions"):
+                coverage = transcript_review.coverage_field(meta.get("caption_coverage"))
+            unexplained = _words_end_state(row, meta, kind)
         if body is False:
             missing.append("transcript")
     elif kind in ("page", "x_article", "x_thread", "reddit_thread", "hn_thread"):
@@ -253,7 +289,7 @@ def item_completeness(row, metadata=None, *, indexed_words=False, coverage=True)
     if missing:
         status = "empty" if body is False and not usable else "partial"
     else:
-        status = "complete" if body is True else "unknown"
+        status = "complete" if body is True and not unexplained else "unknown"
     if coverage and body is True:
         return {"completeness": status, "missing": missing, "caption_coverage": coverage}
     return {"completeness": status, "missing": missing}
@@ -306,7 +342,8 @@ def caption_coverage_of(side):
 
 
 def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=False):
-    """Reuse only a complete matching capture that gains a new membership.
+    """Reuse only a complete matching capture that gains a new membership,
+    or one whose captions may stop early: a new shelf never downloads again.
     A request for a shelf it already holds still reaches the normal extractor."""
     from uoink_core.storage import checked_path, open_regular, read_checked_json
     shelf = shelf_router.clean_shelf_name(shelf)
@@ -319,13 +356,16 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
             return None
         items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds or
                  ("generic" in kinds and capture_kind(item) == "page")]
-        if len(items) != 1 or items[0]["completeness"] != "complete":
+        if len(items) != 1 or items[0]["completeness"] not in ("complete", "unknown"):
             return None
         item = items[0]
         if any(_shelf_match_key(name) == _shelf_match_key(shelf) for name in item["shelves"]):
             return None
         item_id = item["item_id"]
         row = idx.get_yoink(item_id)
+        if row and item["completeness"] == "unknown" and saved_item_completeness(
+                row, lambda: idx, db=db, coverage=False)["completeness"] != "complete":
+            return None
     if not row or row.get("deleted_at") or (not light and is_light_capture(row)):
         return None
     try:
@@ -440,10 +480,11 @@ _ITEMS_QUERY = (f"SELECT {_SHELF_SELECT}, video_id AS item_id, title, "
                 "metadata_json, health_score_json, sidecar_path, CASE WHEN source_type IN ('note','image') THEN 0 "
                 "WHEN json_valid(metadata_json) AND "
                 "coalesce(json_type(metadata_json, '$.has_transcript_words'), json_type(metadata_json, '$.has_body')) "
-                f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words "
+                f"IS NOT NULL THEN 0 ELSE {_INDEXED_WORDS} END AS indexed_words, {_INDEXED_CUES} AS indexed_cues "
                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
 # A link's best match: complete, then partial or empty (known gaps), and
-# unknown only when every match is unknown. link_complete says the same.
+# unknown only when every match is unknown (an older save the index can't
+# judge, or captions that may stop early). link_complete says the same.
 _RANK = {"complete": 0, "partial": 1, "empty": 2, "unknown": 3}
 
 
@@ -506,7 +547,9 @@ def _add_connected(root, db, matches, shelf):
                         shelf=names[0] if names else shelf_router.FALLBACK, shelves=names,
                         completeness=row["completeness"], missing=row["missing"],
                         connected=True, local=previous is not None)
-            if previous and _best_match([previous, item]) is previous:
+            # The shared copy of a local save doesn't carry how far its captions
+            # reach, so "unknown" here is not overruled by its "complete".
+            if previous and (previous["completeness"] == "unknown" or _best_match([previous, item]) is previous):
                 item.update({k: previous[k] for k in ("completeness", "missing", "caption_coverage") if k in previous})
             hits.append(item)
     except FileNotFoundError:
@@ -520,7 +563,8 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
     """Look up links in input order, or count items per shelf when urls is None.
 
     A link's ``complete`` is true when a match is complete, null when every
-    match is ``unknown`` (an older save the index can't judge), else false. ``complete_only`` counts false links as missing; ``strict``
+    match is ``unknown`` (an older save the index can't judge, or captions
+    that may stop early), else false. ``complete_only`` counts false links as missing; ``strict``
     (which implies it) counts null links as missing too."""
     root = data_root or isolation.data_root(_platform.user_data_dir())
     topics = _platform.topics_source(APP_DIR, _platform.app_state_path(APP_DIR, root, "topics.json"))
@@ -569,7 +613,7 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
 # Read-only shelf health and file accounting.
 AUDIT_MAX_FILES = 50000
 _AUDIT_QUERY = ("SELECT y.*, video_id AS item_id, "
-                f"{_SHELF_SELECT}, {_INDEXED_WORDS} AS indexed_words "
+                f"{_SHELF_SELECT}, {_INDEXED_WORDS} AS indexed_words, {_INDEXED_CUES} AS indexed_cues "
                 "FROM yoinks y WHERE deleted_at IS NULL ORDER BY video_id")
 
 

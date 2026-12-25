@@ -50,20 +50,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
-- Uoink now warns when a video's captions stop early. When the captions of a video ten
-  minutes or longer end before 90% of it, local readers add `caption_coverage` (state
-  `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
-  note such as "The captions stop at 0:39 of 30:00"): saves, `/extract` busy and timestamp
+- Uoink no longer calls a video complete when its captions stop before the video does and
+  nothing explains why. A 30-minute video with captions up to 0:39 reads `unknown`, not
+  `complete`: the download may have been cut, or the rest may be silent, and nothing in a
+  save tells the two apart. The same goes for a five-minute hole that is over a quarter of
+  the video, a missing or wrong length, a save made during or right after a live stream,
+  and local transcription of sampled sections.
+- `has --complete` still exits 0 for these saves (`complete: null`), so scripts don't save a
+  library again. `has --strict` exits 3. Use `--strict` when every word matters.
+- Local readers add `caption_coverage` (state `cut_short`, `ends_early` or `gap`, reach,
+  covered and duration seconds, and a note such as "The captions stop at 0:39 of 30:00.
+  Uoink can't tell whether words are missing."): saves, `/extract` busy and timestamp
   replies, `has`, lookup, search with `search_details=true`, recent, `get`,
-  `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard's details
-  and research. CLI text output prints the note. Research counts a `cut_short` source as
+  `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard and
+  research. CLI text output prints the note. Research counts a `cut_short` source as
   partial, not ready ("0 ready; 1 partial (captions stop early)"). Older saves are judged by
-  a read-only background scan (25 rows and 32 MB per tick).
-- This is a warning only. Completeness verdicts, `has --complete` exit codes, refetch,
-  retry, queue and save behavior are unchanged, and no transcript file is written, backed
-  up or restored. A truthful "incomplete" verdict would make existing callers run a full
-  save again, which can overwrite transcript edits; that waits for coordinated transcript
-  writing. The connected library's documents and choice between copies are unchanged.
+  their indexed cues, then by a read-only background scan (25 rows and 32 MB per tick).
+- When a YouTube caption download stops early, Uoink asks for the same track once more and
+  keeps whichever has more of the words. A full save again keeps the saved words when the
+  new captions leave out more of them than they add, and never swaps a whole local transcript for cut
+  captions. A light save made full asks for captions again when its words stop early, the
+  video's length changed or it was saved live.
+- The connected library's documents and choice between copies are unchanged, so a save that
+  is only on another computer can still read `complete` there.
 
 ## [3.21.0] - 2026-12-15
 

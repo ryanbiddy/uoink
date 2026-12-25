@@ -2,10 +2,10 @@
 rewritten to report them.
 
 A caption download can parse and still stop far short of the media: four cues
-ending at 39 s of a 30-minute video. Such a save reads ``partial`` with
-``missing: ["transcript"]`` and a ``caption_coverage`` note on every reader.
-Captions that end later than the first quarter stay ``complete`` with the same
-note. All media and captions are fixtures; no model runs and nothing reaches
+ending at 39 s of a 30-minute video. The talk may go on, or the rest may be
+silent, and nothing a save holds tells the two apart. So such a save reads
+``unknown`` with ``missing: []`` and a ``caption_coverage`` note on every
+reader, never ``complete``. All media and captions are fixtures; no model runs and nothing reaches
 the network.
 """
 import json
@@ -49,6 +49,11 @@ def caption_fetches(env):
     return [cmd for cmd in env.calls if "--skip-download" in cmd and "-o" in cmd]
 
 
+def talk(end, start=0):
+    """Speech with a cue every nine seconds up to ``end``."""
+    return [(t, min(t + 9, end), "talk") for t in range(int(start), int(end), 9)]
+
+
 def cov(rows, held=(), duration=LONG, source="captions"):
     return transcript_review.caption_coverage({
         "transcript_source": source, "duration_seconds": duration,
@@ -61,11 +66,17 @@ def cov(rows, held=(), duration=LONG, source="captions"):
 
 @pytest.mark.parametrize("rows,duration,state", [
     ([(0, 39, "Intro.")], LONG, "cut_short"),                       # the reported save
-    ([(0, 449, "talk")], LONG, "cut_short"), ([(0, 450, "talk")], LONG, "ends_early"),
-    ([(0, 1619, "talk")], LONG, "ends_early"), ([(0, 1620, "talk")], LONG, None),
-    ([(0, 6, "talk")], 599, None), ([(0, 6, "talk")], 600, "cut_short"),  # under ten minutes: never judged
+    (talk(449), LONG, "cut_short"), (talk(450), LONG, "ends_early"),
+    (talk(1740), LONG, "ends_early"), (talk(1741), LONG, None),       # a tail of a minute, and one second less
+    (talk(45), 60, None), (talk(44), 60, "ends_early"),               # a short clip: over a quarter of it
+    (talk(4), 8, None), (talk(3), 8, "ends_early"),                   # and never under five seconds
+    ([(0, 6, "talk")], 599, "cut_short"),
     ([(0, 6, "talk")], None, None), ([(0, 6, "talk")], "1800", "cut_short"), ([(0, 6, "talk")], "x", None),
-    ([(0, 10, "Hi."), (1700, 1710, "Bye.")], LONG, None),             # a middle gap is an intro and outro
+    ([(0, 10, "Hi."), (1750, 1760, "Bye.")], LONG, "gap"),            # 29 minutes without a caption
+    ([(1500, 1509, "Hi."), *talk(1790, 1500)], LONG, "gap"),          # the same hole before the first word
+    ([*talk(700), *talk(1790, 1150)], LONG, None),                    # a quarter of it: music, a demo
+    ([(0, 1790, "Subscribe")], LONG, "cut_short"),                    # one short text stretched over it all
+    ([(0, 1790, "word " * 2000)], LONG, None),                        # an old save merged into one cue
     ([(0, 5, "Hello."), (39, None, "and then")], LONG, "cut_short"),  # no end: reaches its start
     ([(0, 39, "  "), (0, 5, "")], LONG, None),                        # no spoken words: missing, not short
 ])
@@ -106,9 +117,8 @@ def short(library, monkeypatch):
     return library
 
 
-# Warning only: a short caption track carries a note, and every verdict
-# stays what it was before the check existed.
-PARTIAL = {"completeness": "complete", "missing": []}
+# Nothing proves that words are missing, and nothing proves that they are all there.
+PARTIAL = {"completeness": "unknown", "missing": []}
 
 
 def coverage_ok(shown, state="cut_short"):
@@ -136,18 +146,22 @@ def test_the_save_result_and_index_say_so(short):
 def test_lookup_has_search_and_recent(short, capsys):
     link, = library_lookup.lookup_library([URL], data_root=short.root)["results"]
     match, = link["items"]
-    assert link["saved"] and link["complete"] is True
+    assert link["saved"] and link["complete"] is None
     assert {k: match[k] for k in PARTIAL} == PARTIAL and coverage_ok(match["caption_coverage"])
     page = [{"video_id": ID}]
     library_lookup.add_search_completeness(short.idx, page)
     assert coverage_ok(page[0]["caption_coverage"])
-    assert cli.main(["has", URL, "--complete"]) == 0  # base exit code
+    assert cli.main(["has", URL, "--complete"]) == 0  # unknown never asks a script to save it all again
     found = json.loads(capsys.readouterr().out)
     assert coverage_ok(found["results"][0]["items"][0]["caption_coverage"])
+    assert found["results"][0]["complete"] is None
+    assert cli.main(["has", URL, "--strict"]) == 3  # the check for "every word is there"
+    capsys.readouterr()
     assert cli.main(["has", URL, "--text"]) == 0
-    assert "The captions stop at 0:06 of 30:00" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "completeness unknown" in shown and "The captions stop at 0:06 of 30:00" in shown
     recent, = tools.list_recent_uoinks({})["yoinks"]
-    assert recent["completeness"] == "complete" and coverage_ok(recent["caption_coverage"])
+    assert recent["completeness"] == "unknown" and coverage_ok(recent["caption_coverage"])
     assert coverage_ok(library_lookup.link_completeness(URL, lambda: short.idx)["caption_coverage"])
 
 
@@ -201,7 +215,7 @@ def test_queue_receipts_and_queued_replies_carry_the_note(library, monkeypatch):
     monkeypatch.setattr(server, "_get_existing_index", lambda *a, **k: library.idx, raising=False)
     monkeypatch.setattr(tools, "_backend", server)
     queued = tools._single_save_result("uoink_video", {"url": URL}, {"ok": True, "queued": True})
-    assert queued["completeness"] == "complete" and coverage_ok(queued["caption_coverage"])
+    assert queued["completeness"] == "unknown" and coverage_ok(queued["caption_coverage"])
 
 
 # --- Connected Library: unchanged ---------------------------------------------
@@ -222,7 +236,9 @@ def test_connected_library_documents_are_unchanged(short):
 def test_a_legacy_row_is_judged_in_the_background(short):
     with short.idx.write_transaction() as db:  # an index written before this check
         db.execute("UPDATE yoinks SET metadata_json=json_remove(metadata_json, '$.caption_coverage')")
-    assert library_lookup.item_completeness(short.idx.get_yoink(ID))["completeness"] == "complete"
+    # Until the scan reads it, the last indexed cue already says "unknown".
+    link, = library_lookup.lookup_library([URL], data_root=short.root)["results"]
+    assert link["complete"] is None and link["items"][0]["completeness"] == "unknown"
     before, calls = files(short), list(short.calls)
     assert server._run_caption_coverage_backfill_tick()["updated"] == 1
     assert files(short) == before and short.calls == calls  # nothing written or fetched
@@ -315,25 +331,28 @@ def test_a_full_save_with_short_captions_is_not_captured_again_for_a_shelf(libra
 
 # --- Other states and other transcripts ---------------------------------------
 
-def test_a_late_ending_reads_complete_with_its_reach(library, monkeypatch):
+def test_a_late_ending_reads_unknown_with_its_reach(library, monkeypatch):
     library.behaviour["duration"] = LONG
     monkeypatch.setattr(fixture_media, "SRT", LATE_SRT)
     library.save_video("agent_light")
     shown = library_lookup.saved_item_completeness(facts(library)[0], lambda: library.idx)
-    assert (shown["completeness"], shown["missing"]) == ("complete", [])
+    assert (shown["completeness"], shown["missing"]) == ("unknown", [])
     assert shown["caption_coverage"]["state"] == "ends_early"
-    assert shown["caption_coverage"]["note"] == "The captions end at 21:00 of 30:00."
+    assert shown["caption_coverage"]["note"] == (
+        "The captions stop at 21:00 of 30:00. Uoink can't tell whether words are missing.")
 
 
-def test_short_media_with_the_same_track_stays_complete(library):
-    """The same cut track on nine-minute media: no fact, no note (the shared
-    fixture keeps its base 30-minute length, so the sidecar is shortened here)."""
+def test_short_media_with_the_same_track_is_judged_too(library):
+    """The same cut track on nine-minute media, then on media it fits."""
+    library.behaviour["duration"] = LONG
     library.save_video("agent_light")
     row, _meta = facts(library)
     side = json.loads(Path(row["sidecar_path"]).read_text(encoding="utf-8"))
     assert library_lookup.caption_coverage_of(side)  # 30 minutes: warned
     side["duration_seconds"] = 540
-    assert "caption_coverage" not in library_lookup.video_capture_facts(side)
+    assert library_lookup.video_capture_facts(side)["caption_coverage"]["state"] == "cut_short"
+    side["duration_seconds"] = 8
+    assert library_lookup.video_capture_facts(side)["caption_coverage"] == {"state": "whole"}
     assert library_lookup.caption_coverage_of(side) == {}
 
 
@@ -357,6 +376,6 @@ def test_transcribe_again_replaces_the_fact(library, monkeypatch):
         "asr", {"status": "ok", "model": "base"}))
     server._replace_transcript(ID, "base", folder, facts(library)[0], None, None, None)
     row, meta = facts(library)
-    assert meta["transcript_source"] == "asr" and meta.get("caption_coverage") is None
+    assert meta["transcript_source"] == "asr" and meta["caption_coverage"] == {"state": "whole"}
     assert library_lookup.saved_item_completeness(row, lambda: library.idx) == {
         "completeness": "complete", "missing": []}

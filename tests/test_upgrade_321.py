@@ -37,7 +37,7 @@ def _patch(target, name, value, undo):
     setattr(target, name, value)
 
 
-def _save(idx, output, item_id, *, title, shelf, url, kind="video", words=WORDS, sidecar=None):
+def _save(idx, output, item_id, *, title, shelf, url, kind="video", words=WORDS, sidecar=None, facts=None):
     folder = output / item_id
     folder.mkdir(parents=True, exist_ok=True)
     corpus, side = folder / f"{item_id}.md", folder / f"{item_id}.json"
@@ -47,7 +47,8 @@ def _save(idx, output, item_id, *, title, shelf, url, kind="video", words=WORDS,
         "video_id": item_id, "slug": item_id, "title": title, "topic": shelf, "channel": "Sample",
         "source_type": kind, "platform": "youtube" if kind == "video" else "web",
         "yoinked_at": "2026-12-01T12:00:00Z", "corpus_path": str(corpus), "sidecar_path": str(side),
-        "metadata_json": json.dumps({"url": url, "has_transcript_words": True, "has_body": True}),
+        "metadata_json": json.dumps({"url": url, "has_transcript_words": True, "has_body": True,
+                                     **(facts or {})}),
     }, content=words)
 
 
@@ -607,7 +608,7 @@ def test_saved_reads_share_the_bound_320_output_and_evidence(
         ad, clean = "Harbor voucher.", "Harbor fog lifts."
         cues = [{"start": 0, "end": 5, "text": ad}, {"start": 5, "end": 10, "text": clean}]
         _save(resident, server.DESKTOP_ROOT, VIDEO, title="At the shore", url=url, shelf="Research",
-              words=ad + " " + clean, sidecar={"video_id": VIDEO, "url": url, "transcript": cues,
+              words=ad + " " + clean, facts={"duration_seconds": 10}, sidecar={"video_id": VIDEO, "url": url, "transcript": cues,
                   "source_chapters": [{"title": "Sponsor", "start_time": 0, "end_time": 5}]})
         resident.insert_citations(VIDEO, [
             {"kind": "transcript_chunk", "seq": i, "timestamp_start": c["start"],

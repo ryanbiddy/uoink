@@ -48,14 +48,14 @@ browse results included. `completeness` is `complete`, `partial`, `empty` or
 `unknown`. `missing` lists any of `transcript`, `body`, `thread` and `video`,
 with no repeats. The provider sends both or neither, and a `complete` item
 lists nothing missing. `unknown` with an empty list means the index can't
-judge an older save. MCP and CLI searches report the same pair on every hit
+judge an older save, or that a video's captions may stop early. MCP and CLI searches report the same pair on every hit
 without this parameter.
 
-An item whose saved captions stop before 90% of a video ten minutes or longer
-also carries `caption_coverage`: `state` (`cut_short` under 25%, `ends_early`
-from 25%), `reach_seconds`, `covered_seconds`, `duration_seconds` and a
-one-sentence `note`. It is a warning only and leaves `completeness` and
-`missing` unchanged. The key appears only with `search_details=true`.
+An item whose saved captions stop well before the video does, or leave a long
+hole in it, is `unknown` and also carries `caption_coverage`: `state`
+(`cut_short` in the first quarter, `ends_early` later, or `gap`),
+`reach_seconds`, `covered_seconds`, `duration_seconds` and a `note`.
+[Command line and agents](cli.md) has the exact limits. The key appears only with `search_details=true`.
 
 `search_details=false` or an omitted parameter returns the original v1 shape,
 the exact keys Writer validates. The default validator rejects all of these

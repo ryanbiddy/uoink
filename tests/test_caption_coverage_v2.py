@@ -321,7 +321,7 @@ def _retry_the_same_save(lab, paired, monkeypatch, *, scan, shelves, sidecar_kin
     Returns A's row and every connected event, before and after."""
     a, b = paired
     with monkeypatch.context() as earlier:  # a save from before the fact existed
-        earlier.setattr(transcript_review, "COVERAGE_MIN_SECONDS", float("inf"))
+        earlier.setattr(transcript_review, "coverage_fact", lambda sidecar: None)
         assert call("capture", URL, "--light", *(["--shelf", "Tides"] if shelves == 2 else []))[0] == 0
         if shelves == 2:  # the same link saved again for a second shelf
             assert call("capture", URL, "--light", "--shelf", "Pools")[0] == 0

@@ -200,8 +200,9 @@ def test_research_join_survives_worker_retry(library, monkeypatch):
 
 def test_late_queue_reuse_reads_completeness_from_row(library):
     _, _, db = library
-    save(library, "abcdefghijk", metadata={"url": URL})
-    db.insert_citations("abcdefghijk", [{"seq": 0, "kind": "transcript_chunk", "text": "Indexed words."}])
+    save(library, "abcdefghijk", metadata={"url": URL, "duration_seconds": 6})
+    db.insert_citations("abcdefghijk", [{"seq": 0, "kind": "transcript_chunk", "text": "Indexed words.",
+                                         "timestamp_start": 0, "timestamp_end": 5}])
     pid = db.enqueue_pending(URL, 30, "2000")
     assert db.mark_pending_running(pid)
     assert queue.finish_row(db, pid, {"ok": True, "already_saved": True, "item_id": "abcdefghijk"})

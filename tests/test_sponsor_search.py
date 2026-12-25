@@ -18,7 +18,7 @@ TOOLS = ("search_library", "search_uoinks", "search_clips")
 
 def seed(library, vid, *, clean="Orbital science.", ad="Voucher orbital.", tag=True):
     _, _, idx = library
-    corpus, sidecar = save(library, vid, metadata={"has_transcript_words": True,
+    corpus, sidecar = save(library, vid, metadata={"has_transcript_words": True, "duration_seconds": 12,
                                                  "url": "https://example.test/watch"})
     lines = [{"start": 1, "end": 9, "text": ad},
              {"start": 9, "end": 12, "text": clean,

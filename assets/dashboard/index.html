@@ -10101,7 +10101,7 @@
           ? `Uoink transcribed this episode's audio on ${thisDevice()} with Whisper${model}.`
           : `${noCaptions}, so Uoink transcribed the audio on ${thisDevice()} with Whisper${model}.`;
       }
-      if (source) return "";
+      if (source) return String((sidecar.caption_coverage || {}).note || "");
       if (status === "disabled") {
         return `${noCaptions}, and transcribing on ${thisDevice()} is turned off, so there is no transcript. Turn it on in Settings, Capture, then Re-transcribe.`;
       }

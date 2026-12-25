@@ -21,7 +21,7 @@ def test_sdk_client_reads_saved_text_and_keeps_sponsor_times(tmp_path, mode):
     with index.Index.open(profile / "index.db") as idx:
         corpus, _ = save((profile, output, idx), "large")
         corpus.write_bytes(text.encode())
-        words, sidecar = save((profile, output, idx), "timed", metadata={"has_transcript_words": True})
+        words, sidecar = save((profile, output, idx), "timed", metadata={"has_transcript_words": True, "duration_seconds": 14})
         cues = [{"start": 1, "end": 5, "text": "Coastal voucher."},
                 {"start": 8, "end": 13, "text": "Coastal harbor."}]
         transcript = " ".join(cue["text"] for cue in cues)
