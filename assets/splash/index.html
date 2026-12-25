@@ -294,8 +294,9 @@
     //   lostId      the video our save asked for when its answer never came, or
     //               came without saying how it ended. Finding that item in the
     //               library is its answer.
-    // /setup/status?item=<id> is the one place setup looks a save up. An item is always known by the id the helper gave for that save, never by
-    // its title, its link or being the latest one.
+    // /setup/status?item=<id> is the one place setup looks a save up. An item is
+    // always known by the id the helper gave for that save, never by its title,
+    // its link or being the latest one.
     let saving = null, savedItem = null, justSaved = false, stayOnSave = false, lostId = "";
     let liveCapture = null, hideLive = false, saveView = "";
     let statusAsked = 0, statusShown = 0;
