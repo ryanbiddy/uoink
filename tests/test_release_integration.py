@@ -166,6 +166,8 @@ def test_failed_audio_publication_leaves_episode_retryable(tmp_path, monkeypatch
     import uoink_processes
 
     def download(command, **kwargs):
+        if command[0].endswith("ffprobe"):
+            return subprocess.CompletedProcess(command, 0, '{"streams": [{"codec_name": "mp3"}], "format": {"format_name": "mp3"}}')
         target = Path(command[command.index("-o") + 1].replace("%(ext)s", "mp3"))
         target.write_bytes(b"recording")
         return subprocess.CompletedProcess(command, 0)

@@ -28,8 +28,8 @@ Migration:
 Finish:
 
 - `LayoutFinishedPage()` gives the stock finish page the same layout as Welcome: icon, "Uoink is installed", two plain sentences, then the checkbox.
-- The finish copy points users at the Uoink browser-button setup window.
-- The checkbox reads `Open Uoink and add the Chrome button`.
+- The finish copy says what the setup window asks for first: a YouTube link. The browser button comes after.
+- The checkbox reads `Open Uoink and save a first video`.
 - The checked finish action starts `server.py` without `--show-dashboard`.
 - The dashboard is not forced open from the installer finish page.
 
@@ -53,7 +53,7 @@ Failure state:
 
 ## First Run After Finish
 
-When the user keeps `Open Uoink and add the Chrome button` checked, Inno starts the helper once the wizard reaches the finish step.
+When the user keeps `Open Uoink and save a first video` checked, Inno starts the helper once the wizard reaches the finish step.
 
 Runtime order:
 
@@ -61,15 +61,17 @@ Runtime order:
 2. The tray starts if pystray is available.
 3. On a normal launch, the helper opens setup if the profile has no `.setup-complete` marker.
 4. While that splash is visible, the regular ready toast is skipped.
-5. The window checks the browser button, the first library save and the AI connection. Open dashboard takes the user to the library.
+5. The window takes the first library save, then checks the browser button and the AI connection. Open dashboard takes the user to the library.
 
 This keeps first run to one primary window after the wizard closes.
 
 ## Splash Wrapper
 
-`uoink_splash.py` hosts the local `/splash` page in a separate process. The window stays available while the user works in the browser or AI client. When the button first reaches the helper while setup is waiting, the native host restores and shows the window once.
+`uoink_splash.py` hosts the local `/splash` page in a separate process, centered on the main display. The window stays available while the user works in the browser or AI client. When the button first reaches the helper while setup is waiting, the native host restores and shows the window once.
 
 Closing the window or choosing **Skip for now** leaves unfinished setup available on the next normal launch. The helper writes `.setup-complete` after all three checks pass or the user chooses **Don't show setup again**. This marker survives version upgrades.
+
+pywebview turns the WebView2 context menu off, so right-click > Paste did nothing in the first box a new person meets. `uoink_browser.allow_text_menu()` turns it back on before the first page loads, for this window and the dashboard. The pages keep it to text fields and selected text.
 
 ## Browser Guidance
 
@@ -96,7 +98,9 @@ On macOS, setup asks NSWorkspace for the default HTTPS handler. If the default b
 
 The page gets a local token and polls `GET /setup/status` every two seconds. Its own same-origin token request leaves the extension check pending. Only a successful request from an allowed extension origin counts. Once verified, setup writes `.extension-loaded` and advances.
 
-The save check reads the library index. Existing saves count. The AI step offers the installed clients, their setup actions and a question that names the latest save. Writing a configuration shows restart instructions. A successful client handshake over HTTP or stdio earns the connection check.
+The first step is a paste box, so a first save needs no browser button. **Save it** asks `GET /detect` what the link is, then posts it to the route `/detect` names. Playlists and feeds are sent to the dashboard, because one paste there can mean many saves. While a save runs, the page reads its phase from `GET /jobs` (`live_captures`, matched by `capture_ref`). A failed save keeps the link in the box and says why. A queued save is followed by `GET /queue/status?pending_id=N`, which answers for that one row however it ended. The item it opens is the `item_id` in the save's own reply, or in its row's receipt, never one found by title or link. If the helper goes away mid-save, or the queue row is gone or names no item, setup looks for the video it asked for with `GET /setup/status?item=<id>`, which reads the index only. It says what it waits for and offers another link. Another save's progress or success never counts as this one's, and a link being typed or an error being read stays put while other saves run. When the first save lands, from the box, the browser button or the dashboard, the step holds on "It's in your library" with **Open it**, which opens the dashboard at `#item/<id>` and leaves setup open.
+
+The save check reads the library index. Existing saves count, and skip the step. The AI step offers the installed clients, their setup actions and a question that names the latest save. Writing a configuration shows restart instructions. A successful client handshake over HTTP or stdio earns the connection check.
 
 Local connection receipts live in `setup-status.json` alongside settings. The extension receipt contains its last-seen time and browser family. AI receipts contain the client name and last-seen time. Setup leaves optional Anthropic features in Settings.
 

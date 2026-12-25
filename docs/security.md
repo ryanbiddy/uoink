@@ -35,6 +35,7 @@ The helper never binds to a public network interface. Browser pages cannot use t
 | Local malware reads files or calls localhost | No | Malware already running as the user can read local files, call local ports, and modify output. Uoink does not try to sandbox against same-user malware. |
 | Another installed browser extension calls `/token` | Yes, for direct requests from unlisted extensions | The extension uses POST so Chromium sends its Origin, which must match the allowlist. An originless worker GET with `Sec-Fetch-Site: none` is refused, including from extensions with helper host access. The default ID is `bkcapfidedhfcjpmjabeopfbcjcbmdmi`; local configuration can add trusted IDs. Residual risk: an extension with permission to inject script into the helper dashboard can still read `/token` from that page's own origin. A launch-scoped dashboard bootstrap would close this later. |
 | Network attacker | Mostly not applicable | The helper listens only on `127.0.0.1`, not LAN/public interfaces. |
+| Another program listening on the helper's port | Yes, while the helper runs | On Windows the helper takes `127.0.0.1` and its port exclusively (`SO_EXCLUSIVEADDRUSE`), so nothing else can listen beside it there. If a program already holds the port and its `/health` answer does not look like Uoink's, startup reports a port conflict. |
 | Anthropic API key disclosure through settings | Mitigated | The key is stored in the OS credential store via `keyring` (service `Uoink`; the v2.1 install migration moves entries from legacy `Yoink`), or, for an isolated profile, in an owner-only `credentials.json` inside that profile. It is not in `settings.json` and is never returned by `GET /settings`. |
 | ScrapeCreators API key disclosure | Mitigated | The key uses the same credential storage, username `scrapecreators_key`, with no plaintext or environment fallback. Settings expose only presence and invalid status. Requests send it only in the `x-api-key` header to the pinned host; errors omit credential and vendor exception text. |
 | Dependency compromise | Partially | Direct downloads are SHA256-checked in `build.ps1`; the full installer pip graph is exact-version locked and inventory-verified, but distribution artifacts are not hash-locked. |
@@ -495,9 +496,22 @@ Capture API validation is separate from the dashboard's link-opening policy:
 - yt-dlp resolves its own requests after admission. During those requests,
   redirect targets are not revalidated by Uoink. The same limit applies to
   subresources loaded by yt-dlp.
+- An MCP client or terminal can start Uoink inside any folder, so media tools
+  skip the automatic current-folder lookup. yt-dlp runs with Python's `-P`. On
+  Windows, `NoDefaultCurrentDirectoryInExePath` is set for Uoink and its
+  children, so `ffmpeg` and `ffprobe` come from the install's `bin` folder or
+  PATH. Uoink keeps the user's own `PATH` and `PYTHONPATH`: a `.` or an empty
+  entry there still means the current folder.
 - Playlist IDs must match ASCII `^[A-Za-z0-9_-]{2,}$`; playlist processing is capped at 10 videos.
 - Session IDs must match `^[A-Za-z0-9_-]{1,64}$`.
 - Job IDs must match `^job_[A-Za-z0-9_-]{1,96}$`.
+- Downloaded media is read as media only. ffmpeg chooses a reader from a file's
+  content, and playlists and manifests can name other files and addresses, so
+  every ffmpeg and ffprobe command that reads a download carries
+  `_platform.MEDIA_FILES_ONLY`. Uoink converts podcast audio itself because
+  yt-dlp's own conversion and repair steps cannot carry that limit. They stay
+  off for podcasts and for audio from sites other than YouTube. yt-dlp still
+  repairs YouTube, X, TikTok and Instagram downloads.
 - Folder names come from `slugify()`, which emits ASCII path segments and guards Windows reserved device names.
 
 ## `/file` sandbox
@@ -728,25 +742,50 @@ Windows SmartScreen warnings are expected for unsigned builds.
 
 ### Advisories that wait on WhisperX
 
+You do not need to do anything about these. They are in packages that Uoink loads
+for podcast speaker labels and, on a Mac, for all podcast transcription. An app
+update will bring the fixed versions once they can be used. The rest of this
+section is for people who maintain or review Uoink.
+
 A few dependency advisories stay open because the fixed versions do not fit
 WhisperX 3.8.6, which the installer ships. They are left open on purpose, not
-dismissed, so they close when the pins move.
+dismissed, so they close when the pins move. Last checked 2026-12-25.
 
 - **torch 2.8.0** (fixes in 2.9.1, 2.10.0 and 2.13.0). WhisperX 3.8.6 requires
-  `torch~=2.8.0`, and so does its 3.8.7rc1 release candidate. The two remote
-  code execution advisories are about loading untrusted checkpoint files. Uoink
-  loads only checkpoints that ship with the app or come from the named model
-  repositories described above.
-- **transformers 4.57.6** (fixes in 5.x). The proposed 5.23.0 requires
-  huggingface-hub `>=1.31.0,<3.0`, and WhisperX 3.8.6 requires huggingface-hub below 1.0.
-  Uoink never imports transformers. WhisperX uses it only during speaker
-  labeling, to load a wav2vec2 alignment model for languages other than
-  English. English alignment uses torchaudio's built-in
-  `WAV2VEC2_ASR_BASE_960H` instead. The advisories cover `Trainer`,
-  `save_pretrained`, LightGlue and custom generation code, none of which that
-  path calls.
+  `torch~=2.8.0`, and so does its 3.8.7rc1 release candidate. The remote
+  code execution advisory (GHSA-63cw-57p8-fm3p) is about loading untrusted
+  checkpoint files. Transcribing with WhisperX loads one voice detection
+  checkpoint that ships inside the WhisperX package. Speaker labels also
+  download checkpoints, always from sources fixed in the code: the speaker
+  model named above, torchaudio's own models from PyTorch, and WhisperX's list
+  of 36 Hugging Face repositories, one per remaining language. Those
+  repositories belong to other people and are not pinned to a version, so this
+  path trusts them.
+  The other three need a caller that passes bad values to `unpack_sequence`,
+  `lstm_cell` or `torch.jit.script`. Uoink, WhisperX and pyannote.audio call
+  none of them.
+- **transformers 4.57.6** (fixes in 5.x, the latest in 5.25.0). That version
+  requires huggingface-hub `>=2.4.0,<3.0`, and WhisperX 3.8.6 requires
+  huggingface-hub below 1.0. Uoink never imports transformers. WhisperX uses its
+  pipeline classes to batch every transcription, which loads no model through
+  transformers. For speaker labels it also loads a wav2vec2 alignment model from
+  the 36 repositories above, for languages without a built-in torchaudio model
+  (English, French, German, Spanish and Italian have one).
+  - `Trainer`, `save_pretrained`, LightGlue, custom generation code and the
+    `transformers serve` command are never called.
+  - GHSA-29pf-2h5f-8g72 is on the alignment path: a model's `config.json` can name a
+    code repository to download and run. The download needs the separate
+    `kernels` package. Uoink does not install it, so loading such a model stops
+    with an error. **Do not add `kernels` to a lock while transformers is below
+    5.3.0.**
 
 Both move in the first WhisperX release that allows them.
+
+### Advisories with no fixed version
+
+- **Pillow 13.0.0** (GHSA-rr9w-vmjp-9cg9). A crafted image can crash a program
+  that divides pixels with `ImageMath`. Uoink never uses `ImageMath`. 13.0.0 is
+  the newest release, so there is nothing to move to yet.
 
 ### Other dependency updates held for 3.18.1
 

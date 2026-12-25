@@ -8,7 +8,7 @@ Each entry in `x_capture.posts` includes:
 |---|---|
 | `text_completeness` | `complete`, `truncated`, or `unknown`, for this post's text only |
 | `text_completeness_reason` | The response signal used to choose that state |
-| `capture_provider` | Provider of the retained text: `syndication`, `FxTwitter`, or `extension DOM` |
+| `capture_provider` | Provider of the retained text: `syndication`, `X embed`, `FxTwitter`, `X page`, or `extension DOM` |
 | `providers`, `provider_status` | Sources that supplied evidence and any failed supplement |
 | `quote` | Quoted ID, author, URL, text, completeness, entities, metrics, and media; `null` when unavailable |
 | `expanded_links`, `entities`, `raw_text` | Supplied URL expansions, mentions, hashtags, other entities, and FxTwitter facets |
@@ -18,7 +18,7 @@ Each entry in `x_capture.posts` includes:
 | `engagement` | Likes, reposts, quotes, replies, views, and bookmarks. `null` means unavailable; the larger supplied count wins when providers disagree |
 | `url_warnings` | Present when unsafe or malformed URL fields were omitted, or DOM images exceeded the capture limit |
 
-The markdown includes quote text, links, media descriptors, and missing-data disclosures. Links expand only from response entities or facets. There are no redirect lookups. The post route has no photo download step; `images` contains descriptors for sidecar persistence. This change adds no automatic media downloads.
+The markdown includes quote text, links, media descriptors, and missing-data disclosures. Links expand from response entities or facets. A post read from X's embed has none, so its `t.co` links are looked up there, one hop each and never opened. Its `media` entries carry a type and no URL. The post route has no photo download step; `images` contains descriptors for sidecar persistence. This change adds no automatic media downloads.
 
 For each shortened link, the longest supplied HTTP or HTTPS expansion wins. Media facets also contribute links. URL destinations are checked before saving and before Markdown rendering; other schemes, credentials, whitespace and controls are rejected. Rejected destinations leave a warning while the remaining text and media details are kept. Library reads check nested X evidence URLs too.
 

@@ -11,6 +11,7 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 if sys.platform == "darwin":
     sys.dont_write_bytecode = True
@@ -23,7 +24,7 @@ sys.path.insert(0, str(HERE))
 import uoink_install_isolation as _install_isolation  # noqa: E402
 _install_isolation.apply_from_process()
 from uoink_setup_status import COMPLETE, setup_complete
-from uoink_browser import (BROWSER_CATALOG, _available_browsers, _browser_by_id, _browser_descriptor,
+from uoink_browser import (BROWSER_CATALOG, allow_text_menu, _available_browsers, _browser_by_id, _browser_descriptor,
                            _browser_executable, _browser_from_prog_id, _preferred_browser)
 
 SPLASH_URL = "http://127.0.0.1:5179/splash"
@@ -31,7 +32,6 @@ DASHBOARD_SETTINGS_URL = "http://127.0.0.1:5179/dashboard#settings/byo-key"
 # Windows gives a frameless pywebview window ~40 px less client height than
 # requested, so 490 leaves the setup state's steps and buttons room.
 WIDTH, HEIGHT = 640, 490
-MARGIN = 32           # bottom-right offset
 ANIM_MS = 400         # slide-up duration
 ANIM_STEPS = 24
 
@@ -182,6 +182,7 @@ def _spawn_dashboard(url: str | None = None) -> None:
             token = _platform.app_state_path(HERE, _data_root(), "token.txt").read_text(encoding="utf-8").strip()
             request = urllib.request.Request(_install_isolation.helper_url("/helper/dashboard"),
                 data=json.dumps({"settings": "#settings" in target,
+                                 "item": unquote(target.partition("#item/")[2]),
                                  "connect_ai": target.endswith("/dashboard#connect-ai")}).encode(),
                 headers={"X-Uoink-Token": token, "Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=5) as response:
@@ -221,6 +222,13 @@ class JsApi:
     def open_dashboard(self):
         _spawn_dashboard()
         self._dismiss()
+        return True
+
+    def open_item(self, item_id):
+        """Show one saved item in the dashboard. Setup stays open behind it."""
+        item_id = str(item_id or "")
+        fragment = "#item/" + quote(item_id, safe="") if item_id else ""
+        _spawn_dashboard(_install_isolation.helper_url("/dashboard" + fragment))
         return True
 
     def open_settings(self):
@@ -398,10 +406,14 @@ def _round_corners(window) -> None:
         log.debug("rounded corners unavailable: %s", e)
 
 
-def _slide_up(window, final_x: int, sh: int) -> None:
+def _centered(sw: int, sh: int) -> tuple[int, int]:
+    """Top-left corner that centers the window. In a corner it read as a
+    notification, and its footer sat behind the taskbar."""
+    return max(0, (sw - WIDTH) // 2), max(0, (sh - HEIGHT) // 2)
+
+
+def _slide_up(window, final_x: int, final_y: int, start_y: int) -> None:
     """Animate the window from below-screen up to its final y over ANIM_MS."""
-    final_y = sh - HEIGHT - MARGIN
-    start_y = sh
     step_delay = (ANIM_MS / 1000.0) / ANIM_STEPS
     try:
         for i in range(1, ANIM_STEPS + 1):
@@ -435,8 +447,9 @@ def main() -> int:
             sw, sh = int(screens[0].width), int(screens[0].height)
     except Exception:
         pass
-    final_x = sw - WIDTH - MARGIN
+    final_x, final_y = _centered(sw, sh)
 
+    allow_text_menu()
     api = JsApi()
     window_kwargs = {"url": _splash_url()}
     if not _helper_health_ok():
@@ -460,7 +473,7 @@ def main() -> int:
 
     def _after_loaded():
         _round_corners(window)
-        _slide_up(window, final_x, sh)
+        _slide_up(window, final_x, final_y, sh)
 
     threading.Thread(target=_after_loaded, name="uoink-splash-anim", daemon=True).start()
     try:

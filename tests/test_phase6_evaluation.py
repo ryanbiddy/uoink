@@ -1595,7 +1595,7 @@ def test_phase6_adapter_fetch_boundaries(sandbox):
         commands.append(command)
         # yt-dlp runs as `yt-dlp` on Windows/Linux and as the bundle's
         # `python -m yt_dlp` on macOS; both are the same downloader here.
-        is_ytdlp = command[0] == "yt-dlp" or list(command[1:3]) == ["-m", "yt_dlp"]
+        is_ytdlp = command[0] == "yt-dlp" or "yt_dlp" in command[1:4]
         if is_ytdlp and "--dump-single-json" in command:
             return json.dumps({"title": "Synthetic Video", "extractor_key": "Youtube",
                                "duration": 20, "subtitles": {"en": [{"ext": "srt"}]}})
@@ -1625,7 +1625,7 @@ def test_phase6_adapter_fetch_boundaries(sandbox):
     assert admitted_hosts == ["www.youtube.com"] * 3
 
     def tool(cmd):
-        if cmd[0] == "yt-dlp" or list(cmd[1:3]) == ["-m", "yt_dlp"]:
+        if cmd[0] == "yt-dlp" or "yt_dlp" in cmd[1:4]:
             return "yt-dlp"
         return Path(cmd[0]).stem.lower()
 

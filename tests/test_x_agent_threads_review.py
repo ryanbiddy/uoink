@@ -328,7 +328,9 @@ def test_retryable_x_failures_say_so(net, helper, failure, code):  # noqa: F811
 
 def test_a_deleted_post_stays_a_permanent_failure(net, helper):  # noqa: F811
     result = tools.call_tool("uoink_x", {"url": "https://x.com/example_brief/status/1900000000000033999"})
-    assert result["ok"] is False and result["code"] == "fetch_failed" and result["retryable"] is False
+    # X's lookup answers 404 for refused posts too. X's embed also has no such
+    # post, so the answer is certain.
+    assert result["ok"] is False and result["code"] == "not_found" and result["retryable"] is False
 
 
 # ---- decision 10: small review items -------------------------------------------------

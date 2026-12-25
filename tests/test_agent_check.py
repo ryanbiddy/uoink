@@ -144,7 +144,7 @@ def others(monkeypatch):
         if post_id == "410":
             raise x_extractor.XFetchError("X served a tombstone: this post is unavailable "
                                           "(deleted, restricted, or withheld).", "gone")
-        return {"text": "Low tide at noon, high tide at six", "user": {"screen_name": "harborfixture"},
+        return {"id_str": post_id, "text": "Low tide at noon, high tide at six", "user": {"screen_name": "harborfixture"},
                 "created_at": "2026-02-03T10:00:00.000Z"}
 
     def hn_fetch(item):
@@ -721,9 +721,9 @@ def test_x_failures_retry_only_when_they_can_change(library, youtube, others, ca
                                                     message, retryable):
     import x_extractor
 
-    def refuse(post_id, timeout=20):
+    def refuse(post_id, timeout=20, **_kwargs):
         raise x_extractor.XFetchError(message, "unavailable")
-    monkeypatch.setattr(x_extractor, "fetch_syndication_json", refuse)
+    monkeypatch.setattr(x_extractor, "fetch_post_json", refuse)
     status, payload = check(capsys, X)
     assert (payload["results"][0]["code"], payload["results"][0]["retryable"]) == ("fetch_failed", retryable)
     assert status == (4 if retryable else 0)

@@ -189,7 +189,7 @@ def test_research_join_survives_worker_retry(library, monkeypatch):
     pid = queue.add(server, [URL], None, "full", "normal")["results"][0]["pending_id"]
     assert idx.mark_pending_running(pid)
     monkeypatch.setattr(tools, "call_tool", Mock(side_effect=OSError("offline")))
-    def join_before_retry(message):
+    def join_before_retry(message, **_limits):
         assert idx.enqueue_pending_once(URL, 30, "2000", require_transcript=True) == (pid, False)
         return message
     monkeypatch.setattr(server, "_sanitize_error", join_before_retry)

@@ -20,6 +20,8 @@ class Response(io.BytesIO):
 
 def test_distinct_recordings_with_identical_titles_and_owned_legacy_file(tmp_path, monkeypatch):
     def run(args, **kw):
+        if args[0].endswith("ffprobe"):
+            return subprocess.CompletedProcess(args, 0, '{"streams": [{"codec_name": "mp3"}], "format": {"format_name": "mp3"}}')
         path = Path(args[args.index("-o") + 1].replace("%(ext)s", "mp3"))
         path.write_bytes(args[-1].encode())
         return subprocess.CompletedProcess(args, 0)

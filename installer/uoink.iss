@@ -114,8 +114,8 @@ InstallingLabel=This only takes a minute.
 StatusExtractFiles=Copying Uoink files...
 ClickFinish=
 FinishedHeadingLabel=Uoink is installed
-FinishedLabelNoIcons=Uoink opens next and walks you through adding the browser button. Then click Uoink under any YouTube video to save it to your library.
-FinishedLabel=Uoink opens next and walks you through adding the browser button. Then click Uoink under any YouTube video to save it to your library.
+FinishedLabelNoIcons=Uoink opens next. Paste a YouTube link there to save your first video. You can add the browser button after that.
+FinishedLabel=Uoink opens next. Paste a YouTube link there to save your first video. You can add the browser button after that.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -407,11 +407,11 @@ Name: "{autodesktop}\Uoink Isolated"; \
   Check: IsolatedInstall
 
 [Run]
-; "Open Uoink and add the Chrome button" checkbox on the finish page (default checked).
+; "Open Uoink and save a first video" checkbox on the finish page (default checked).
 Filename: "{app}\python\pythonw.exe"; \
   Parameters: """{app}\uoink_supervisor.py"""; \
   WorkingDir: "{app}"; \
-  Description: "Open Uoink and add the Chrome button"; \
+  Description: "Open Uoink and save a first video"; \
   Flags: postinstall nowait skipifsilent; \
   Check: not IsolatedInstall
 ; A silent install has no finish page, so the entry above never runs there.

@@ -312,6 +312,8 @@ def consumers(network, monkeypatch, tmp_path, request):
     audio_child = Mock(side_effect=audio_run)
     monkeypatch.setattr(subprocess, "run", audio_child)
     monkeypatch.setattr("uoink_processes.run_owned", audio_child)
+    # The download is not real audio; test_media_files_only.py covers this step.
+    monkeypatch.setattr(podcasts, "_as_library_audio", lambda staging, suffix, run: staging / f"audio{suffix}")
 
     def invoke(kind, url):
         if kind == "thumbnail":

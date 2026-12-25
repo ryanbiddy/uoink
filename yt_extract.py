@@ -808,7 +808,7 @@ def main():
     out_root.mkdir(parents=True, exist_ok=True)
 
     print("Fetching title...")
-    ytdlp = ([sys.executable, "-m", "yt_dlp", *_platform.ytdlp_media_args()]
+    ytdlp = ([sys.executable, "-P", "-m", "yt_dlp", *_platform.ytdlp_media_args()]
              if sys.platform == "darwin" else ["yt-dlp"])
     metadata = json.loads(subprocess.check_output(
         [*ytdlp, "--dump-single-json", "--skip-download", "--", url], text=True, encoding="utf-8"))
@@ -841,7 +841,7 @@ def main():
         [
             _platform.media_binary("ffmpeg") if sys.platform == "darwin" else "ffmpeg",
             "-loglevel", "error", "-y",
-            "-i", str(video_file),
+            *_platform.MEDIA_FILES_ONLY, "-i", str(video_file),
             "-vf", f"fps=1/{args.interval}:round=up",
             "-q:v", "2",
             str(shots_dir / "shot_%04d.jpg"),

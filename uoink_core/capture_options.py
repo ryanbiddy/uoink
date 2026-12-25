@@ -201,6 +201,7 @@ def highlight_frames(metadata, duration):
 def make_sheet(media, frames, *, run, ffmpeg, cancel_event, check_cancel):
     """Seek in the local capture before cleanup. Never open a second source."""
     from PIL import Image, ImageDraw, ImageOps
+    from _platform import MEDIA_FILES_ONLY
     tiles = []
     with tempfile.TemporaryDirectory(dir=media.parent, prefix=".frames-") as tmp:
         for i, row in enumerate(frames):
@@ -208,7 +209,7 @@ def make_sheet(media, frames, *, run, ffmpeg, cancel_event, check_cancel):
             frame = Path(tmp) / f"{i}.jpg"
             try:
                 run([ffmpeg, "-nostdin", "-loglevel", "error", "-ss", str(row["seconds"]),
-                     "-i", str(media), "-map", "0:v:0", "-frames:v", "1", "-vf",
+                     *MEDIA_FILES_ONLY, "-i", str(media), "-map", "0:v:0", "-frames:v", "1", "-vf",
                      "scale=320:180:force_original_aspect_ratio=decrease", "-q:v", "2", str(frame)],
                     cancel_event=cancel_event, check=True, timeout=20,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

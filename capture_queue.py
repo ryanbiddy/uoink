@@ -470,7 +470,10 @@ def settle(server, idx, row):
     code = {"youtube_bot_check": "bot_check", "capture_busy": "busy", "youtube_rate_limit": "rate_limited"}.get(code, code)
     if isinstance(result.get("retry_after_seconds"), int):
         receipt["retry_after_seconds"] = result["retry_after_seconds"]
-    message = server._sanitize_error(str(result.get("error") or result.get("partial_reason") or code))
+    error = result.get("error") or result.get("partial_reason") or code
+    if isinstance(error, dict):  # a platform refusal, with install steps longer than the usual limit
+        error = error.get("message") or code
+    message = server._sanitize_error(str(error), max_len=500)
     with idx.write_transaction() as db:
         stored = db.execute("SELECT result_json FROM pending_yoinks WHERE pending_id=?", (pending_id,)).fetchone()
         _record_failure(db, pending_id, row["attempt_count"], receipt, code, message, stored[0] if stored else None)
@@ -611,7 +614,13 @@ def profile_pacer(root, gap, clock_override):
 
 class PacerWait(RuntimeError):
     def __init__(self, reason, seconds=1):
-        super().__init__("YouTube capture is waiting: " + reason)
+        # People read this on saved-later rows and in Activity; code reads .reason.
+        super().__init__({
+            "busy": "Waiting for another YouTube save to finish.",
+            "pace": "Waiting a moment between YouTube saves.",
+            "rate_limited": "YouTube asked Uoink to slow down. This save waits, then tries again.",
+            "bot_check": "YouTube is checking for bots. This save waits, then tries again.",
+        }.get(reason, "This YouTube save is waiting its turn."))
         self.reason = reason
         self.seconds = max(1, math.ceil(seconds))
 
