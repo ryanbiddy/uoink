@@ -119,7 +119,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### For contributors
 
 - `python scripts/run_tests.py` runs nearly every test in 5 to 10 minutes, and `--full` runs
-  what CI runs. The Windows tests in CI take 20 to 36 minutes. They took about 90.
+  what CI runs. The Windows tests in CI take 20 to 40 minutes. They took about 90.
 - `verify.md` and `REVIEW.md` say how to check a change and what blocks a merge.
 - GitHub Actions builds the unsigned Windows installer for changes that can affect it.
 - CI runs the OpenRouter cookbook tests.
