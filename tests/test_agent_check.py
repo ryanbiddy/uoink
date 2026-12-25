@@ -721,9 +721,9 @@ def test_x_failures_retry_only_when_they_can_change(library, youtube, others, ca
                                                     message, retryable):
     import x_extractor
 
-    def refuse(post_id, timeout=20):
+    def refuse(post_id, timeout=20, **_kwargs):
         raise x_extractor.XFetchError(message, "unavailable")
-    monkeypatch.setattr(x_extractor, "fetch_syndication_json", refuse)
+    monkeypatch.setattr(x_extractor, "fetch_post_json", refuse)
     status, payload = check(capsys, X)
     assert (payload["results"][0]["code"], payload["results"][0]["retryable"]) == ("fetch_failed", retryable)
     assert status == (4 if retryable else 0)

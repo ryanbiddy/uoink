@@ -7262,8 +7262,8 @@ SAVE_ERROR_CODES_BY_TOOL = {
     "uoink_video": _FETCH_SAVE_CODES | {"bot_check", "media_requires_ffmpeg", "unsupported_url"},
     "uoink_url": _FETCH_SAVE_CODES | _HN_CODES | {"bad_url", "bot_check", "disabled", "media_requires_ffmpeg", "video_failed",
                                                   "x_login_wall"},
-    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "parse_failed",
-                                   "x_login_wall"},
+    "uoink_x": _LINK_SAVE_CODES | {"bad_url", "disabled", "empty", "fetch_failed", "network", "not_found",
+                                   "parse_failed", "x_login_wall"},
     "uoink_page": _FETCH_SAVE_CODES | _HN_CODES | {
         "article_body_not_found", "feed_unreachable", "host_blocked", "host_not_allowed", "page_fetch_failed",
         "page_fetch_too_large", "page_redirect", "port_not_allowed", "unsupported_source", "upstream_http_error",

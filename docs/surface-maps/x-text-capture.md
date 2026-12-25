@@ -1,7 +1,7 @@
 # Surface map: X text/thread capture (U-15, shipped V-2b)
 
 Captures the TEXT of an X post plus the author's own earlier chain as a
-yoink. X used to be video-only (yt-dlp with `twitter:api=syndication`);
+yoink. X used to be video-only (through yt-dlp);
 this adds the text path over the same public endpoint. **V-2b ships it on
 by default**: a single X post now captures its words, and its video too
 when it has one -- no longer video-only.
@@ -32,6 +32,24 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
   digit emitter (jsinterp.py, Unlicense) so the Python output matches the
   browser digit for digit; `test_u15_x_capture.py` pins 4 node-generated
   reference tokens.
+- **When X refuses** (`fetch_post_json`): X has answered 403 to apps at that
+  endpoint since 2026-12-18. A 403, 404 or unreadable answer falls back to
+  X's documented oEmbed service, `https://publish.x.com/oembed`
+  (`fetch_embed_json`, parsed by `uoink_core/x_embed.py`). A timeout, 429 or
+  5xx does not: those stay retryable. Uoink does not send the signature and
+  `Origin` X's own widget now sends, because X added that check on purpose.
+  - The embed gives the words, author and day. The exact time comes from the
+    post ID. It gives no parent, counts or media files.
+  - Up to 6 `t.co` links per post are followed one hop. `/video/1` or
+    `/photo/1` names the media, the last link to another post is the quoted
+    post (read the same way, once), and an Article link is recognised.
+  - `keep_fuller` treats an embed as less than any earlier save, so saving
+    again never drops saved posts, media or counts.
+  - With the FxTwitter switch on, every embed copy is supplemented, which
+    brings the parent and so the earlier posts back.
+- **X video**: yt-dlp's default lookup. Uoink forced
+  `twitter:api=syndication` from v3.2 to 3.21, and that is the closed
+  endpoint.
 - **Thread walk** (`collect_thread`): fetch the shared post, then follow
   `in_reply_to_status_id_str` upward while the parent is the same author,
   using the embedded `parent` payload when present (zero extra fetches for
@@ -41,8 +59,8 @@ House pattern of `reddit_extractor.py`: fetch separated from parse/render,
   links upward. Posts BELOW the shared one are unreachable without
   authenticated GraphQL. The rendered markdown says exactly that, and the
   metadata carries `capture_scope`.
-- **Failure copy** (all `ValueError` -> `{ok:false, code, error}`): 404
-  ("deleted, protected account, or X refusing the public endpoint"), 429
+- **Failure copy** (all `ValueError` -> `{ok:false, code, error}`): 404 from
+  X's embed (`not_found`: deleted, protected or suspended), 429
   rate limit, empty body, non-JSON block page, `TweetTombstone`. A
   text-less video post returns `code: "empty"` and points at the regular
   Uoink button.

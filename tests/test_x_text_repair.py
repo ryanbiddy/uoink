@@ -72,6 +72,7 @@ def net(monkeypatch):
                        "user": {"name": "Example Writer", "screen_name": "example_writer"},
                        "entities": {"urls": []}},
         },
+        "embed": {},
         "fxtwitter": {LONG["tweet_id"]: LONG["fxtwitter"], MEDIA["tweet_id"]: MEDIA["fxtwitter"]},
         "whole_text": whole_text,
     }
@@ -82,6 +83,8 @@ def net(monkeypatch):
             host, tweet_id = "syndication", parse_qs(urlparse(url).query)["id"][0]
         elif url.startswith(FX):
             host, tweet_id = "fxtwitter", url.rstrip("/").rsplit("/", 1)[-1]
+        elif url.startswith(x_extractor.OEMBED_URL):
+            host, tweet_id = "embed", parse_qs(urlparse(url).query)["url"][0].rsplit("/", 1)[-1]
         else:
             pytest.fail(f"unexpected request {url}")
         state["log"].append((host, tweet_id))
@@ -444,7 +447,7 @@ def test_only_one_function_talks_to_fxtwitter():
                     and isinstance(node.value, ast.Attribute) and node.value.attr == "request"):
                 pytest.fail(f"{fn.name} calls urllib.request.urlopen directly")
     assert users == {"fetch_fxtwitter_status"}
-    assert openers == {"fetch_syndication_json", "fetch_fxtwitter_status"}
+    assert openers == {"fetch_syndication_json", "fetch_fxtwitter_status", "_fetch_oembed", "_short_link_target"}
     source = ast.get_source_segment((root / "x_extractor.py").read_text(encoding="utf-8"),
                                     next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
                                          and n.name == "fetch_fxtwitter_status"))
@@ -654,8 +657,11 @@ def test_article_rate_limit_and_tombstone_are_typed(lib, net, clock):
     x_extractor.reset_fxtwitter_state()
     net["fxtwitter"][case["tweet_id"]] = {"code": 200, "status": {"type": "tombstone", "id": case["tweet_id"]}}
     assert job._fetch_article_item(job._candidates()[0])["outcome"] == "gone"
-    del net["syndication"][case["tweet_id"]]  # an ambiguous X 404
+    del net["syndication"][case["tweet_id"]]  # an ambiguous X 404, and X's embed refuses to say
+    net["embed"][case["tweet_id"]] = urllib.error.HTTPError(x_extractor.OEMBED_URL, 403, "fixture", {}, None)
     assert job._fetch_article_item(job._candidates()[0])["outcome"] == "network"
+    del net["embed"][case["tweet_id"]]  # X's embed has no such post either
+    assert job._fetch_article_item(job._candidates()[0])["outcome"] == "gone"
     net["syndication"][case["tweet_id"]] = {"__typename": "TweetTombstone"}
     assert job._fetch_article_item(job._candidates()[0])["outcome"] == "gone"
 

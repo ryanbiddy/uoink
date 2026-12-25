@@ -65,7 +65,10 @@ Uoink makes these outbound requests:
   the parent story by ID. The linked article or video is a separate save.
   A pasted X post uses X's public syndication endpoint at
   `cdn.syndication.twimg.com`, and an X video's post text comes from the same
-  endpoint. When you save a post from an open X tab with the extension, it
+  endpoint. When X refuses that request, Uoink asks X's embed service at
+  `publish.x.com` for the post and any post it quotes, and asks `t.co`, X's
+  link shortener, where the links in those posts point. It does not open the
+  linked pages. When you save a post from an open X tab with the extension, it
   also reads that post's text from the page and sends it only to Uoink on
   your computer. A web-page or podcast capture requests the
   user-supplied web page or podcast feed. When you paste an Apple Podcasts link,
@@ -87,7 +90,8 @@ Uoink makes these outbound requests:
   about the links you supplied. The requests carry your IP address and the
   request headers needed by the site.
   - For an X post, Uoink sends the post ID, a public token calculated from
-    that ID and the language code `en` to `cdn.syndication.twimg.com`.
+    that ID and the language code `en` to `cdn.syndication.twimg.com`. When X
+    refuses, it sends the post's address to `publish.x.com`.
     For Reddit, it requests the thread path as JSON from `www.reddit.com`.
     For Hacker News, it sends the item ID to `hn.algolia.com`. Blocking
     either the Hacker News site or Algolia also blocks this check.

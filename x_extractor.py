@@ -1,7 +1,12 @@
 """X (Twitter) post text + self-thread extractor (U-15, v3.2.6).
 
 Captures the text of an X post, plus the earlier posts in the author's own
-reply chain. The public syndication endpoint supplies the chain links. It
+reply chain. Since 2026-12-18 X refuses the public syndication endpoint to
+apps (HTTP 403), so a refused lookup falls back to X's documented embed
+service (fetch_embed_json), which holds the one post and names no parent.
+Uoink does not copy the signature X's own widget sends to get past that.
+
+The public syndication endpoint supplies the chain links. It
 cuts long posts short (see x_fulltext). The full text then comes from the
 open X tab when the extension saves the post the person is looking at
 (``dom_post``), or from FxTwitter API v2, a free community service, only
@@ -42,10 +47,16 @@ from datetime import datetime, timezone
 
 import x_article_extractor
 import x_fulltext
-from uoink_core import x_evidence
+from uoink_core import x_embed, x_evidence
 
 SOURCE_TYPE = "x_thread"
 SYNDICATION_URL = "https://cdn.syndication.twimg.com/tweet-result"
+# X's documented, login-free embed service. It answers when the lookup above
+# refuses (HTTP 403 for every post since 2026-12-18).
+OEMBED_URL = "https://publish.x.com/oembed"
+OEMBED_MAX_BYTES = 256 * 1024
+EMBED_LINKS_MAX = 6  # t.co links followed per post, one hop each
+EMBED_TIME_BUDGET_SEC = 15  # one post's embed, its links and its quoted post
 FXTWITTER_STATUS_URL = "https://api.fxtwitter.com/2/status/{tweet_id}"
 # These X page aliases must never fall through to the generic page probe.
 X_PAGE_HOSTS = ("x.com", "twitter.com", "fixupx.com", "fxtwitter.com", "vxtwitter.com")
@@ -67,6 +78,7 @@ def _app_version() -> str:
 
 # FxTwitter's docs ask callers to name themselves.
 FXTWITTER_USER_AGENT = f"Uoink/{_app_version()} (+https://uoink.app)"
+EMBED_USER_AGENT = FXTWITTER_USER_AGENT
 MAX_THREAD_HOPS = 25  # ancestor cap so a hostile chain can't loop us
 MAX_LATER_POSTS = 100  # later posts kept from one FxTwitter thread answer
 MAX_THREAD_ENTRIES = 250  # entries read from one FxTwitter thread answer
@@ -244,12 +256,105 @@ def fetch_syndication_json(tweet_id: str, *, timeout: int = 20) -> dict:
     return data
 
 
+def _fetch_oembed(tweet_id: str, *, timeout: float) -> dict:
+    """X's embed answer for one post, as a post payload (x_embed.parse)."""
+    query = urllib.parse.urlencode({"url": f"https://x.com/i/status/{tweet_id}", "omit_script": "1",
+                                    "dnt": "1", "lang": "en"})
+    req = urllib.request.Request(f"{OEMBED_URL}?{query}", headers={
+        "User-Agent": EMBED_USER_AGENT, "Accept": "application/json"})
+    try:
+        with _urlopen(req, timeout) as resp:
+            raw = _read_body(resp, OEMBED_MAX_BYTES, "X")
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            raise XFetchError("X has no public post at this link. It may be deleted, or its account "
+                              "may be protected or suspended. Nothing was saved.", "not_found")
+        if e.code == 429:
+            raise XFetchError("X is rate-limiting (429). Wait a minute and try again.", "rate_limited",
+                              x_fulltext._retry_after(e.headers))
+        kind = {408: "network", 500: "busy", 502: "busy", 503: "busy", 504: "busy"}.get(e.code, "unavailable")
+        raise XFetchError(f"X would not share this post publicly (HTTP {e.code}). Nothing was saved. "
+                          "If you can open it on X, use Uoink this post in the extension.", kind)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise XFetchError(f"Couldn't reach X: {getattr(e, 'reason', e)}", "network")
+    try:
+        return x_embed.parse(json.loads(raw), tweet_id)
+    except ValueError as e:  # also a JSONDecodeError
+        raise XFetchError(f"X's embed answer could not be read ({e}).", "unavailable")
+
+
+def _short_link_target(link: str, *, timeout: float) -> str | None:
+    """Where a t.co link points: its own redirect, never followed further."""
+    req = urllib.request.Request(link.replace("http://", "https://", 1), headers={"User-Agent": EMBED_USER_AGENT})
+    try:
+        with _urlopen(req, timeout):
+            return None
+    except urllib.error.HTTPError as e:
+        location = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) and e.headers else None
+        return x_evidence.safe_url(location)
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+
+def fetch_embed_json(tweet_id: str, *, timeout: float = 20, links: bool = True) -> dict:
+    """One post from X's embed service, shaped like the syndication payload.
+
+    It holds the post's words, author, time, links, the kind of media and the
+    quoted post. X's embed names no parent, no counts and no media files.
+    ``links=False`` asks for the words alone and follows no t.co link."""
+    if not is_post_id(tweet_id):
+        raise XFetchError("That isn't an X post id.", "unavailable")
+    deadline = _chain_clock() + min(timeout, EMBED_TIME_BUDGET_SEC)
+
+    def read(post_id):
+        payload = _fetch_oembed(post_id, timeout=max(1, deadline - _chain_clock()))
+        found, unread = {}, False
+        if not links:
+            return payload, None
+        for link in x_embed.short_links(payload)[:EMBED_LINKS_MAX]:
+            left = deadline - _chain_clock()
+            found[link] = left >= 1 and (_short_link_target(link, timeout=min(5, left))
+                                         or _short_link_target(link, timeout=min(5, left))) or None
+            unread = unread or not found[link]
+        payload, quoted = x_embed.with_links(payload, found)
+        payload["_uoink_links_unread"] = unread or len(x_embed.short_links(payload)) > EMBED_LINKS_MAX
+        return payload, quoted
+
+    payload, quoted = read(str(int(tweet_id)))
+    if quoted:
+        try:
+            quote, _nested = read(quoted) if deadline - _chain_clock() >= 1 else (None, None)
+        except XFetchError:
+            quote = None
+        payload["quoted_tweet"] = quote or {"id_str": quoted, "text": ""}
+    evidence = x_evidence.shape(payload, x_embed.PROVIDER)
+    if payload.get("_uoink_links_unread") and not evidence["media"]:
+        # A media link reads like any other until it is followed, so say that
+        # the post may have a video nobody looked at.
+        evidence["media_status"] = "unread links"
+    payload["_uoink_x_evidence"] = evidence
+    return payload
+
+
+def fetch_post_json(tweet_id: str, *, timeout: float = 20, links: bool = True) -> dict:
+    """One post, from X's public lookup or, when that refuses, X's embed.
+    A busy, slow or rate-limiting X is not a refusal: those stay retryable
+    failures, because the lookup's answer holds more than the embed's."""
+    started = _chain_clock()
+    try:
+        return fetch_syndication_json(tweet_id, timeout=timeout)
+    except XFetchError as refused:
+        if refused.kind != "unavailable" or not is_post_id(tweet_id):
+            raise
+    return fetch_embed_json(tweet_id, timeout=max(1, timeout - (_chain_clock() - started)), links=links)
+
+
 def fetch_tweet_json(tweet_id: str, *, timeout: int = 20, fxtwitter: bool = False,
                      dom_post: dict | None = None) -> dict:
-    """The syndication payload, completed where X cut it short. ``dom_post``
+    """X's payload for a post, completed where X cut it short. ``dom_post``
     is the post text the extension read from the open X tab (stays on the
     computer). ``fxtwitter`` is the user's opt-in third-party lookup."""
-    data = fetch_syndication_json(tweet_id, timeout=timeout)
+    data = fetch_post_json(tweet_id, timeout=timeout)
     return complete_payload(data, tweet_id, timeout=timeout,
                             fxtwitter=fxtwitter, dom_post=dom_post)
 
@@ -269,7 +374,8 @@ def complete_payload(data: dict, tweet_id: str, *, timeout: int = 20,
         data = dict(data, _uoink_x_evidence=x_evidence.shape(data))
     if dom_post and data["_uoink_x_evidence"].get("text_completeness") == "truncated":
         data = merge_dom_post(data, dom_post)
-    if fxtwitter and _needs_full_text(data["_uoink_x_evidence"]):
+    if fxtwitter and (_needs_full_text(data["_uoink_x_evidence"])
+                      or x_evidence.embed_only(data["_uoink_x_evidence"])):
         try:
             status = fetch_fxtwitter_status(tweet_id, timeout=timeout)
         except XFetchError as exc:
@@ -318,8 +424,8 @@ def post_text_record(tweet_id: str, *, timeout: int = 15, fxtwitter: bool = Fals
     ``long_post`` is True when X marked the post as cut off, which is the
     only reliable signal: a post that is simply 270 characters long is not
     a long post. ``complete`` is True when the text is the whole post."""
-    data = (_fetch_syndication or fetch_syndication_json)(tweet_id, timeout=timeout)
-    first = x_evidence.shape(data)
+    data = (_fetch_syndication or fetch_post_json)(tweet_id, timeout=timeout)
+    first = data.get("_uoink_x_evidence") or x_evidence.shape(data)
     long_post = first["text_completeness"] == "truncated"
     quote_long = ((first.get("quote") or {}).get("text_completeness") == "truncated")
     data = (_complete or complete_payload)(dict(data, _uoink_x_evidence=first), tweet_id,
@@ -775,7 +881,10 @@ def _merge_full_text(syndication: dict, status: dict | None, provider: str, *,
     expected_id = str(syndication.get("id_str") or syndication.get("id") or "")
     status_id = str((status or {}).get("id_str") or (status or {}).get("id") or "")
     if isinstance(status, dict) and is_post_id(expected_id) and status_id == expected_id:
-        evidence = x_evidence.merge(evidence, x_evidence.shape(status, provider))
+        more = x_evidence.shape(status, provider)
+        if x_evidence.embed_only(evidence):
+            evidence = x_evidence.without_unnamed_media(evidence, more)
+        evidence = x_evidence.merge(evidence, more)
     else:
         evidence = x_evidence.sanitize_urls(evidence)
         evidence["provider_status"][provider] = failure
@@ -920,7 +1029,7 @@ def collect_thread(tweet_id: str, *, timeout: int = 20, _fetch=None, _supplement
             # Syndication and the FxTwitter supplement each get what is left,
             # so one hop never takes twice its share.
             page = dom_post if str(post_id) == str(tweet_id) else None
-            data = fetch_syndication_json(post_id, timeout=kwargs.get("timeout", timeout))
+            data = fetch_post_json(post_id, timeout=kwargs.get("timeout", timeout))
             if fxtwitter and str(post_id) == str(tweet_id):
                 read_thread(data)
             return complete_payload(data, post_id, timeout=left(), dom_post=page,
@@ -1177,6 +1286,9 @@ def render_markdown(tweets: list[dict], source_url: str, *, later_posts_checked:
         scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
                  "post and the earlier posts in the author's own chain. Uoink "
                  "checked for the author's later posts and found no later posts.")
+    elif count == 1 and x_evidence.embed_only(root["evidence"]):
+        scope = ("1 post captured, from X's own embed of it. Uoink could not check "
+                 "for other posts in the same thread.")
     else:
         scope = (f"{count} post{'s' if count != 1 else ''} captured: the shared "
                  "post and the earlier posts in the author's own chain. Replies "
@@ -1290,7 +1402,8 @@ SWITCH_NAME = "Get full long posts and Articles through FxTwitter in Settings, C
 
 
 def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: bool,
-                   fxtwitter_thread: str | None = None, may_have_later: bool = True) -> str | None:
+                   fxtwitter_thread: str | None = None, may_have_later: bool = True,
+                   embed: str | None = None, links_unread: bool = False) -> str | None:
     """One plain sentence or two for the answer of a save that is not the
     whole thread, saying what is missing and how to get it. None when the
     save holds everything the sources offer."""
@@ -1313,6 +1426,17 @@ def cut_off_notice(reason: str | None, *, fxtwitter: bool, later_posts_checked: 
         return ("Some of the author's later posts were left out: they answered one post more than once, "
                 "or the thread is longer than Uoink keeps in one save. Save the link to a later post "
                 "to keep its part of the thread.")
+    if embed == "kept":
+        return ("X no longer answers Uoink's usual post lookup. Uoink kept the fuller copy it already had "
+                "and could not check for other posts in the thread.")
+    if embed:
+        text = ("X no longer answers Uoink's usual post lookup, so this copy comes from X's own embed of the "
+                "post. It holds this one post. If it is part of a thread, the other posts were not saved. "
+                + ("FxTwitter could not add them this time. Save it again later."
+                   if fxtwitter and fxtwitter_thread != "switched off" else
+                   "To save them too, turn on both FxTwitter settings in Settings, Capture, or save each post."))
+        return text + (" Some of its links did not answer, so Uoink can't say whether the post has a "
+                       "video. Save it again later to check." if links_unread else "")
     if later_posts_checked or not may_have_later:
         return None
     if fxtwitter and fxtwitter_thread is None:
@@ -1337,8 +1461,8 @@ def article_capture(tweet_id: str, *, timeout: int = 15) -> dict | None:
     Unlike extract_x_thread this raises XFetchError with its ``kind``
     (gone, also for a tombstone; rate_limited; disabled; unavailable;
     network), so the job can pace itself and keep a gone post as it is."""
-    data = fetch_syndication_json(tweet_id, timeout=timeout)
-    evidence = x_evidence.sanitize_urls(x_evidence.shape(data))
+    data = fetch_post_json(tweet_id, timeout=timeout)
+    evidence = x_evidence.sanitize_urls(data.get("_uoink_x_evidence") or x_evidence.shape(data))
     article = linked_article(evidence)
     if not article:
         raise XFetchError("The post no longer links only to an X Article.", "not_article")
@@ -1374,7 +1498,7 @@ def extract_x_thread(url: str, *, timeout: int = 20, _fetch=None, _supplement=No
         tweets = collect_thread(tweet_id, timeout=timeout, _fetch=_fetch, _supplement=_supplement,
                                 fxtwitter=fxtwitter, dom_post=dom_post, report=report)
     except XFetchError as e:
-        code = e.kind if e.kind in ("rate_limited", "network", "busy") else "fetch_failed"
+        code = e.kind if e.kind in ("rate_limited", "network", "busy", "not_found") else "fetch_failed"
         out = {"ok": False, "code": code, "error": str(e)}
         if code == "rate_limited" and e.retry_after:
             out["retry_after_seconds"] = max(1, int(math.ceil(e.retry_after)))
@@ -1410,7 +1534,7 @@ def _shared_tweet(tweets: list[dict], tweet_id: str) -> dict:
 
 def _thread_result(tweets: list[dict], tweet_id: str, *, later_posts_checked: bool,
                    fxtwitter_thread: str | None, fxtwitter: bool,
-                   later_posts_left_out: bool = False) -> dict:
+                   later_posts_left_out: bool = False, kept: bool = False) -> dict:
     """The extract_result for posts in reading order (see extract_x_thread)."""
     root = tweets[0]
     shared = _shared_tweet(tweets, tweet_id)
@@ -1431,9 +1555,11 @@ def _thread_result(tweets: list[dict], tweet_id: str, *, later_posts_checked: bo
     help_ = cut_off_help(tweets, article, f"https://x.com/{shared['author_handle'] or 'i'}/status/{tweet_id}")
     reason = save_gap(tweets, help_, later_posts_left_out=later_posts_left_out)
     replies = (shared["evidence"].get("engagement") or {}).get("replies")
+    embed = "kept" if kept else "only" if x_evidence.embed_only(shared["evidence"]) else None
     notice = cut_off_notice(reason, fxtwitter=fxtwitter, later_posts_checked=later_posts_checked,
                             fxtwitter_thread=fxtwitter_thread,
-                            may_have_later=shared is tweets[-1] and replies != 0)
+                            may_have_later=shared is tweets[-1] and replies != 0,
+                            embed=embed, links_unread=shared["evidence"].get("media_status") == "unread links")
     scope = x_evidence.THREAD_SCOPE if later_posts_checked else x_evidence.SCOPE
     return {
         "ok": True,
@@ -1456,7 +1582,9 @@ def _thread_result(tweets: list[dict], tweet_id: str, *, later_posts_checked: bo
             "fxtwitter_thread": fxtwitter_thread,
             "x_capture": x_evidence.capture([t["evidence"] for t in tweets], scope),
         },
-        "extraction_engine": "+".join(["x-syndication", *full_text_sources]),
+        "extraction_engine": "+".join([
+            "x-embed" if x_embed.PROVIDER in shared["evidence"].get("providers", ()) else "x-syndication",
+            *full_text_sources]),
         "extracted_at": _now_iso(),
         "links": [dict(link, href=x_evidence.safe_url(link.get("expanded_url")) or x_evidence.safe_url(link.get("url")))
                   for t in tweets for link in t["evidence"]["expanded_links"]
@@ -1520,11 +1648,30 @@ def _continues(fresh: dict, saved: dict) -> bool:
     return x_fulltext.extends(text, saved.get("text") or "")
 
 
+def _with_saved_evidence(fresh: dict, saved: dict) -> dict:
+    """X's embed holds less than an earlier save: no media files, counts or
+    parent. The saved post stays, and only different words replace its text."""
+    out = copy.deepcopy(saved)
+    mentions = re.compile(r"^(?:@\w+\s+)+")  # a reply's leading @handles
+    new, old = (mentions.sub("", x_fulltext.normalize(post.get("text") or "")) for post in (fresh, saved))
+    if new and new != old and not _continues(fresh, saved):
+        for key in _TEXT_KEYS:
+            out[key] = copy.deepcopy(fresh.get(key))
+        out["expanded_links"] = x_evidence.union(fresh.get("expanded_links") or [], saved.get("expanded_links") or [])
+    if not out.get("quote") and fresh.get("quote"):
+        out["quote"], out["quote_status"] = copy.deepcopy(fresh["quote"]), fresh.get("quote_status")
+    out["providers"] = x_evidence.union(saved.get("providers") or [], fresh.get("providers") or [])
+    out["provider_status"] = {**(saved.get("provider_status") or {}), **(fresh.get("provider_status") or {})}
+    return out
+
+
 def _with_saved_text(fresh: dict, saved: dict) -> dict | None:
     """``fresh`` with the saved text where the saved copy is the fuller one:
     it continues the fresh words (a post X cut short this time), or has the
     same words already marked complete. None when the fresh copy stands (an
     edited post takes its new words)."""
+    if x_evidence.embed_only(fresh) and not x_evidence.embed_only(saved):
+        return _with_saved_evidence(fresh, saved)
     out, changed = copy.deepcopy(fresh), False
     if _continues(fresh, saved) or (
             x_fulltext.normalize(fresh.get("text") or "") == x_fulltext.normalize(saved.get("text") or "")
@@ -1576,7 +1723,9 @@ def keep_fuller(result: dict, saved: dict | None) -> dict:
     ids = sorted(fresh, key=int)
     root = fresh[ids[0]]
     stop = root.get("missing_parent") if isinstance(root.get("missing_parent"), dict) else {}
-    keep_earlier = stop.get("reason") in _KEEP_EARLIER_ON and not stop.get("gone")
+    # X's embed never names a parent, so it says nothing about earlier posts.
+    keep_earlier = x_evidence.embed_only(root) or (
+        stop.get("reason") in _KEEP_EARLIER_ON and not stop.get("gone"))
     checked = bool(meta.get("later_posts_checked"))
     merged, changed = dict(fresh), False
     for raw in old_posts:
@@ -1608,6 +1757,8 @@ def keep_fuller(result: dict, saved: dict | None) -> dict:
         tweets, tweet_id, later_posts_checked=checked or bool(old_meta.get("later_posts_checked")),
         fxtwitter_thread=meta.get("fxtwitter_thread"), fxtwitter=meta.get("fxtwitter_thread") is not None,
         later_posts_left_out=(meta.get("cut_off_reason") == "later_posts" or
-                              (not checked and old_meta.get("cut_off_reason") == "later_posts")))
+                              (not checked and old_meta.get("cut_off_reason") == "later_posts")),
+        kept=x_evidence.embed_only(_shared_tweet([{"id": i, "evidence": e} for i, e in fresh.items()],
+                                                 tweet_id)["evidence"]) and changed)
     rebuilt["url"] = result["url"]  # same item: the link it was saved under
     return rebuilt

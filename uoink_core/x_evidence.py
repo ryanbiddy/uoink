@@ -329,6 +329,26 @@ def merge(left, right):
     return out
 
 
+def embed_only(post):
+    """True for a post known only from X's embed (x_embed): one post, with no
+    word on its parent, its counts or its media files."""
+    providers = post.get("providers") if isinstance(post, dict) else None
+    return isinstance(providers, list) and "X embed" in providers and not {"syndication", "FxTwitter"} & set(
+        p for p in providers if isinstance(p, str))
+
+
+def without_unnamed_media(embed, more):
+    """The embed's media entries name a kind but no file. Drop them once
+    another record of the post lists the real ones."""
+    out = deepcopy(embed)
+    if more.get("media"):
+        out["media"] = [m for m in out["media"] if m.get("url")]
+    quote, other = out.get("quote"), more.get("quote")
+    if quote and other and other.get("id") == quote.get("id") and other.get("media"):
+        quote["media"] = [m for m in quote["media"] if m.get("url")]
+    return out
+
+
 def expanded_text(post):
     links = {}
     for link in post["expanded_links"]:
@@ -362,6 +382,9 @@ def disclosures(post):
             notes.append(f"Quoted post {_one_line(quote['id'])} unavailable: {_one_line(quote['unavailable_reason'])}.")
     if not post["media"]:
         notes.append("Media availability is unknown.")
+    elif not any(m.get("url") for m in post["media"]):
+        kinds = sorted({str(m.get("type")) for m in post["media"]})
+        notes.append(f"X's embed says the post has a {' and a '.join(kinds)} but gives no file address.")
     else:
         notes.append("Media URLs saved as descriptors. Media files were not downloaded by this capture.")
         if any(m["type"] == "photo" and m.get("alt_text") is None for m in post["media"]):
@@ -373,6 +396,8 @@ def disclosures(post):
     unresolved = set(re.findall(r"https?://t\.co/[A-Za-z0-9]+", expanded_text(post)))
     if unresolved:
         notes.append("Some shortened links could not be expanded from the response.")
+    if embed_only(post):
+        notes.append("X's embed does not name earlier or later posts in the thread.")
     missing_metrics = [key for key, value in post["engagement"].items() if value is None]
     if missing_metrics:
         notes.append("Engagement unavailable: " + ", ".join(missing_metrics) + ".")
