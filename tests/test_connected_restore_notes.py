@@ -1,19 +1,18 @@
-"""A note is changed, then one paired computer goes back to an older index.db.
+"""One paired computer goes back to an older index.db. The other keeps what is newer.
 
-The computer that was not restored must keep the newer note. A restored history that is
-sent again looks newer than it is, and the older note then replaced the newer one on both.
-
-When the restored computer made the change itself, it shows the older note again. 3.21.0
-does the same. Which version should win there is not decided, so it is not asserted.
+This is the app as it ships, with SYNC_AFTER_RESTORE off. A change or a restored history that
+is sent after a restore looks newer than it is, and it replaced the newer version on both
+computers. Off, the restored computer behaves like 3.21.0. The two can stop updating each
+other, which is not asserted: pairing again fixes it, and which version should win is not decided.
 """
 import sqlite3
 
 import pytest
 
+import moments
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
-from test_connected_restore import OTHER, Released, meet, run_as
+from test_connected_restore import OTHER, Released, everything, meet, run_as, view
 from test_connected_transport import A, B, linked  # noqa: F401
-from uoink_core import connected_store
 from uoink_core.connected_store import Catalog
 
 # The other computer, the restored computer before its restore, and after it.
@@ -67,59 +66,80 @@ def test_the_other_computer_keeps_the_newer_note(
     assert notes(other) == ["second wording"]
     if changed_by == "other":
         assert notes(restored) == ["second wording"]
-    if after != "sync_only":  # New changes still arrive, in both directions.
-        assert [p["seconds"] for p in other.catalog.read(OTHER)["pins"]] == [12]
-        assert [p["seconds"] for p in restored.catalog.read(OTHER)["pins"]] == [12]
 
 
-@pytest.mark.parametrize("typed_on", ["restored", "other"])
-def test_changing_the_note_again_brings_both_back_together(machines, linked, tmp_path, typed_on):  # noqa: F811
-    """What docs/connected-library.md tells people to do when the two versions differ."""
+@pytest.mark.parametrize("first", ["restored", "other"])
+@pytest.mark.parametrize("versions", list(VERSIONS))
+def test_a_change_the_backup_caught_before_it_was_shared_replaces_nothing(
+        machines, linked, tmp_path, versions, first):  # noqa: F811
+    """Sharing looks for changes every 90 seconds, so a backup can hold one it has not seen."""
     other, restored, _proxy = linked
-    capture(machines[0])
+    other_kind, before, updated = VERSIONS[versions]
+    run_as(other, other_kind)
+    run_as(restored, before)
+    idx = machines[1].idx
+    capture(machines[1], words="The old transcript.", shelf="Land")
     link = other.manage("invite", {"kind": "computer"})["link"]
     restored.manage("join", {"link": link, "confirm": True})
     meet(other, restored)
-    restored.catalog.edit(VIDEO, "note", "first wording")
-    meet(other, restored)
-    note = restored.catalog.read(VIDEO)["notes"][0]["id"]
+
+    capture(machines[1], words="The old transcript.", shelf="Water")
+    moments.add(idx, VIDEO, 5)
     backup = sqlite3.connect(tmp_path / "backup.db")
-    machines[1].idx._conn.backup(backup)
-    restored.catalog.edit(VIDEO, "change_note", {"id": note, "text": "second wording"})
+    idx._conn.backup(backup)
     meet(other, restored)
-    backup.backup(machines[1].idx._conn)
+    assert view(other, VIDEO)[1] == ["Water"] and view(other, VIDEO)[3] == [5]
+
+    # Save it again into another folder. The backup still points at the old files.
+    old = machines[1].root / "output" / VIDEO
+    held = old.rename(old.with_name("held"))
+    capture(machines[1], words="The newer transcript.", shelf="Land")
+    newer = old.rename(old.with_name("newer"))
+    held.rename(old)
+    row = dict(idx.get_yoink(VIDEO), corpus_path=str(newer / "source.md"), sidecar_path=str(newer / "source.json"))
+    idx.upsert_yoink(row, content="The newer transcript.")
+    moments.remove(idx, VIDEO, 5)
+    meet(other, restored)
+    kept = other.catalog.read(VIDEO)
+    assert "newer" in kept["cues"][0]["text"] and kept["shelves"] == ["Land"] and kept["pins"] == []
+
+    backup.backup(idx._conn)
     backup.close()
-    run_as(restored, Catalog)
+    run_as(restored, updated)
+    {"restored": restored, "other": other}[first].sync()
     meet(other, restored)
-
-    {"restored": restored, "other": other}[typed_on].catalog.edit(
-        VIDEO, "change_note", {"id": note, "text": "third wording"})
-    meet(other, restored)
-    assert notes(other) == notes(restored) == ["third wording"]
+    assert other.catalog.read(VIDEO) == kept
 
 
-def test_after_a_restore_a_clock_that_is_behind_loses_no_newer_note(
-        machines, linked, tmp_path, monkeypatch):  # noqa: F811
-    """The first change can be skipped, as in 3.21.0. The newer note stays and later changes arrive."""
+def test_pairing_again_after_a_restore_shares_new_changes_both_ways(machines, linked, tmp_path):  # noqa: F811
+    """The steps in docs/connected-library.md. Connected notes don't survive them, so people copy those first."""
     other, restored, _proxy = linked
     capture(machines[0])
+    capture(machines[1], OTHER, words="Count the ships in the bay.")
     link = other.manage("invite", {"kind": "computer"})["link"]
     restored.manage("join", {"link": link, "confirm": True})
     meet(other, restored)
     backup = sqlite3.connect(tmp_path / "backup.db")
     machines[1].idx._conn.backup(backup)
-    restored.catalog.edit(VIDEO, "note", "written after the backup")
+    for number in range(4):
+        restored.catalog.edit(VIDEO, "note", "after the backup %d" % number)
     meet(other, restored)
+    other.catalog.edit(VIDEO, "pin", 12)
     backup.backup(machines[1].idx._conn)
     backup.close()
-    run_as(restored, Catalog)
 
-    past = connected_store._now() - 86_400_000
-    monkeypatch.setattr(connected_store, "_now", lambda: past)
-    restored.catalog.edit(VIDEO, "note", "first after the restore")
+    for service, address in ((other, A), (restored, B)):
+        service.manage("disable", {"confirm": True})
+        service.manage("enable", {"address": address, "confirm": True})
+    link = other.manage("invite", {"kind": "computer"})["link"]
+    restored.manage("join", {"link": link, "confirm": True})
     meet(other, restored)
-    restored.catalog.edit(VIDEO, "note", "second after the restore")
+    assert everything(other) == everything(restored) == {VIDEO, OTHER}
+    assert notes(other) == notes(restored) == []
+    restored.catalog.edit(VIDEO, "note", "typed again")
+    other.catalog.edit(OTHER, "pin", 7)
     meet(other, restored)
-    assert "written after the backup" in notes(other)
-    assert "second after the restore" in notes(other)
-    assert {"first after the restore", "second after the restore"} <= set(notes(restored))
+    for service in (other, restored):
+        assert service._last["online"] and "reason" not in service._last
+        assert notes(service) == ["typed again"]
+        assert [pin["seconds"] for pin in service.catalog.read(OTHER)["pins"]] == [7]

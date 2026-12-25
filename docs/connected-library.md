@@ -160,40 +160,34 @@ and starts a new pairing. The archive can include edits from both computers.
 
 ## Restoring a backup
 
-You can put an older `index.db` back on a paired computer without pairing again.
-Changes made after the restore reach the other computer, even if it still runs
-3.21.0, as long as the restored computer's clock is right. Uoink numbers each
-change from that clock, so a new change comes after the ones the other computer
-has already read.
+Pair the two computers again after you put an older `index.db` back on one of
+them. Until you do, they can stop updating each other. The other computer keeps
+its newer versions, and the restored one shows what the backup had. It can also
+skip the first changes you make on the restored computer, and there may be no
+warning. 3.21.0 behaves the same way.
 
-The two computers can still show different versions of what you changed on the
-restored computer after the backup was made. The other computer keeps the later
-version, and the restored one shows what the backup had. Neither shows a
-warning. For example, a note you reworded reads the new way on one computer and
-the old way on the other. To bring them back together, type the version you want
-on either computer.
+1. On the computer you didn't restore, open the connected library and copy any
+   notes you want to keep. Check which shelves, pins and hidden saves you added
+   there too.
+2. Choose **Disconnect** on both computers. This removes the connected copies,
+   and what you added to them, from both. Your own saves stay. Each computer
+   writes the changes made on it to a file, but Uoink can't import that file yet.
+   A note you wrote on the restored computer after the backup is in neither file,
+   so step 1 is the only way to keep it.
+3. Pair the computers again. Disconnecting also forgets a paired phone, so pair
+   that again too.
+4. Add the notes, shelves, pins and hidden saves again.
 
-If the restored computer made changes after the restore with 3.21.0 or with a
-clock that was behind, the other computer may have skipped them. They stay on
-the restored computer. Make the change again there. Don't disconnect to fix
-this: disconnecting removes the connected notes on both computers, and Uoink
-can't import the file it saves them to. Uoink doesn't send the restored history
-again on its own, because an older note could then replace a newer one on both
-computers. The rule for which version should win after a restore is still to be
-decided.
+If you'd rather not lose anything while you check, choose **Pause sharing** on
+both computers first. You can still search and read the copies.
 
-There is one exception. Sharing checks this library for changes about every 90
-seconds while it's on. If the backup was made before Uoink had checked your last
-transcript, shelf or pin change, the restored computer sends that change as if
-you had just made it, and it can replace a later one on the other computer.
-Let the computers finish an update before you make a backup.
+A phone asks for each save directly, so a restore doesn't leave it out of step.
+If you open a kept save that the restored computer no longer has, the phone
+removes its offline copy.
 
-- An older backup doesn't count as a delete. The other computer keeps copies and
-  edits that the backup doesn't have. They don't return to the restored computer.
-- The other computer's own saves, shelves and edits stay as they are.
-- A phone asks for each save directly, so it doesn't have a position to correct.
-  If you open a kept save that the restored computer no longer has, the phone
-  removes its offline copy.
+Uoink doesn't try to catch the two computers up on its own. A change from the
+backup would look newer than it is, and could replace a newer one on both
+computers. Which version should win after a restore is still to be decided.
 
 ## When something fails
 
