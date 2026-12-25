@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.error
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -214,7 +215,8 @@ def test_links_are_followed_one_hop_and_capped(refused):
     payload = x_extractor.fetch_embed_json(ID)
     asked = [url for url in refused["calls"] if url.startswith("https://t.co/")]
     assert len(set(asked)) == x_extractor.EMBED_LINKS_MAX
-    assert not any("example.org" in url for url in refused["calls"])
+    hosts = {urllib.parse.urlsplit(url).hostname for url in refused["calls"]}
+    assert hosts == {"publish.x.com", "t.co"}
     assert "javascript" not in json.dumps(payload["entities"])
 
 
@@ -243,3 +245,135 @@ def test_fxtwitter_media_replaces_the_embeds_nameless_entries():
                             "FxTwitter")
     media = x_evidence.merge(x_evidence.without_unnamed_media(bare, real), real)["media"]
     assert [m["url"] for m in media] == ["https://video.twimg.com/a.mp4"]
+
+
+# ---- found in review: what a second, thinner answer must not undo ------------
+
+def test_a_second_embed_whose_links_fail_keeps_the_first(refused, helper):  # noqa: F811
+    refused["embed"][ID] = embed(ID, "Watch " + tco("quote") + " " + tco("vid", "pic.twitter.com/vid"))
+    refused["embed"][QUOTED] = embed(QUOTED, "The tide clock", handle="tide_clock")
+    refused["short"].update({"https://t.co/quote": f"https://twitter.com/i/status/{QUOTED}",
+                             "https://t.co/vid": f"https://twitter.com/harbor_notes/status/{ID}/video/1"})
+    first = tools.call_tool("uoink_x", {"url": URL, "shelf": "One"})
+    before = saved_posts(helper, first["item_id"])[1][0]
+    assert before["media"] and before["quote"] and len(before["expanded_links"]) == 2
+    refused["short"].clear()
+    again = tools.call_tool("uoink_x", {"url": URL})  # a shelf would reuse the copy without asking X
+    after = saved_posts(helper, again["item_id"])[1][0]
+    for key in ("media", "quote", "expanded_links", "text"):
+        assert after[key] == before[key], key
+    assert again["shelves"] == ["One"]
+
+
+def test_a_thin_fxtwitter_answer_keeps_posts_and_counts(net, helper):  # noqa: F811
+    first = tools.call_tool("uoink_x", {"url": LAST_URL})
+    before = saved_posts(helper, first["item_id"])[1]
+    likes = before[-1]["engagement"]["likes"]
+    assert first["posts_saved"] > 1 and likes
+    last = THREAD["syndication"][LAST]
+    net["syndication"] = {i: forbidden() for i in net["syndication"]}
+    net["embed"][LAST] = embed(LAST, last["text"], handle=last["user"]["screen_name"], name=last["user"]["name"])
+    net["fx"] = {LAST: {"id": LAST, "text": last["text"],
+                        "author": {"screen_name": last["user"]["screen_name"], "name": last["user"]["name"]}}}
+    net["thread_ids"], net["thread_body"] = [LAST], {"code": 404}
+    switch(net, True)
+    again = tools.call_tool("uoink_x", {"url": LAST_URL})
+    after = saved_posts(helper, again["item_id"])[1]
+    assert [p["id"] for p in after] == [p["id"] for p in before]
+    assert after[-1]["engagement"]["likes"] == likes and after[-1]["media"] == before[-1]["media"]
+
+
+@pytest.mark.parametrize("old, new", [
+    ("The last train leaves the city at 10:00", "The last train leaves the city at 9:30"),
+    ("The last train leaves the city at 10:00 from the old harbor station", "The last train leaves the city at 9:30")])
+def test_an_edit_to_the_last_words_takes_the_new_words(refused, helper, old, new):  # noqa: F811
+    refused["embed"][ID] = embed(ID, old)
+    tools.call_tool("uoink_x", {"url": URL})
+    refused["embed"][ID] = embed(ID, new)
+    again = tools.call_tool("uoink_x", {"url": URL})
+    assert saved_posts(helper, again["item_id"])[1][0]["text"] == new
+
+
+def test_a_cut_off_post_before_several_links_is_not_complete(refused, helper):  # noqa: F811
+    refused["embed"][ID] = embed(ID, "A long story about the harbor. " * 8 + "And then… " + tco("quote") + " "
+                                 + tco("vid", "pic.twitter.com/vid"))
+    refused["short"].update({"https://t.co/quote": f"https://twitter.com/i/status/{QUOTED}",
+                             "https://t.co/vid": f"https://twitter.com/harbor_notes/status/{ID}/photo/1"})
+    saved = tools.call_tool("uoink_x", {"url": URL})
+    assert (saved["completeness"], saved["cut_off_reason"]) == ("partial", "long_post")
+
+
+def test_the_first_switch_sends_only_cut_off_posts(refused, helper):  # noqa: F811
+    """Settings says the first FxTwitter switch asks about cut-off posts and Articles."""
+    refused["embed"][ID] = embed(ID, "Hello")
+    switch(refused, True, thread=False)
+    assert tools.call_tool("uoink_x", {"url": URL})["ok"]
+    assert not [url for url in refused["calls"] if "fxtwitter" in url]
+
+
+@pytest.mark.parametrize("handle", ["bad\n# Injected", "a b"])
+def test_an_answer_with_a_broken_address_is_refused(refused, handle):
+    refused["embed"][ID] = dict(embed(ID, "words"), url=f"https://x.com/{handle}/status/{ID}")
+    result = x_extractor.extract_x_thread(URL)
+    assert result["ok"] is False and result["code"] == "fetch_failed"
+
+
+@pytest.mark.parametrize("handle", ["x" * 60, "", "caf\u00e9"])
+def test_an_odd_author_reaches_neither_the_link_nor_the_note(refused, handle):
+    answer = dict(embed(ID, "words", name="Harbor\n# Injected"), author_url="not a link",
+                  url=f"https://x.com/{handle or 'i'}/status/{ID}")
+    refused["embed"][ID] = answer
+    result = x_extractor.extract_x_thread(URL)
+    post = result["metadata"]["x_capture"]["posts"][0]
+    assert post["author"]["handle"] is None and post["url"] == f"https://x.com/i/status/{ID}"
+    assert "\n# Injected" not in result["markdown"] and "\n" not in result["title"]
+
+
+def test_a_link_to_someone_elses_video_is_just_a_link(refused):
+    refused["embed"][ID] = embed(ID, "Look at " + tco("other"))
+    refused["short"]["https://t.co/other"] = f"https://twitter.com/tide_clock/status/{QUOTED}/video/2"
+    result = x_extractor.extract_x_thread(URL)
+    assert result["metadata"]["has_video"] is False
+    assert x_extractor.video_post_url(result["metadata"], URL) == ""
+    assert result["links"][0]["href"] == f"https://x.com/tide_clock/status/{QUOTED}/video/2"
+
+
+def test_a_video_attached_from_another_account_is_media(refused):
+    """X shows its own media as pic.twitter.com/..., whoever posted it first."""
+    refused["embed"][ID] = embed(ID, "Look at " + tco("other", "pic.twitter.com/other"))
+    refused["short"]["https://t.co/other"] = f"https://twitter.com/tide_clock/status/{QUOTED}/video/1"
+    assert x_extractor.extract_x_thread(URL)["metadata"]["has_video"] is True
+
+
+@pytest.mark.parametrize("status", [500, 520, 521, 530, 599])
+def test_every_server_error_is_busy(net, helper, status):  # noqa: F811
+    net["embed"][ID] = embed(ID, "words")
+    down = urllib.error.HTTPError(x_extractor.SYNDICATION_URL, status, "x", {}, None)
+    net["syndication"][ID] = down
+    result = tools.call_tool("uoink_x", {"url": URL})
+    assert (result["ok"], result["code"], result["retryable"]) == (False, "busy", True)
+    net["syndication"][ID] = forbidden()
+    net["embed"][ID] = urllib.error.HTTPError(x_extractor.OEMBED_URL, status, "x", {}, None)
+    result = tools.call_tool("uoink_x", {"url": URL})
+    assert (result["ok"], result["code"], result["retryable"]) == (False, "busy", True)
+
+
+@pytest.mark.parametrize("answer", [{}, {"id_str": "20", "text": "another post"}])
+def test_an_answer_without_this_post_is_a_refusal(net, answer):  # noqa: F811
+    net["syndication"][ID] = answer
+    net["embed"][ID] = embed(ID, "the words")
+    assert x_extractor.fetch_post_json(ID)["text"] == "the words"
+
+
+def test_a_slow_link_never_outlasts_the_budget(refused, monkeypatch):
+    clock = [0.0]
+    asked = []
+    monkeypatch.setattr(x_extractor, "_chain_clock", lambda: clock[0])
+
+    def slow(link, *, timeout):
+        asked.append(timeout)
+        clock[0] += timeout
+    monkeypatch.setattr(x_extractor, "_short_link_target", slow)
+    refused["embed"][ID] = embed(ID, " ".join(tco(f"l{n}") for n in range(6)))
+    x_extractor.fetch_embed_json(ID, timeout=9)
+    assert clock[0] <= 9 and asked

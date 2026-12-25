@@ -144,7 +144,7 @@ def others(monkeypatch):
         if post_id == "410":
             raise x_extractor.XFetchError("X served a tombstone: this post is unavailable "
                                           "(deleted, restricted, or withheld).", "gone")
-        return {"text": "Low tide at noon, high tide at six", "user": {"screen_name": "harborfixture"},
+        return {"id_str": post_id, "text": "Low tide at noon, high tide at six", "user": {"screen_name": "harborfixture"},
                 "created_at": "2026-02-03T10:00:00.000Z"}
 
     def hn_fetch(item):

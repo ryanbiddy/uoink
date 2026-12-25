@@ -190,21 +190,14 @@ def merge_media(left, right):
 
 
 def _ends_with_ellipsis(text):
-    if text.endswith(("…", "...")):
-        return True
-    # Only the last whitespace-delimited token can contain the trailing short link.
-    tail = text.rsplit(None, 1)
-    if not tail:
-        return False
-    token = tail[-1]
-    for match in re.finditer(r"https?://t\.co/", token):
-        if match.end() == len(token):
-            continue
-        pos = match.start()
-        prefix = token[max(0, pos - 3):pos] if pos else (tail[0][-3:] if len(tail) == 2 else "")
-        if prefix.endswith(("…", "...")):
-            return True
-    return False
+    # X puts the post's media, quote and card links after its last word.
+    while not text.endswith(("…", "...")):
+        text = text.rstrip()
+        link = re.search(r"https?://t\.co/[^\s/]+$", text[-200:])
+        if not link:
+            return text.endswith(("…", "..."))
+        text = text[:len(text) - (link.end() - link.start())]
+    return True
 
 
 def shape(payload, provider="syndication"):
@@ -329,12 +322,22 @@ def merge(left, right):
     return out
 
 
-def embed_only(post):
-    """True for a post known only from X's embed (x_embed): one post, with no
-    word on its parent, its counts or its media files."""
+def _sources(post):
     providers = post.get("providers") if isinstance(post, dict) else None
-    return isinstance(providers, list) and "X embed" in providers and not {"syndication", "FxTwitter"} & set(
-        p for p in providers if isinstance(p, str))
+    return {p for p in providers if isinstance(p, str)} if isinstance(providers, list) else set()
+
+
+def from_embed(post):
+    """True for a post that came through X's embed (x_embed), whatever
+    completed it later. Something missing from it says nothing about the post."""
+    sources = _sources(post)
+    return "X embed" in sources and "syndication" not in sources
+
+
+def embed_only(post):
+    """True for a post known only from X's embed: one post, with no word on
+    its parent, its counts or its media files."""
+    return from_embed(post) and "FxTwitter" not in _sources(post)
 
 
 def without_unnamed_media(embed, more):

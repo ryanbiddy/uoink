@@ -18,8 +18,10 @@ from urllib.parse import urlsplit
 PROVIDER = "X embed"
 _TCO_RE = re.compile(r"https?://t\.co/[A-Za-z0-9]+")
 _STATUS_LINK_RE = re.compile(
-    r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/?#]+)/status(?:es)?/(\d{1,25})"
-    r"(?:/(video|photo)/\d+)?/?(?:[?#].*)?$", re.IGNORECASE)
+    r"https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([^/?#\s]+)/status(?:es)?/(\d{1,25})"
+    r"(?:/(video|photo)/(\d{1,3}))?/?(?:[?#].*)?", re.IGNORECASE)
+_HANDLE_RE = re.compile(r"[A-Za-z0-9_]{1,20}")
+_MEDIA_LABEL_RE = re.compile(r"\s*pic\.(?:x|twitter)\.com/", re.IGNORECASE)
 # X puts the time of a post into its id (ids made since 2010-11-04).
 _SNOWFLAKE_EPOCH_MS = 1288834974657
 _FIRST_SNOWFLAKE_ID = 29700859247
@@ -31,6 +33,7 @@ class _Post(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.words, self.last_link, self.lang = [], "", None
+        self.media_links = []
         self._in_text = self._done = False
         self._link = None  # (href, [text]) of the open <a>
 
@@ -54,7 +57,10 @@ class _Post(HTMLParser):
                 # A mention or hashtag reads as its words. A link or a media
                 # label ("pic.twitter.com/...") reads as its t.co address, the
                 # way X's post text carries it.
-                self.words.append(href if _TCO_RE.fullmatch(href) else shown)
+                short = _TCO_RE.fullmatch(href)
+                self.words.append(href if short else shown)
+                if short and _MEDIA_LABEL_RE.match(shown):
+                    self.media_links.append(href)
             else:
                 self.last_link = shown
 
@@ -85,7 +91,7 @@ def parse(answer, post_id: str) -> dict:
     when it is not this post or carries no readable post."""
     if not isinstance(answer, dict) or not isinstance(answer.get("html"), str):
         raise ValueError("X's embed answer has no post in it.")
-    named = _STATUS_LINK_RE.match(str(answer.get("url") or ""))
+    named = _STATUS_LINK_RE.fullmatch(str(answer.get("url") or ""))
     if not named or int(named.group(2)) != int(post_id):
         raise ValueError("X's embed answer is for another post.")
     page = _Post()
@@ -97,13 +103,16 @@ def parse(answer, post_id: str) -> dict:
         handle = urlsplit(str(answer.get("author_url") or "")).path.strip("/")
     except ValueError:
         handle = ""
-    if not re.fullmatch(r"\w{1,20}", handle):
-        handle = named.group(1) if named.group(1).lower() != "i" else ""
+    if not _HANDLE_RE.fullmatch(handle):
+        handle = named.group(1)
+        if not _HANDLE_RE.fullmatch(handle) or handle.lower() == "i":
+            handle = ""
     return {
         "__typename": "Tweet", "id_str": str(int(post_id)),
         "text": "".join(page.words).strip(), "lang": page.lang,
         "created_at": posted_at(post_id, page.last_link),
-        "user": {"name": str(answer.get("author_name") or ""), "screen_name": handle},
+        "user": {"name": " ".join(str(answer.get("author_name") or "").split()), "screen_name": handle},
+        "_uoink_media_links": page.media_links,
     }
 
 
@@ -117,24 +126,30 @@ def with_links(payload: dict, found: dict) -> tuple[dict, str | None]:
     Returns the payload and the id of the post it quotes, if any.
 
     A media link names a video or a photo but gives no file address, so the
-    media entry carries only its type. X quotes the post linked last; an
-    earlier link to a post is just a link."""
+    media entry carries only its type. The post's own media links are the ones
+    the embed labels pic.twitter.com, or that point back at the post. A link
+    someone pasted to another post's video is only a link. X quotes the post
+    linked last; an earlier link to a post is just a link."""
     out, urls, media, quoted = dict(payload), [], [], None
+    labelled = payload.get("_uoink_media_links") or ()
     for short in short_links(payload):
         address = found.get(short)
         if not address:
             continue
-        post = _STATUS_LINK_RE.match(address)
+        post = _STATUS_LINK_RE.fullmatch(address)
         kind = (post.group(3) or "").lower() if post else ""
         if post:
-            address = f"https://x.com/{post.group(1)}/status/{post.group(2)}" + (f"/{kind}/1" if kind else "")
+            address = f"https://x.com/{post.group(1)}/status/{post.group(2)}" + (
+                f"/{kind}/{post.group(4)}" if kind else "")
         urls.append({"url": short, "expanded_url": address})
-        if kind:
+        if kind and (short in labelled or post.group(2) == payload["id_str"]):
             media.append({"type": kind})
-        elif post and post.group(2) != payload["id_str"]:
+        elif post and not kind and post.group(2) != payload["id_str"]:
             quoted = post.group(2)
         else:
             quoted = None
-    out["entities"] = {"urls": urls}
-    out["mediaDetails"] = media
+    if urls:
+        out["entities"] = {"urls": urls}
+    if media:
+        out["mediaDetails"] = media
     return out, quoted
