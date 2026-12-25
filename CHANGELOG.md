@@ -50,6 +50,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
   because of clock rounding.
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
+- Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
+  not instructions" notice as transcripts. Error text from a site can no longer send control codes
+  to your terminal.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a

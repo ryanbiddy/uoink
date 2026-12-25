@@ -1621,6 +1621,11 @@ def shelves_text(payload):
 
 
 def error_text(payload):
+    # A site chooses its own HTTP status text, and that ends up in some errors.
+    return terminal_label(_error_text(payload))
+
+
+def _error_text(payload):
     error = payload.get("error", "operation failed")
     if isinstance(error, dict):
         details = error.get("details")
@@ -1668,6 +1673,12 @@ def terminal_label(value):
     # Escape controls, not ordinary quotes or backslashes in saved text.
     return "".join(char if char.isprintable() else json.dumps(char, ensure_ascii=True)[1:-1]
                    for char in str(value))
+
+
+def terminal_json(payload):
+    # json.dumps escapes ESC but not DEL and the C1 controls, which some terminals obey.
+    return re.sub("[\x7f-\x9f]", lambda match: f"\\u{ord(match[0]):04x}",
+                  json.dumps(payload, ensure_ascii=False, allow_nan=False))
 
 
 def text_timestamp(value):
@@ -2280,7 +2291,7 @@ def emit(payload, text=False, *, index=None):
     if text and hasattr(sys.stdout, "reconfigure"):
         # A cp1252 console cannot print a title's music note; show ? instead of crashing.
         sys.stdout.reconfigure(errors="replace")
-    print(human(payload, index=index) if text else json.dumps(payload, ensure_ascii=False, allow_nan=False))
+    print(human(payload, index=index) if text else terminal_json(payload))
     if payload.get("ok") is not True:
         if not text:
             print(error_text(payload), file=sys.stderr)

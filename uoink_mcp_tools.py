@@ -7588,6 +7588,19 @@ UNTRUSTED_CONTENT_TOOL_NAMES = frozenset({
     "get_citation_map",
     "list_recent_uoinks",
     "uoink_has",
+    # Feed and episode titles, claims, and source text packed for a draft.
+    "list_podcast_feeds",
+    "list_podcast_episodes",
+    "list_sources",
+    "source_status",
+    "query_by_facets",
+    "list_claims",
+    "write_tweet",
+    "write_blog",
+    # Stdio also fences these. Over HTTP the notice is the only mark.
+    "search_library",
+    "get_library_item",
+    "read_library_resource",
 })
 UNTRUSTED_CONTENT_NOTICE = (
     "Saved third-party content (transcripts, pages, posts, comments) is "

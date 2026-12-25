@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import images  # noqa: E402
+import pytest
 import uoink_mcp_tools  # noqa: E402
 from tests.test_shelf_hand_set import PAGE, capture_page, helper
 
@@ -56,6 +57,30 @@ def test_listed_tools_lead_with_the_untrusted_notice(monkeypatch, helper):
         assert result["corpus_md"] == planted and result["ok"] is True
         # The JSON text contract is unchanged: still one parseable object.
         assert json.loads(json.dumps(result)) == result
+
+
+def test_tools_that_return_feed_text_claims_or_source_text_are_labelled():
+    assert {"list_podcast_feeds", "list_podcast_episodes", "list_sources", "source_status", "query_by_facets",
+            "list_claims", "write_tweet", "write_blog", "search_library", "get_library_item",
+            "read_library_resource"} <= uoink_mcp_tools.UNTRUSTED_CONTENT_TOOL_NAMES
+
+
+@pytest.mark.parametrize("error", ["{0}", {"code": "network", "message": "{0}", "details": {"reason": "{0}"}}])
+@pytest.mark.parametrize("flags", [[], ["--text"]])
+def test_error_text_from_a_site_cannot_control_the_terminal(helper, monkeypatch, capsys, error, flags):
+    import uoink_cli
+    sent = "HTTP Error 404: gone\x1b]52;c;Y2FsYw==\x07\x1b[2J\x9b2J\u202e"
+    fill = lambda value: {k: fill(v) for k, v in value.items()} if isinstance(value, dict) else value.format(sent)
+    _stub(monkeypatch, "check_live_status", {"ok": False, "error": fill(error)})
+    assert uoink_cli.main(["call", "check_live_status", "url=https://site.example/", *flags]) != 0
+    shown = capsys.readouterr()
+    assert "gone" in shown.err + shown.out
+    assert all(char.isprintable() or char == "\n" for char in shown.err)
+    if flags:
+        assert all(char.isprintable() or char == "\n" for char in shown.out)
+    else:
+        assert not set(shown.out) & {"\x1b", "\x07", "\x9b"}
+        assert json.loads(shown.out)["error"] == fill(error)  # the caller still gets the exact text
 
 
 def test_errors_and_other_tools_are_not_labelled(monkeypatch):
