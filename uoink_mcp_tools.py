@@ -7451,9 +7451,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any] | None = None, *,
     if not spec:
         return _err("tool not found")
     if name in DISCOVERY_TOOL_NAMES:
-        result = _discovery_call(name, arguments, origin=origin, session_hash=session_hash)
-        # A credit plan has no captions in it, only the numbers to confirm.
-        return _label_untrusted(name, result) if "candidates" in result else result
+        return _label_untrusted(name, _discovery_call(name, arguments, origin=origin, session_hash=session_hash))
     if name == "get_playbook_input":
         # Preserve malformed/falsy input for the strict domain validator.
         return spec.handler(arguments)
@@ -7642,6 +7640,8 @@ UNTRUSTED_CONTENT_NOTICE = (
 
 
 def _label_untrusted(name: str, result: Any) -> Any:
+    if name in DISCOVERY_TOOL_NAMES and isinstance(result, dict) and "candidates" not in result:
+        return result  # a credit plan has no captions in it, only the numbers to confirm
     if isinstance(result, dict) and ((result.get("ok") is True and name in UNTRUSTED_CONTENT_TOOL_NAMES)
                                      or "capture_not_finished" in result):
         return {"untrusted_content": UNTRUSTED_CONTENT_NOTICE,

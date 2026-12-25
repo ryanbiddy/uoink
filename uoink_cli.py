@@ -2641,7 +2641,7 @@ def main(argv=None):
                 pass
         return emit(payload, text_mode, index=display_index)
     except UsageError as exc:
-        print(f"uoink: {exc}", file=sys.stderr)
+        print(f"uoink: {error_text({'error': exc})}", file=sys.stderr)
         return EXIT_USAGE
     except (OSError, ValueError, RuntimeError) as exc:
         if mcp_session:

@@ -139,12 +139,14 @@ def call_tool(name, arguments, backend, *, running=None):
         if name == "get_job_status":
             return _remote_job_status(arguments, backend)
         envelope = backend._call_http_registry_tool(name, arguments)
-        return envelope.get("result", envelope)
+        # An older helper sends its titles without the notice.
+        return registry._label_untrusted(name, envelope.get("result", envelope))
     if name == "poll_monitored_playlist" and not (
             running() if running is not None else helper_running(backend)):
         return {"ok": False, "error": "Open Uoink first, then retry polling the monitored playlist. "
                 "Its scheduled captures need the running Uoink helper."}
-    result = dispatch_search(name, arguments, backend, lambda: registry.call_tool(name, arguments), running=running)
+    result = registry._label_untrusted(name, dispatch_search(
+        name, arguments, backend, lambda: registry.call_tool(name, arguments), running=running))
     if remote_job and result.get("ok") is False:
         result["message"] = "If you started this job in Uoink, open Uoink and try again."
     start_helper = (name == "transcribe_podcast_episode"
