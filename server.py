@@ -10464,14 +10464,19 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # representative sections. Both fetch optional subtitles separately so
         # a caption failure cannot prevent the media download.
         download_timeout = _ytdlp_timeout_for(processed_media_seconds or duration)
+        # A muxed stream could contain a dub. Keep original audio on its
+        # own verified path, including under the Mac bundle's codec filter.
+        usual_format = _platform.video_format(
+            "worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
+            video_only=original_language and not light)
+        # A kept X clip is handed on (Zing), so it needs its sound. A clip that
+        # is not kept takes the smaller video-only stream as before.
+        media_format = _platform.video_format(
+            "worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
+            video_only=original_language and not light, with_sound=x_video and keep_media)
         media_cmd = [
             *YTDLP_CMD,
-            # A muxed stream could contain a dub. Keep original audio on its
-            # own verified path, including under the Mac bundle's codec filter.
-            "-f", _platform.video_format("worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
-                                         video_only=original_language and not light,
-                                         # An X clip must keep its sound (kept media, Zing).
-                                         with_sound=x_video),
+            "-f", media_format,
             "--concurrent-fragments", "4",
             "--retries", "10",
             "--fragment-retries", "10",
@@ -10512,14 +10517,27 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             try:
                 if not reused_media and not transcript_only:
                     media_cmd[-1] = source_subscriptions.check_public_http_url(url)
-                    _run_subprocess(
-                        media_cmd,
-                        cancel_event=cancel_event,
-                        check=True,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        timeout=download_timeout,
-                    )
+
+                    def download_media():
+                        _run_subprocess(
+                            media_cmd,
+                            cancel_event=cancel_event,
+                            check=True,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                            timeout=download_timeout,
+                        )
+                    try:
+                        download_media()
+                    except subprocess.CalledProcessError:
+                        if media_format == usual_format:
+                            raise
+                        # The file with sound did not download. Take the
+                        # picture the way every other save does; the words
+                        # still come from the separate audio fetch.
+                        _raise_if_cancelled(cancel_event)
+                        media_cmd[media_cmd.index("-f") + 1] = usual_format
+                        download_media()
             finally:
                 if not refreshing:
                     # Record only new, regular download outputs. Remember their

@@ -269,10 +269,10 @@ def ytdlp_js_runtime_args(bin_dir: Path | None = None) -> list[str]:
 
 # X lists each video twice: MP4 files with sound, and video-only streams with
 # the sound in a separate one. "worst*" in the usual rule picks a video-only
-# stream, so the saved clip is silent. Ask first for one file that holds both,
-# then for the two streams joined, and only then fall back to the usual rule.
-SOUND_FIRST = ("worst[height>=360]/worst/"
-               "worstvideo[height>=360]+worstaudio/worstvideo+worstaudio/")
+# stream, so a kept clip is silent. Ask first for one file that holds both and
+# only then fall back to the usual rule. Joining the two streams is left out
+# on purpose: it leaves part files beside the video and passes the size cap.
+SOUND_FIRST = "worst[height>=360]/worst/"
 
 
 def video_format(default: str, *, video_only: bool = False, with_sound: bool = False) -> str:

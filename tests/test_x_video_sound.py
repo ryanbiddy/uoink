@@ -1,18 +1,26 @@
-"""An X video is saved with its sound.
+"""A kept X video keeps its sound.
 
 X lists each video twice: MP4 files that hold picture and sound, and
 video-only streams with the sound in a separate stream. The usual download
 rule ("worst*[vcodec!=none][height>=360]") picks the smallest stream that has
-a picture, which on X is a video-only one. The saved clip was silent: kept
-media handed a silent file to Zing, and the words needed a second download.
+a picture, which on X is a video-only one. With keep_media on, the kept clip
+was silent, and Zing got a silent file.
 
 Before 2026-12-18 Uoink forced X's old lookup, which listed only the MP4
 files, so the rule happened to pick one with sound. The format list below is
 what yt-dlp 2026.12.06 reported for a public post on 2026-12-25 (addresses
 replaced). No test here goes to the network.
+
+What these tests can and cannot show: they check which of X's listed files
+the rule takes and which rule a save passes to yt-dlp. yt-dlp reports the
+codecs of X's MP4 files as unknown, so "has sound" here means "is one of the
+MP4 files", which is what X's own players use. No test opens a media file.
+Joining the split streams is not done; a post that offers only those keeps
+the usual rule and its kept clip stays silent.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -51,108 +59,125 @@ def _x_formats():
 
 
 def _chosen(rule, formats):
-    """What yt-dlp's own selector takes: the parts of the one chosen download."""
+    """The ids of what yt-dlp's own selector takes for one download."""
     yt_dlp = pytest.importorskip("yt_dlp")
     with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
         picked = list(ydl.build_format_selector(rule)(
             {"formats": formats, "has_merged_format": True, "incomplete_formats": False}))
     assert len(picked) == 1, picked
-    return picked[0].get("requested_formats") or picked
+    return [part["format_id"] for part in picked[0].get("requested_formats") or picked]
 
 
-def _has_sound(parts):
-    return any(part.get("acodec") != "none" for part in parts)
+# Written out, so a change to the rule has to be made here on purpose.
+SOUND_RULE = "worst[height>=360]/worst/" + USUAL_RULE
 
 
-def _has_picture(parts):
-    return any(part.get("vcodec") != "none" for part in parts)
-
-
-def test_the_usual_rule_picks_a_silent_stream_on_x():
+def test_the_usual_rule_picks_a_video_only_stream_on_x():
     # The failure this file guards: one video-only stream, nothing else.
-    parts = _chosen(USUAL_RULE, _x_formats())
-    assert [part["format_id"] for part in parts] == ["hls-208"]
-    assert not _has_sound(parts)
+    assert _chosen(USUAL_RULE, _x_formats()) == ["hls-208"]
 
 
-def test_an_x_video_downloads_one_file_with_sound():
-    parts = _chosen(_platform.video_format(USUAL_RULE, with_sound=True), _x_formats())
+def test_the_sound_rule_takes_one_mp4_file():
     # The same file the old lookup led to: the smallest MP4 of 360 lines or more.
-    assert [part["format_id"] for part in parts] == ["http-832"]
-    assert _has_sound(parts) and _has_picture(parts)
+    assert _chosen(SOUND_RULE, _x_formats()) == ["http-832"]
 
 
-def test_an_x_video_below_360_lines_still_keeps_its_sound():
+def test_below_360_lines_the_sound_rule_still_takes_an_mp4_file():
     low = [f for f in _x_formats() if (f["height"] or 0) <= 270]
-    parts = _chosen(_platform.video_format(USUAL_RULE, with_sound=True), low)
-    assert [part["format_id"] for part in parts] == ["http-256"]
+    assert _chosen(SOUND_RULE, low) == ["http-256"]
 
 
-def test_split_streams_alone_are_joined_instead_of_going_silent():
+def test_the_sound_rule_never_joins_streams():
+    # Split streams alone: one video-only stream, as before. Joining would
+    # leave part files beside the video and pass the size cap.
     split = [f for f in _x_formats() if f["protocol"] != "https"]
-    parts = _chosen(_platform.video_format(USUAL_RULE, with_sound=True), split)
-    assert sorted(part["format_id"] for part in parts) == ["hls-208", "hls-audio-32000-Audio"]
-    assert _has_sound(parts) and _has_picture(parts)
+    assert _chosen(SOUND_RULE, split) == ["hls-208"]
+    assert "+" not in SOUND_RULE
 
 
-def test_a_video_with_no_sound_at_all_still_saves():
-    # A GIF, or a clip posted without sound: the usual rule is the last resort.
-    mute = [f for f in _x_formats() if f["vcodec"] not in (None, "none")]
-    parts = _chosen(_platform.video_format(USUAL_RULE, with_sound=True), mute)
-    assert [part["format_id"] for part in parts] == ["hls-208"]
-
-
-def test_the_rule_asks_for_sound_before_anything_else():
+def test_the_rule_asks_for_one_file_with_sound_first():
     # Runs without yt-dlp, so every CI lane checks the order.
-    rule = _platform.video_format(USUAL_RULE, with_sound=True)
-    assert rule.endswith("/" + USUAL_RULE)
-    wants = rule[:-len(USUAL_RULE)].strip("/").split("/")
-    assert wants == ["worst[height>=360]", "worst",
-                     "worstvideo[height>=360]+worstaudio", "worstvideo+worstaudio"]
+    assert _platform.video_format(USUAL_RULE, with_sound=True) == SOUND_RULE
     # Other sites and the video-only save are not changed.
     assert _platform.video_format(USUAL_RULE) == USUAL_RULE
     assert _platform.video_format(USUAL_RULE, video_only=True, with_sound=True) == (
         "worstvideo[height>=360]/worstvideo")
 
 
-def _download_rule(monkeypatch, url, metadata):
-    """The -f value of the media download a full save runs."""
-    seen = []
+X_METADATA = {"id": "2108825189471387648", "title": "Example - Liftoff!", "description": "Liftoff!",
+              "uploader": "Example", "duration": 27, "thumbnails": [], "webpage_url": X_URL,
+              "extractor": "twitter"}
+
+
+def _download_rules(monkeypatch, url, metadata, *, keep=True, fail=(), seen=None):
+    """The -f value of each media download a full save runs. A rule named in
+    ``fail`` ends the way a failed yt-dlp download does."""
+    seen = [] if seen is None else seen
     fake = kept._fake_run_subprocess
 
     def run(cmd, **kwargs):
         parts = [str(part) for part in cmd]
         if "-f" in parts and "-o" in parts and Path(parts[parts.index("-o") + 1]).name.startswith("video."):
-            seen.append(parts[parts.index("-f") + 1])
+            rule = parts[parts.index("-f") + 1]
+            seen.append(rule)
+            if rule in fail:
+                raise subprocess.CalledProcessError(1, parts, stderr=b"ERROR: HTTP Error 404: Not Found")
         return fake(cmd, **kwargs)
 
     # The shared harness installs this module attribute as server._run_subprocess.
     monkeypatch.setattr(kept, "_fake_run_subprocess", run)
-    kept._run_mocked_extraction(monkeypatch, settings={"keep_media": True}, source_type=None,
-                                url=url, metadata=metadata)
-    assert len(seen) == 1, seen
-    return seen[0]
+    # An X save looks its post up again for the description. Keep that offline.
+    monkeypatch.setattr(server, "_enrich_x_video_metadata", lambda url, metadata: metadata)
+    sidecar, files = kept._run_mocked_extraction(
+        monkeypatch, settings={"keep_media": keep}, source_type=None, url=url, metadata=dict(metadata))
+    return seen, sidecar, files
 
 
-def test_a_full_x_video_save_asks_for_sound(monkeypatch):
-    rule = _download_rule(monkeypatch, X_URL, {
-        "id": "2108825189471387648", "title": "Example - Liftoff!", "description": "Liftoff!",
-        "uploader": "Example", "duration": 27, "thumbnails": [], "webpage_url": X_URL,
-        "extractor": "twitter"})
-    assert rule == _platform.SOUND_FIRST + USUAL_RULE
+def test_a_kept_x_video_asks_for_sound(monkeypatch):
+    seen, sidecar, files = _download_rules(monkeypatch, X_URL, X_METADATA)
+    assert seen == [SOUND_RULE]
+    assert sidecar["media_file"] == "video.mp4" and files == ["video.mp4"]
+
+
+def test_an_x_video_that_is_not_kept_takes_the_usual_rule(monkeypatch):
+    seen, sidecar, files = _download_rules(monkeypatch, X_URL, X_METADATA, keep=False)
+    assert seen == [USUAL_RULE] and "media_file" not in sidecar and files == []
+
+
+def test_an_x_video_too_long_to_keep_takes_the_usual_rule(monkeypatch):
+    seen, sidecar, _files = _download_rules(monkeypatch, X_URL, dict(X_METADATA, duration=601))
+    assert seen == [USUAL_RULE] and "media_file" not in sidecar
+
+
+def test_a_download_that_fails_is_tried_once_more_the_usual_way(monkeypatch):
+    # The MP4 file can fail where the streams still work. The save must not
+    # do worse than it did before this rule.
+    seen, sidecar, files = _download_rules(monkeypatch, X_URL, X_METADATA, fail={SOUND_RULE})
+    assert seen == [SOUND_RULE, USUAL_RULE]
+    assert sidecar["media_file"] == "video.mp4" and files == ["video.mp4"]
 
 
 def test_a_youtube_save_keeps_the_usual_rule(monkeypatch):
-    rule = _download_rule(monkeypatch, YOUTUBE_URL, {
+    seen, _sidecar, _files = _download_rules(monkeypatch, YOUTUBE_URL, {
         "id": "dQw4w9WgXcQ", "title": "A normal video", "description": "", "channel": "somechannel",
         "duration": 212, "thumbnails": [], "webpage_url": YOUTUBE_URL, "extractor": "youtube"})
-    assert rule == USUAL_RULE
+    assert seen == [USUAL_RULE]
+
+
+def test_a_failed_download_from_another_site_is_not_tried_twice(monkeypatch):
+    seen = []
+    with pytest.raises(subprocess.CalledProcessError):
+        _download_rules(monkeypatch, YOUTUBE_URL, {
+            "id": "dQw4w9WgXcQ", "title": "A normal video", "description": "", "channel": "somechannel",
+            "duration": 212, "thumbnails": [], "webpage_url": YOUTUBE_URL, "extractor": "youtube"},
+            fail={USUAL_RULE}, seen=seen)
+    assert seen == [USUAL_RULE]
 
 
 def test_a_link_x_hands_to_another_site_keeps_the_usual_rule(monkeypatch):
     # TwitterIE can follow a post's link to another extractor. That site's
     # formats are not X's, so its rule stays as it was.
-    rule = _download_rule(monkeypatch, X_URL, {
+    seen, _sidecar, _files = _download_rules(monkeypatch, X_URL, {
         "id": "123", "title": "Linked video", "description": "", "uploader": "Example",
         "duration": 30, "thumbnails": [], "webpage_url": "https://vimeo.com/123", "extractor": "vimeo"})
-    assert rule == USUAL_RULE
+    assert seen == [USUAL_RULE]
