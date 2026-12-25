@@ -40,6 +40,7 @@ from uoink_core.storage import atomic_output
 import podcasts
 import source_subscriptions as ss
 import uoink_usage
+from provenance import well_formed
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -230,7 +231,7 @@ def consumers(network, monkeypatch, tmp_path, request):
                      images=images, atomic_output=atomic_output, DESKTOP_ROOT=tmp_path,
                      tempfile=tempfile, shutil=shutil,
                      urllib=urllib, log=logging.getLogger(__name__),
-                     subprocess=subprocess, time=time, json=json, Path=Path, urlparse=urlparse,
+                     subprocess=subprocess, time=time, json=json, well_formed=well_formed, Path=Path, urlparse=urlparse,
                      parse_qs=parse_qs, re=re,
                      YTDLP_CMD=["synthetic-yt-dlp"], COMMENTS_TIMEOUT_SEC=10,
                      PLATFORM_YOUTUBE="youtube", PLATFORM_TWITTER="twitter",

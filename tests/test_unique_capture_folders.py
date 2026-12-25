@@ -31,6 +31,7 @@ import pytest
 import _platform
 import index as index_module
 import list_imports
+import provenance
 import source_subscriptions
 import transcript_review
 import uoink_reliability
@@ -54,6 +55,7 @@ def _source_tree(path):
 def _load(path, names, scope, *, constants=(), class_name=None):
     scope.setdefault("uoink_usage", uoink_usage)
     scope.setdefault("explicit_save", index_module.explicit_save)
+    scope.setdefault("well_formed", provenance.well_formed)
     tree = _source_tree(path)
     body = tree.body
     if class_name:

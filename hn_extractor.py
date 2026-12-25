@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import article_extractor as article
 import source_subscriptions
+from provenance import well_formed
 from reddit_extractor import DEFAULT_DEPTH_LIMIT, MAX_COMMENTS, USER_AGENT
 
 SOURCE_TYPE = "hn_thread"
@@ -97,7 +98,7 @@ def _fetch_item(item):
     try:
         # No HN integer field needs more than the 20 digits accepted for IDs.
         # Skip oversized numbers without converting them or losing the story.
-        return json.loads(raw, parse_int=lambda s: int(s) if len(s) <= 20 else None)
+        return well_formed(json.loads(raw, parse_int=lambda s: int(s) if len(s) <= 20 else None))
     except (ValueError, UnicodeError, RecursionError):
         raise ValueError("Algolia returned unreadable Hacker News thread data.") from None
 
