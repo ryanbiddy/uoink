@@ -194,7 +194,7 @@ def capture_time_sql(column: str = "yoinked_at") -> str:
 # 2822, newer captures store an ISO published_at. published_day() reads any of
 # them as one UTC calendar day (YYYY-MM-DD) or None. Migration 0038 stores it
 # in yoinks.published_day (indexed) for the search filters.
-_PUBLISHED_KEYS = ("published_at", "published", "upload_date", "release_date")
+PUBLISHED_KEYS = ("published_at", "published", "upload_date", "release_date")
 _DAY_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})|(\d{4})(\d{2})(\d{2})")
 # Python reads an offset of 60 minutes or more and moves the day by it.
 _BAD_OFFSET_RE = re.compile(r"[+-]\d{2}:?[6-9]\d(?::?\d{2})?(?:\s*\([^)]*\))?$")
@@ -211,8 +211,8 @@ def published_day(value) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        if 10_000_000 <= value < 100_000_000:
-            return None  # a YYYYMMDD number, not a time in the early 1970s
+        if 19_000_000 < value < 21_010_000 and published_day(str(int(value))):
+            return None  # a YYYYMMDD number, not a time in August 1970
         try:
             return datetime.fromtimestamp(float(value), _tz.utc).strftime("%Y-%m-%d")
         except (OverflowError, OSError, ValueError):
@@ -264,7 +264,7 @@ def published_day_from_metadata(metadata_json) -> str | None:
         return None
     if not isinstance(data, dict):
         return None
-    for key in _PUBLISHED_KEYS:
+    for key in PUBLISHED_KEYS:
         day = published_day(data.get(key))
         if day:
             return day

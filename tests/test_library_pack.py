@@ -148,6 +148,33 @@ def test_flat_export_reads_an_older_saves_dates_and_broken_text(pack, library, t
         assert items["aaaaaaaaaaa"]["published"] is None
 
 
+def test_export_reads_the_original_date_over_a_day_an_older_version_misread(pack, library, tmp_path):
+    """3.21.0 cached 2026-03-02 for +0060 and 1970-08-23 for a YYYYMMDD number."""
+    _, _, db = library
+    offset = "Tue, 03 Mar 2026 00:05:00 +0060 (GMT)"
+    saves = {"abcdefghijk": ({"published_at": offset}, "2026-03-02", None),
+             "zyxwvutsrqp": ({"published_at": 20260304}, "1970-08-23", None),
+             "aaaaaaaaaaa": ({"published_at": offset, "upload_date": "20260303"}, "2026-03-02", "2026-03-03"),
+             "bbbbbbbbbbb": ({"published_at": 1772496000}, None, "2026-03-03"),
+             # Nothing but the cached day is left of this one.
+             "ccccccccccc": ({}, "2025-05-04", "2025-05-04")}
+    for in_sidecar in (True, False):
+        for item, (dates, cached, _day) in saves.items():
+            _, sidecar = video(library, item)
+            held = json.loads(sidecar.read_text(encoding="utf-8"))
+            for key in ("published_at", "published", "upload_date", "release_date"):
+                held.pop(key, None)
+            sidecar.write_text(json.dumps({**held, **(dates if in_sidecar else {})}), encoding="utf-8")
+            with db._lock, db._conn:
+                db._conn.execute("UPDATE yoinks SET published_day=?, metadata_json=? WHERE video_id=?",
+                                 (cached, json.dumps({} if in_sidecar else dates), item))
+        for flat in (True, False):
+            result = pack.pack_library(shelf="Research", output=tmp_path / f"o-{in_sidecar}-{flat}", flat=flat)
+            assert result["ok"] and result["exported_count"] == 5, result
+            assert ({item["item_id"]: item["published"] for item in result["items"]}
+                    == {item: day for item, (_, _, day) in saves.items()})
+
+
 def test_a_date_that_cannot_be_right_falls_back_or_stays_unknown():
     from index import published_day, published_day_from_metadata
     for bad in ("2026-03-03T00:05:00+00:99", "2026-03-03T00:05:00-0060", "Tue, 03 Mar 2026 00:05:00 +0060",
@@ -156,7 +183,8 @@ def test_a_date_that_cannot_be_right_falls_back_or_stays_unknown():
         assert published_day_from_metadata({"published_at": bad, "upload_date": "20260401"}) == "2026-04-01"
     for good, day in (("2026-03-03T00:05:00+05:45", "2026-03-02"), ("Tue, 03 Mar 2026 00:05:00 -0030", "2026-03-03"),
                       ("2026-03-03T00:05:59", "2026-03-03"), ("2026-03-03T00:05:59Z", "2026-03-03"),
-                      ("2026-03-03", "2026-03-03"), (1772496000, "2026-03-03")):
+                      ("2026-03-03", "2026-03-03"), (1772496000, "2026-03-03"),
+                      (94694400, "1973-01-01"), (20261399, "1970-08-23")):
         assert published_day(good) == day, good
 
 

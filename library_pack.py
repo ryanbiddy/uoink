@@ -19,7 +19,7 @@ import uuid
 from urllib.parse import urlsplit
 
 import library_lookup as lookup
-from index import published_day, published_day_from_metadata
+from index import PUBLISHED_KEYS, published_day, published_day_from_metadata
 from library_resources import LibraryReader, label, safe_url
 from moments import citation_link, cited_url
 from provenance import well_formed
@@ -359,13 +359,17 @@ def _saved_facts(row, sidecar, reader):
 
     # An older save can hold these in only one of its records.
     meta = lookup._object(row.get("metadata_json"))
-    dated = {key: value for key, value in sidecar.items() if isinstance(value, str)}
+    # The row's published_day is a cached reading, and an older version could
+    # misread a date. Use it only when no record holds the original.
+    held = [record for record in (sidecar, meta)
+            if any(record.get(key) not in (None, "") for key in PUBLISHED_KEYS)]
+    published = (next((day for record in held if (day := published_day_from_metadata(record))), None)
+                 if held else published_day(row.get("published_day")))
     views = next((v for v in (sidecar.get("view_count"), meta.get("view_count")) if type(v) is int and v >= 0), None)
     channel = next((name for record in (row, sidecar, meta) for key in ("channel", "author")
                     if (name := text(record.get(key)))), None)
     return {"channel": channel,
-            "published": (published_day(row.get("published_day")) or published_day_from_metadata(dated)
-                          or published_day_from_metadata(meta)),
+            "published": published,
             "views_when_saved": views,
             "saved": next((day for record in (row, sidecar, meta) if isinstance(record.get("yoinked_at"), str)
                            and (day := published_day(record["yoinked_at"]))), None)}
