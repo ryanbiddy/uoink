@@ -728,6 +728,9 @@ Windows SmartScreen warnings are expected for unsigned builds.
 
 ### Advisories that wait on WhisperX
 
+You do not need to do anything about these. They affect speaker labels only, and
+an app update will bring the fixed versions once they can be used.
+
 A few dependency advisories stay open because the fixed versions do not fit
 WhisperX 3.8.6, which the installer ships. They are left open on purpose, not
 dismissed, so they close when the pins move. Last checked 2026-12-25.
