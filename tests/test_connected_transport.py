@@ -228,11 +228,12 @@ class _Hold:
     `outcome` is what the held call did: ("returned", value), or the exception
     it raised, or None if it never ran. A test checks it, so that a thread
     which died some other way cannot stand in for the behavior under test.
+    `failed` is anything the hold itself raised, which is never the product.
     """
 
     def __init__(self, monkeypatch, owner, name, when, after):
         self.reached, self._go, self.timed_out = threading.Event(), threading.Event(), False
-        self.outcome = self.subject = None
+        self.outcome = self.subject = self.failed = None
         call = getattr(owner, name)
 
         def held(*args, **kwargs):
@@ -240,7 +241,7 @@ class _Hold:
             if wait:
                 self.subject = args[0] if args else None
             if wait and not after:
-                self._wait()
+                self._pause()
             try:
                 result = call(*args, **kwargs)
             except BaseException as error:
@@ -250,10 +251,17 @@ class _Hold:
             if wait:
                 self.outcome = ("returned", result)
                 if after:
-                    self._wait()
+                    self._pause()
             return result
 
         monkeypatch.setattr(owner, name, held)
+
+    def _pause(self):
+        try:
+            self._wait()
+        except BaseException as error:
+            self.failed = error
+            raise
 
     def _wait(self):
         self.reached.set()
@@ -276,6 +284,7 @@ def hold(monkeypatch):
     for held in made:
         held.release()
     assert not any(held.timed_out for held in made), "a held thread was never released"
+    assert not any(held.failed for held in made), "a hold raised in the thread it was holding"
 
 
 def _hold_answer(hold, stage):
@@ -320,8 +329,29 @@ def _hold_answer(hold, stage):
 def _was_cut(held):
     """The handler lived to write its answer, and the reader stopped that write."""
     answers = held.sent()  # Waits for the handler to finish, so the outcome below is final.
-    stopped = isinstance(held.outcome, OSError) or held.outcome == ("returned", None)
-    return answers == [(200, None)] and stopped and not held.timed_out
+    stopped = (isinstance(held.outcome, OSError) and not isinstance(held.outcome, TimeoutError)
+               or held.outcome == ("returned", None))
+    return answers == [(200, None)] and stopped and not held.timed_out and held.failed is None
+
+
+class _beside(threading.Thread):
+    """Run one call beside the test. `error` is what it raised, if anything."""
+
+    def __init__(self, call, *args):
+        super().__init__(daemon=True)
+        self.call, self.args, self.error = call, args, None
+        self.start()
+
+    def run(self):
+        try:
+            self.call(*self.args)
+        except BaseException as error:
+            self.error = error
+
+    def done(self, seconds=5):
+        """It finished in time and raised nothing."""
+        self.join(seconds)
+        return not self.is_alive() and self.error is None
 
 
 def _phone_key(service, proxy):
@@ -630,8 +660,7 @@ def test_sharing_is_off_from_the_moment_the_pause_is_saved(machines, linked, hol
     client = _raw_request(a, "search", {"query": "lighthouse"}, token)
     assert reading.reached.wait(5)
     stopping = hold(a, "_halt")
-    pausing = threading.Thread(target=a.manage, args=("pause", {}), daemon=True)
-    pausing.start()
+    pausing = _beside(a.manage, "pause", {})
     assert stopping.reached.wait(5)
     # The pause is on file. The listener is still up and this request is still running.
     assert json.loads(a._statefile.read_bytes())["paused"] and a.port
@@ -639,17 +668,15 @@ def test_sharing_is_off_from_the_moment_the_pause_is_saved(machines, linked, hol
     status, reply = _answer(client)
     assert (status, reply["code"]) == (503, "paused")
     stopping.release()
-    pausing.join(5)
-    assert not pausing.is_alive() and not a.port and stopping.outcome == ("returned", None)
+    assert pausing.done() and not a.port and stopping.outcome == ("returned", None)
 
 
-@pytest.mark.parametrize("nothing_works", [False, True])
-def test_an_answer_stops_even_if_its_socket_cannot_be_shut(machines, linked, hold, monkeypatch, nothing_works):
+def test_an_answer_stops_even_if_its_socket_cannot_be_shut(machines, linked, hold, monkeypatch):
     a, _, proxy = linked
     capture(machines[0])
     a.sync()
     token = _phone_key(a, proxy)
-    shutdown, detach, failed = socket.socket.shutdown, socket.socket.detach, []
+    shutdown, failed = socket.socket.shutdown, []
 
     def no_shutdown(sock, how):
         if how == socket.SHUT_RDWR and not failed:
@@ -657,24 +684,18 @@ def test_an_answer_stops_even_if_its_socket_cannot_be_shut(machines, linked, hol
             raise OSError("The socket could not be shut.")
         return shutdown(sock, how)
 
-    def no_detach(sock):
-        if nothing_works and failed == [sock]:
-            failed.append("detach")
-            raise OSError("The socket could not be taken away.")
-        return detach(sock)
-
     monkeypatch.setattr(socket.socket, "shutdown", no_shutdown)
-    monkeypatch.setattr(socket.socket, "detach", no_detach)
     committed = _hold_answer(hold, "committed")
     client = _raw_request(a, "search", {"query": "lighthouse"}, token)
     assert committed.reached.wait(5)
     a.manage("revoke_phone", {})
-    assert len(failed) == 1 + nothing_works
+    assert len(failed) == 1
     committed.release()
     head, _, body = _drain(client).partition(b"\r\n\r\n")
-    # With the socket still open the status line can leave. The library data cannot.
-    assert body == b"" and (head.startswith(b"HTTP/1.0 200 ") if nothing_works else head == b"")
-    assert committed.sent() == [(200, None)] and _no_request_on_record(a)
+    # The socket is still open, so the status line leaves. The library data does not.
+    assert head.startswith(b"HTTP/1.0 200 ") and body == b""
+    assert committed.sent() == [(200, None)] and committed.outcome == ("returned", None)
+    assert _no_request_on_record(a)
 
 
 def test_the_gate_is_free_while_an_answer_is_being_ended(machines, linked, hold):
@@ -686,18 +707,19 @@ def test_the_gate_is_free_while_an_answer_is_being_ended(machines, linked, hold)
     client = _raw_request(a, "search", {"query": "lighthouse"}, token)
     assert committed.reached.wait(5)
     shutting = hold(socket.socket, "shutdown", lambda sock, how: how == socket.SHUT_RDWR)
-    removing = threading.Thread(target=a.manage, args=("revoke_phone", {}), daemon=True)
-    removing.start()
+    removing = _beside(a.manage, "revoke_phone", {})
     assert shutting.reached.wait(5)
     assert not a._gate.locked()
-    closing = threading.Thread(target=a.close, daemon=True)
-    closing.start()
-    closing.join(3)
-    assert not closing.is_alive() and removing.is_alive()
-    shutting.release()
-    removing.join(5)
+    closing = _beside(a.close)
+    # Close does not wait for the other thread. It shuts the same socket itself.
+    assert closing.done() and removing.is_alive() and a.port is None
     committed.release()
-    assert _drain(client) == b"" and _was_cut(committed) and not removing.is_alive()
+    assert _drain(client) == b"" and _was_cut(committed)
+    shutting.release()
+    # The removal that was under way when the reader closed is refused, not half done.
+    removing.join(5)
+    assert not removing.is_alive() and isinstance(removing.error, LinkError)
+    assert removing.error.code == "unavailable"
 
 
 def test_removing_a_phone_stops_a_write_that_is_waiting_on_the_network(machines, linked, monkeypatch):
@@ -738,6 +760,8 @@ def test_removing_a_phone_stops_a_write_that_is_waiting_on_the_network(machines,
     removed = time.monotonic()
     received = len(_drain(client))
     assert finished.wait(5)
-    # The write the handler was waiting in failed. No piece was handed over after the removal.
-    assert failure and all(moment < removed for moment in accepted)
+    # The write the handler was waiting in failed. It did not give up by
+    # itself, and no piece was handed over after the removal.
+    assert failure and not isinstance(failure[0], TimeoutError)
+    assert all(moment < removed for moment in accepted)
     assert received < size and _no_request_on_record(a)

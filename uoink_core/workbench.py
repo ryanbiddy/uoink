@@ -14,7 +14,17 @@ from uoink_core.connected_text import LinkError, require
 
 _lock = threading.RLock()
 _reader = None
+# A reader that has closed and still has a request, an owner call or its sync
+# worker running. One profile has one reader at a time, and that includes this
+# one: no other is opened until it is idle. A request that arrives before then
+# is told to try again.
+_retiring = None
 _pairing_was_missing = False
+_RESTARTING = ("The connected library is restarting. Try again.", "unavailable")
+# How long a request waits for a closed reader's threads to finish before it is
+# told to try again. Threads whose connections were shut at close end at once.
+# Work waiting on the index or the other computer can take longer.
+_SETTLE = 2.0
 _jobs: dict[str, threading.Event] = {}
 _slots = threading.BoundedSemaphore(3)
 _CHANNEL = {"snapshot", "report", "timeline", "refresh"}
@@ -36,12 +46,31 @@ def _new_reader(backend):
                              tuple(library_lookup.sidecar_roots(backend.DATA_ROOT)), port=port)
 
 
+def _free():
+    """Say whether a reader may be opened. Call with the lock held."""
+    global _retiring
+    if _retiring is not None and _retiring.idle(_SETTLE):
+        _retiring = None
+    return _retiring is None
+
+
+def _retire(reader):
+    """Close a reader and keep hold of it while it still has work running.
+    Call with the lock held, and only when no other reader is retiring."""
+    global _retiring
+    _retiring = reader  # Kept even if closing fails part way. The next close() tries again.
+    reader.close()
+    if reader.idle():
+        _retiring = None
+
+
 def boot(backend):
     """Default-off. Don't initialize the index or listen until explicitly enabled."""
     global _reader, _pairing_was_missing
     with _lock:
-        if _reader is not None:
+        if _reader is not None or not _free():
             return
+        reader = None
         try:
             path = backend.DATA_ROOT / "connected" / "device.json"
             if not path.is_file():
@@ -49,10 +78,14 @@ def boot(backend):
                 # the owner has never tried to enable a new reader.
                 _pairing_was_missing = True
                 return
-            _reader = _new_reader(backend)
-            _reader.boot(restored=_pairing_was_missing)
+            reader = _new_reader(backend)
+            reader.boot(restored=_pairing_was_missing)
+            _reader = reader
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
-            _reader = None  # Never keep a half-started reader. The next request retries.
+            # Never keep a half-started reader, and never leave one listening.
+            # The next request retries.
+            if reader is not None:
+                _retire(reader)
             backend.log.warning("Private library unavailable. Check its settings.")
 
 
@@ -62,21 +95,22 @@ def close():
         _pairing_was_missing = False
         for stop in _jobs.values():
             stop.set()
+        if _retiring is not None:
+            _retire(_retiring)  # Closing again is harmless, and finishes a close that failed.
         if _reader is not None:
-            # Close under the lock, before forgetting the reader. A request that
-            # arrives now waits here, so no new reader opens on this profile
-            # until the old one answers nobody and has given up its port.
-            # Closing never waits for a request in progress, so this is short.
-            try:
-                _reader.close()
-            finally:
-                _reader = None
+            # Close under the lock. A request that arrives now waits here, then
+            # finds either no reader or one that is still retiring. Closing
+            # never waits for a request in progress, so this is short.
+            reader, _reader = _reader, None
+            _retire(reader)
 
 
 def _device(backend, action, params):
     global _reader
     require(action in _DEVICE and params.keys() <= _DEVICE[action])
     with _lock:
+        if _reader is None:
+            require(_free(), *_RESTARTING)
         if _reader is None and (action != "enable" or _pairing_was_missing):
             boot(backend)  # Retry a reader whose start failed, e.g. a busy index.
         if _reader is None:
@@ -90,7 +124,12 @@ def _device(backend, action, params):
             require(action == "enable", "Turn on the connected library first.", "disabled")
             _reader = _new_reader(backend)
         service = _reader
-    return service.manage(action, params)
+        # Counted before the lock is released, so close() cannot miss this call.
+        service.begin()
+    try:
+        return service.manage(action, params)
+    finally:
+        service.end()
 
 
 def _channels(backend, action, data):

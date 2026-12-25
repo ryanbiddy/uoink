@@ -143,14 +143,26 @@ class _Listener(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, client_address):
+        # Counted inside the thread that does the work, so a thread that never
+        # starts is never counted.
+        self.service.begin(request)
         try:
             super().process_request_thread(request, client_address)
         finally:
+            self.service.end(request)
             self.slots.release()
 
 
 class _Cut(Exception):
     """The request stopped standing while its answer was being written."""
+
+
+class _Turn:
+    """One request whose key was accepted, until its handler is done with it."""
+    __slots__ = ("digest", "writing", "cut")
+
+    def __init__(self, digest):
+        self.digest, self.writing, self.cut = digest, False, False
 
 
 def _refusal(error):
@@ -276,10 +288,16 @@ class Service:
         # pausing and closing never wait behind a slow request.
         self._gate = threading.Lock()
         self._access = _Access()
-        self._turns = {}  # connection -> [key digest, True once its answer is being written]
+        self._turns = {}  # connection -> _Turn
         self._stop = threading.Event()
         self._closed = False
         self._listener = self._worker = None
+        # Work in progress: handler threads with their connections, owner calls
+        # and sync workers. The workbench opens no other reader on this profile
+        # until a closed one has none left (idle()).
+        self._busy = 0
+        self._accepted = set()
+        self._quiet = threading.Condition(self._gate)
         # Once closed, this reader must leave alone everything the next reader
         # on the same profile uses. Each of those is changed only while its own
         # lock is held and only after checking, under that lock, that the reader
@@ -302,23 +320,34 @@ class Service:
         return self._cfg.get("address")
 
     def _save(self, config):
-        """Record who may read. Call with the lock held."""
-        with self._file:
-            # Once this reader has closed, another may open the same profile. A
-            # late write from this one would undo what the owner changed there.
-            require(not self._closed, *_CLOSED)
-            with storage.atomic_output(self._statefile, root=self.root, encoding="utf-8", mode=0o600) as dst:
-                dst.write(encode(config))
-        self._cfg = config
-        self._grant(config)
+        """Record who may read. Call with the lock held.
 
-    def _grant(self, config):
-        """Make `config` the access that requests are checked against, and stop
-        every request whose key it no longer holds."""
+        Requests are checked against the new access before the file or status()
+        shows it, so nothing is answered under access that has just been
+        withdrawn. If the write fails the old access comes back. Requests that
+        were stopped meanwhile stay stopped, and the reader asks again.
+        """
+        before = self._grant(_Access.of(config))
+        try:
+            with self._file:
+                # Once this reader has closed, another may open the same profile. A
+                # late write from this one would undo what the owner changed there.
+                require(not self._closed, *_CLOSED)
+                with storage.atomic_output(self._statefile, root=self.root, encoding="utf-8", mode=0o600) as dst:
+                    dst.write(encode(config))
+        except BaseException:
+            self._grant(before)
+            raise
+        self._cfg = config
+
+    def _grant(self, access):
+        """Make `access` what requests are checked against, and stop every
+        request whose key it no longer holds. Returns the access it replaced."""
         with self._gate:
-            self._access = _Access.of(config)
+            before, self._access = self._access, access
             cut = self._cut()
         self._shut(cut)
+        return before
 
     def _configuration(self):
         try:
@@ -405,7 +434,7 @@ class Service:
         self._cfg = cfg
         self.catalog = Catalog(self.idx, self.root, self.roots, cfg["device"], live=self._open_for_writes)
         self._error = self._code = None
-        self._grant(cfg)
+        self._grant(_Access.of(cfg))
         if cfg.get("paused"):
             return
         with self._gate:
@@ -413,11 +442,16 @@ class Service:
             self._stop = threading.Event()
             stop = self._stop
         self._wake.clear()
-        self._listen()
-        if self._auto:
-            worker = threading.Thread(target=self._run, args=(stop,), name="Library sync", daemon=True)
-            worker.start()  # Before it is on record, so that nobody joins a thread that has not started.
-            self._worker = worker
+        try:
+            self._listen()
+            if self._auto:
+                worker = threading.Thread(target=self._run, args=(stop,), name="Library sync", daemon=True)
+                worker.start()  # Before it is on record, so that nobody joins a thread that has not started.
+                self._worker = worker
+        except BaseException:
+            # A reader that is only half started must not keep listening.
+            self._halt()
+            raise
 
     def _open_for_writes(self):
         return not self._closed
@@ -426,23 +460,22 @@ class Service:
         """Stop answering and listening. Sharing can start again unless `closing`.
 
         This never takes the lock, so it does not wait behind a search, a
-        disconnect or a sync page. Requests are retired first and the port is
-        given up after, so no later reader on this port can overlap with an
-        answer from this one. It waits only for a bind or a pairing file write
-        that was already under way, for the listener to stop, and up to two
-        seconds for the sync worker.
+        disconnect or a sync page. Answers stop first, at once. The listener
+        goes second, under the port lock, so that when this returns nobody else
+        is still part way through shutting it down or binding it.
         """
         with self._gate:
             self._closed = self._closed or closing
             self._stop.set()
-            listener, self._listener = self._listener, None
             cut = self._cut()
-        self._shut(cut)
+            # A reader that closes also ends the requests whose key it has not
+            # looked at yet, so their threads finish and the profile is free.
+            accepted = list(self._accepted) if closing else []
+        self._shut(cut + accepted)
         self._wake.set()
         with self._port_use:
-            # Held by a bind in progress, and by another caller that is still
-            # shutting down the listener it took. Either way the port is free
-            # when this returns.
+            with self._gate:
+                listener, self._listener = self._listener, None
             if listener:
                 listener.shutdown()
                 listener.server_close()
@@ -454,17 +487,52 @@ class Service:
             worker.join(2)
 
     def close(self):
-        """Stop for good, so that another reader can open the same profile.
+        """Stop for good.
 
-        After this returns the reader answers nobody, holds no port, and makes
-        no further change to the pairing file. It starts no further change to
-        the index either, and one already inside its transaction finishes
-        before the index lets anyone else in. A request still running here gets
-        no library data.
+        When this returns: every connection this reader had accepted has been
+        shut, so no further answer leaves; its listener is closed and it binds
+        none later; no pairing file write of its own is under way and none
+        starts; it starts no further change to the index. Threads that were
+        already running here may still be finishing. Until idle() says they
+        are done, nothing else should open this profile.
         """
         self._halt(closing=True)
 
+    def begin(self, connection=None):
+        """Count one piece of work in progress: a handler thread with its
+        connection, an owner call, a sync worker."""
+        with self._gate:
+            self._busy += 1
+            if connection is not None:
+                self._accepted.add(connection)
+            late = connection is not None and self._closed
+        if late:
+            self._shut([connection])  # Accepted just before the reader closed.
+
+    def end(self, connection=None):
+        with self._gate:
+            self._busy -= 1
+            self._accepted.discard(connection)
+            self._turns.pop(connection, None)
+            if not self._busy:
+                self._quiet.notify_all()
+
+    def idle(self, wait=0):
+        """Say whether no handler thread, owner call or sync worker of this
+        reader is running, after giving them up to `wait` seconds to finish."""
+        with self._gate:
+            self._quiet.wait_for(lambda: not self._busy, wait)
+            worker = self._worker
+            return not self._busy and not (worker and worker.is_alive())
+
     def _run(self, stop):
+        self.begin()
+        try:
+            self._sync_until(stop)
+        finally:
+            self.end()
+
+    def _sync_until(self, stop):
         while not stop.is_set():
             if not self.port:
                 with self._lock:
@@ -573,6 +641,8 @@ class Service:
                     if self._cfg.get("paused"):
                         self._save({k: v for k, v in self._cfg.items() if k != "paused"})
                         self._start(self._cfg)
+                    elif self._stop.is_set():
+                        self._start(self._cfg)  # An earlier start failed part way and was undone.
                     elif not self.port:
                         self._listen()
                         self._wake.set()
@@ -686,40 +756,40 @@ class Service:
         phone = secrets.compare_digest(access.phone, digest)
         require(phone or computer, *_DENIED)
         # Pausing or closing is temporary. Never tell a paired reader to forget its key.
-        require(not access.paused and self._listener is not None, *_PAUSED)
+        require(not access.paused and self._listener is not None and not self._stop.is_set(), *_PAUSED)
         return computer
 
     def _cut(self):
-        """Take every request whose key no longer stands off the record. Call
-        with the gate held, then pass the result to _shut() without it.
+        """Mark every request whose key no longer stands. Call with the gate
+        held, then pass the result to _shut() without it.
 
-        sending() refuses a request that is off the record, and an answer that
-        is being written stops before its next part.
+        A marked request stays on record until its handler is done, so that
+        everyone who cuts later, close() included, sees it and shuts its socket
+        too. sending() refuses a marked request, and an answer that is being
+        written stops before its next part.
         """
         writing = []
-        for connection, (digest, started) in list(self._turns.items()):
-            try:
-                self._holder(digest)
-            except LinkError:
-                del self._turns[connection]
-                if started:
-                    writing.append(connection)
+        for connection, turn in self._turns.items():
+            if not turn.cut:
+                try:
+                    self._holder(turn.digest)
+                except LinkError:
+                    turn.cut = True
+            if turn.cut and turn.writing:
+                writing.append(connection)
         return writing
 
     @staticmethod
     def _shut(connections):
-        """End answers that were being written. Shutting the socket fails a
-        write in progress, so nothing more is handed to the network."""
+        """Shut the sockets of answers that must end. That fails a write in
+        progress, so nothing more is handed to the network. Shutting a socket
+        twice does no harm. If one cannot be shut, its answer still stops at
+        the check before its next part."""
         for connection in connections:
             try:
                 connection.shutdown(socket.SHUT_RDWR)
             except OSError:
-                try:
-                    # close() would wait for the handler's file objects. Taking
-                    # the descriptor away fails the handler's next write.
-                    socket.close(connection.detach())
-                except OSError:
-                    pass
+                pass  # Already gone. The descriptor stays with the handler thread that owns it.
 
     @contextmanager
     def sending(self, token, connection):
@@ -728,12 +798,11 @@ class Service:
         receive() reads the library without any lock, so the owner can remove
         or pause the reader, or Uoink can close, while a request waits. This is
         the last step before the first byte: the answer leaves only if the
-        request is still on record, which means its key has stood since it was
-        accepted. A refusal raises LinkError and nothing has been written.
+        request is on record and unmarked, which means its key has stood since
+        it was accepted. A refusal raises LinkError and nothing has been written.
 
         Yields a check for the writer to call before each part of the answer.
-        Once _cut() has taken the request off the record, the check stops the
-        answer there, whether or not its socket could be shut.
+        Once _cut() has marked the request, the check stops the answer there.
         """
         if token is None:
             yield lambda: None
@@ -741,16 +810,16 @@ class Service:
         digest = _digest(token)
         with self._gate:
             turn = self._turns.get(connection)
-            if turn is None or turn[0] != digest:
+            if turn is None or turn.digest != digest or turn.cut:
                 self._holder(digest)  # Say why, if the key does not stand now.
                 # It stands again, after a pause. What this request read while
                 # sharing was off is not sent. The reader keeps its key and retries.
                 raise LinkError(*_PAUSED)
-            turn[1] = True
+            turn.writing = True
 
         def standing():
             with self._gate:
-                if connection not in self._turns:
+                if turn.cut:
                     raise _Cut()
 
         try:
@@ -759,7 +828,7 @@ class Service:
             pass
         except OSError:
             with self._gate:
-                if connection in self._turns:
+                if not turn.cut:
                     raise  # The reader went away by itself.
         finally:
             self.finished(connection)
@@ -796,7 +865,7 @@ class Service:
                 # was sent before a pause, even if sharing is on again by now.
                 require(listener is None or listener is self._listener, *_PAUSED)
                 if connection is not None:
-                    self._turns[connection] = [digest, False]
+                    self._turns[connection] = _Turn(digest)
             if computer:
                 self._confirm(self._cfg["peer"])
         # No lock is held from here on. The caller passes the answer through

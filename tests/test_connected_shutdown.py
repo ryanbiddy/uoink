@@ -1,44 +1,26 @@
-"""A reader that has closed answers nobody, holds no port and writes nothing.
+"""A reader that has closed answers nobody, holds no port and writes nothing,
+and no other reader opens on its profile while it still has work running.
 
-The dashboard's workbench closes one reader and can open another on the same
-profile and port while work on the first is still running.
+The dashboard's workbench owns the reader. It closes it when the helper exits.
+A dashboard request that was already on its way can arrive after that.
 """
 import json
 import logging
 import os
 import select
 import socket
+import socketserver
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from uoink_core import connected, workbench
+from uoink_core import connected, storage, workbench
 from uoink_core.connected import LinkError, Service
 from test_connected_library import VIDEO, capture, machines  # noqa: F401
-from test_connected_transport import (A, _drain, _hold_answer, _phone_key, _raw_request,  # noqa: F401
-                                      _was_cut, hold, linked)
-
-
-class _start(threading.Thread):
-    """Run one call beside the test. `error` is what it raised, if anything."""
-
-    def __init__(self, call, *args):
-        super().__init__(daemon=True)
-        self.call, self.args, self.error = call, args, None
-        self.start()
-
-    def run(self):
-        try:
-            self.call(*self.args)
-        except BaseException as error:
-            self.error = error
-
-    def done(self, seconds=5):
-        """It finished in time and raised nothing."""
-        self.join(seconds)
-        return not self.is_alive() and self.error is None
+from test_connected_transport import (A, _answer, _beside, _drain, _hold_answer, _phone_key,  # noqa: F401
+                                      _raw_request, _was_cut, hold, linked)
 
 
 def _wait_for(condition, seconds=5):
@@ -58,6 +40,9 @@ def _lock_is_taken(service):
 def _dashboard(service, machine, monkeypatch):
     """The workbench as the desktop helper runs it, with `service` as its reader."""
     monkeypatch.setattr(workbench, "_reader", service)
+    monkeypatch.setattr(workbench, "_retiring", None)
+    monkeypatch.setattr(workbench, "_pairing_was_missing", False)
+    monkeypatch.setattr(workbench, "_SETTLE", 0.2)  # These tests ask while old work is held on purpose.
     monkeypatch.setattr(connected, "PORT", service.port)
     return SimpleNamespace(DATA_ROOT=machine.root, _get_index=lambda: machine.idx,
                            _isolated_binding=lambda: None, log=logging.getLogger("test"))
@@ -65,6 +50,12 @@ def _dashboard(service, machine, monkeypatch):
 
 def _ask(backend, action, **params):
     return workbench.dispatch(backend, {"group": "connected", "action": action, "params": params})
+
+
+def _restarting(backend, action="status", **params):
+    """The dashboard is told to try again, and no reader was opened for it."""
+    status, reply = _ask(backend, action, **params)
+    return (status, reply.get("code")) == (400, "unavailable") and workbench._reader is None
 
 
 def _code(call):
@@ -95,7 +86,7 @@ def _free(port):
 
 
 @pytest.mark.parametrize("stage", ["committed", "started"])
-def test_a_closing_reader_ends_its_answer_before_another_opens_on_its_port(
+def test_a_closing_reader_ends_its_answer_and_no_other_opens_while_it_is_busy(
         stage, linked, machines, monkeypatch, hold):
     a, _, proxy = linked
     m = machines[0]
@@ -110,28 +101,28 @@ def test_a_closing_reader_ends_its_answer_before_another_opens_on_its_port(
     try:
         with m.idx._lock:
             # An owner search waits for the index and keeps the reader's lock.
-            searching = _start(_ask, backend, "search")
+            searching = _beside(_ask, backend, "search")
             _wait_for(lambda: _lock_is_taken(a))
-            closing = _start(workbench.close)
+            closing = _beside(workbench.close)
             # The answer ends as the reader closes. It does not wait for that search.
             assert select.select([client], [], [], 5)[0]
-            status, reply = _ask(backend, "revoke_phone")
-            assert closing.done(1)
-            # A new reader has the port. The owner removed the phone there.
-            assert (status, reply["phone"], reply["port"]) == (200, False, port), reply
-            assert workbench._reader is not a
-            proxy.hosts[A] = workbench._reader
-            assert proxy.request(A, "/api/search", {}, token)[0] == 403
+            assert closing.done() and a.port is None and _free(port)
+            # The search is still running on the closed reader, so the owner
+            # cannot get a second reader yet, to remove the phone or for anything else.
+            assert _restarting(backend, "revoke_phone") and _restarting(backend)
             answer.release()
             head, _, body = _drain(client).partition(b"\r\n\r\n")
             assert body == b"" and (stage == "started") == head.startswith(b"HTTP/1.0 200 ")
-        assert _was_cut(answer)
+        assert _was_cut(answer) and searching.done()
+        _wait_for(a.idle)
+        status, reply = _ask(backend, "revoke_phone")
+        assert (status, reply["phone"], reply["port"]) == (200, False, port), reply
+        assert workbench._reader is not a
+        proxy.hosts[A] = workbench._reader
+        assert proxy.request(A, "/api/search", {}, token)[0] == 403
     finally:
         answer.release()
         client.close()
-        for thread in (searching, closing):
-            if thread:
-                thread.join(5)
         workbench.close()
 
 
@@ -143,21 +134,22 @@ def test_closing_does_not_wait_for_an_owner_request(action, linked, machines, mo
     a.sync()
     backend = _dashboard(a, m, monkeypatch)
     with m.idx._lock:
-        asking = _start(lambda: _ask(backend, action, **({"confirm": True} if action == "disable" else {})))
+        asking = _beside(lambda: _ask(backend, action, **({"confirm": True} if action == "disable" else {})))
         _wait_for(lambda: _lock_is_taken(a))
         if action == "disable":
             _wait_for(lambda: a.port is None)
-        closing = _start(workbench.close)
-        assert closing.done(3) and asking.is_alive()
-        assert a.port is None and workbench._reader is None
-    asking.join(5)
-    assert not asking.is_alive()
+        closing = _beside(workbench.close)
+        assert closing.done() and asking.is_alive()
+        assert a.port is None and not a.idle() and _restarting(backend)
+    assert asking.done()
+    _wait_for(a.idle)
     if action == "disable":
-        # The closed reader could not record that the disconnect finished. The
-        # next one says so, and choosing Disconnect again finishes it.
+        # The closed reader could not clear the library or record that the
+        # disconnect finished. The next one says so, and Disconnect finishes it.
         status, reply = _ask(backend, "status")
         try:
             assert (reply["warning_code"], reply["paused"], reply["port"]) == ("disconnect_pending", True, None)
+            assert a.catalog.read(VIDEO)["title"] == "On the water"
             status, reply = _ask(backend, "disable", confirm=True)
             assert status == 200 and not reply["configured"], reply
         finally:
@@ -181,7 +173,7 @@ def test_a_reader_that_closes_while_binding_its_port_stays_closed(linked, machin
             stale = workbench._reader
             assert binding.reached.wait(5)
             assert stale.status()["warning_code"] == "port_busy"
-            closing = _start(workbench.close)
+            closing = _beside(workbench.close)
             _wait_for(stale._stop.is_set)
         # The port is free now, and the worker is past its check that the reader was running.
         binding.release()
@@ -192,13 +184,13 @@ def test_a_reader_that_closes_while_binding_its_port_stays_closed(linked, machin
         assert binding.outcome == ("returned", False)
         assert stale.port is None and not stale.status()["enabled"] and _free(port)
         # Nobody listens on the port, so the next reader gets it and the owner's removal counts.
+        _wait_for(stale.idle)
         workbench.boot(backend)
         assert workbench._reader is not stale and workbench._reader.port == port
         status, reply = _ask(backend, "revoke_phone")
         assert (status, reply["phone"]) == (200, False), reply
         proxy.hosts[A] = workbench._reader
         assert proxy.request(A, "/api/search", {"query": "lighthouse"}, token)[0] == 403
-        assert not binding.timed_out
     finally:
         workbench.close()
         if stale:
@@ -263,9 +255,9 @@ def test_the_pairing_file_is_final_once_a_reader_has_closed(linked, machines, ho
     token = _phone_key(a, proxy)
     # The owner removes the phone, and the file write is slow.
     writing = hold(connected, "encode", lambda value: "address" in value and not value.get("phone"))
-    removing = _start(a.manage, "revoke_phone", {})
+    removing = _beside(a.manage, "revoke_phone", {})
     assert writing.reached.wait(5)
-    closing = _start(a.close)
+    closing = _beside(a.close)
     closing.join(0.3)
     assert closing.is_alive()  # It lets a write that has begun finish, so no write can come later.
     writing.release()
@@ -297,10 +289,18 @@ def test_a_disconnect_left_running_on_a_closed_reader_removes_nothing(linked, ma
     # The old reader's disconnect has marked the pairing and is about to clear the library.
     clearing = hold(a.catalog, "forget")
     old = []
-    disconnecting = _start(lambda: old.append(_ask(backend, "disable", confirm=True)))
+    disconnecting = _beside(lambda: old.append(_ask(backend, "disable", confirm=True)))
     assert clearing.reached.wait(5)
     try:
         workbench.close()
+        # Nothing else can open this profile while that disconnect is running.
+        assert _restarting(backend) and _restarting(backend, "disable", confirm=True)
+        clearing.release()
+        assert disconnecting.done() and old[0][1]["code"] == "unavailable"
+        # It ran on after the reader had closed, and cleared nothing.
+        assert isinstance(clearing.outcome, LinkError) and clearing.outcome.code == "unavailable"
+        assert not archive.exists() and a.catalog.read(VIDEO)["notes"][0]["text"] == "first owner note"
+        _wait_for(a.idle)
         # The owner finishes the disconnect on the next reader and starts over.
         assert _ask(backend, "status")[1]["disconnecting"]
         assert _ask(backend, "disable", confirm=True)[0] == 200
@@ -309,10 +309,6 @@ def test_a_disconnect_left_running_on_a_closed_reader_removes_nothing(linked, ma
         assert status == 200 and reply["device"] != a.catalog.device
         workbench._reader.catalog.refresh()
         assert _ask(backend, "edit", item_id=VIDEO, operation="note", value="second owner note")[0] == 200
-        clearing.release()
-        disconnecting.join(5)
-        assert not disconnecting.is_alive() and old[0][1]["code"] == "unavailable"
-        assert isinstance(clearing.outcome, LinkError) and clearing.outcome.code == "unavailable"
         for _ in range(2):
             # Now, and after the helper starts again.
             assert "first owner note" in archive.read_text(encoding="utf-8")
@@ -350,15 +346,17 @@ def test_a_sync_page_left_running_on_a_closed_reader_is_not_applied(linked, mach
         backend = _dashboard(auto, m, monkeypatch)
         monkeypatch.setattr(workbench, "_new_reader", without_a_peer)
         workbench.close()
-        assert auto._worker.is_alive()
-        # The owner disconnects on the next reader. The other computer's copies are gone.
-        status, reply = _ask(backend, "disable", confirm=True)
-        assert status == 200 and not reply["configured"] and not connected.Catalog.leftovers(m.idx)
+        # Its sync worker is still inside a page of changes.
+        assert auto._worker.is_alive() and _restarting(backend, "disable", confirm=True)
         applying.release()
         auto._worker.join(5)
         assert not auto._worker.is_alive()
+        # The page was not applied after the reader had closed.
         assert isinstance(applying.outcome, LinkError) and applying.outcome.code == "unavailable"
-        assert not connected.Catalog.leftovers(m.idx)
+        assert auto.catalog.search("lighthouse")["total"] == 0
+        _wait_for(auto.idle)
+        status, reply = _ask(backend, "disable", confirm=True)
+        assert status == 200 and not reply["configured"] and not connected.Catalog.leftovers(m.idx)
         status, reply = _ask(backend, "enable", address=A, confirm=True)
         assert status == 200 and reply["enabled"], reply
     finally:
@@ -375,35 +373,53 @@ def test_closing_while_sharing_resumes_leaves_nothing_running(linked, machines, 
     a._auto = True
     # Resume has the listener up and is about to start the sync worker.
     starting = hold(threading.Thread, "start", lambda thread: thread.name == "Library sync")
-    resuming = _start(_ask, backend, "resume")
+    resuming = _beside(_ask, backend, "resume")
     assert starting.reached.wait(5)
-    closing = _start(workbench.close)
+    closing = _beside(workbench.close)
     assert closing.done() and a.port is None and _free(port)
     starting.release()
     assert resuming.done() and starting.outcome == ("returned", None)
     a._worker.join(5)
     assert not a._worker.is_alive() and a.port is None
+    _wait_for(a.idle)
 
 
 def test_the_port_is_free_when_close_returns_during_a_pause(linked, machines, monkeypatch, hold):
     a, _, proxy = linked
     backend = _dashboard(a, machines[0], monkeypatch)
     port = a.port
-    # Pause has taken the listener and has not shut it down yet.
+    # Pause is part way through shutting the listener down.
     stopping = hold(a._listener, "shutdown")
-    pausing = _start(_ask, backend, "pause")
+    pausing = _beside(_ask, backend, "pause")
     assert stopping.reached.wait(5)
-    closing = _start(workbench.close)
+    closing = _beside(workbench.close)
     closing.join(0.3)
     assert closing.is_alive() and not _free(port)
     stopping.release()
     assert closing.done() and _free(port)
     assert pausing.done()
+    _wait_for(a.idle)
     status, reply = _ask(backend, "resume")
     try:
         assert (status, reply["enabled"], reply["port"]) == (200, True, port), reply
     finally:
         workbench.close()
+
+
+def test_the_port_is_free_when_close_returns_just_after_pause_stops_answering(linked, machines, monkeypatch, hold):
+    a, _, proxy = linked
+    backend = _dashboard(a, machines[0], monkeypatch)
+    port = a.port
+    # Pause has stopped answers and has not reached the listener yet.
+    between = hold(a, "_shut", lambda *args: a._stop.is_set())
+    pausing = _beside(_ask, backend, "pause")
+    assert between.reached.wait(5)
+    assert a._stop.is_set() and a.port == port
+    closing = _beside(workbench.close)
+    # Nobody is shutting the listener down, so close does it and does not wait.
+    assert closing.done() and a.port is None and _free(port)
+    between.release()
+    assert pausing.done() and _free(port)
 
 
 def test_the_port_is_free_when_close_returns_during_a_bind(linked, machines, monkeypatch, hold):
@@ -421,7 +437,7 @@ def test_the_port_is_free_when_close_returns_during_a_bind(linked, machines, mon
         workbench.boot(backend)
         stale = workbench._reader
         assert binding.reached.wait(5) and stale.status()["warning_code"] == "port_busy"
-        closing = _start(workbench.close)
+        closing = _beside(workbench.close)
         closing.join(3)  # Longer than close gives the sync worker to finish.
         busy.close()
         binding.release()
@@ -431,6 +447,7 @@ def test_the_port_is_free_when_close_returns_during_a_bind(linked, machines, mon
         bound.release()
         assert closing.done() and binding.outcome == ("returned", None)
         assert stale.port is None and _free(port)
+        _wait_for(stale.idle)
         workbench.boot(backend)
         assert workbench._reader is not stale and workbench._reader.port == port
     finally:
@@ -457,9 +474,149 @@ def test_closing_is_not_held_up_by_a_sync_in_progress(linked, machines, hold):
         auto.close()
         # The worker gets two seconds to finish. Closing never waits for the lock it holds.
         assert time.monotonic() - began < 4
-        assert auto.port is None and auto._worker.is_alive()
+        assert auto.port is None and auto._worker.is_alive() and not auto.idle()
     finally:
         applying.release()
         auto._worker.join(5)
         auto.close()
-    assert not auto._worker.is_alive() and not applying.timed_out
+    assert not auto._worker.is_alive() and auto.idle() and not applying.timed_out
+
+
+def test_an_answer_another_thread_is_still_cutting_is_ended_by_close(linked, machines, monkeypatch, hold):
+    a, _, proxy = linked
+    m = machines[0]
+    capture(m)
+    a.sync()
+    token, port = _phone_key(a, proxy), a.port
+    backend = _dashboard(a, m, monkeypatch)
+    # The handler is about to hand the library data to the network.
+    body = hold(socketserver._SocketWriter, "write", lambda writer, data: b"lighthouse" in data)
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert body.reached.wait(5)
+    # The owner removes the phone. That request is stopped just before it shuts the socket.
+    cutting = hold(socket.socket, "shutdown", lambda sock, how: how == socket.SHUT_RDWR)
+    removing = _beside(_ask, backend, "revoke_phone")
+    assert cutting.reached.wait(5)
+    try:
+        closing = _beside(workbench.close)
+        assert closing.done() and _free(port)
+        # The removal and the handler are both still running on the closed reader.
+        assert _restarting(backend, "revoke_phone")
+        body.release()
+        head, _, sent = _drain(client).partition(b"\r\n\r\n")
+        assert sent == b"" and isinstance(body.outcome, OSError) and not isinstance(body.outcome, TimeoutError)
+        cutting.release()
+        assert removing.done()
+        _wait_for(a.idle)
+        status, reply = _ask(backend, "revoke_phone")
+        assert (status, reply["phone"]) == (200, False), reply
+        proxy.hosts[A] = workbench._reader
+        assert proxy.request(A, "/api/search", {}, token)[0] == 403
+    finally:
+        body.release()
+        cutting.release()
+        workbench.close()
+
+
+def test_a_request_whose_key_was_not_checked_yet_ends_when_the_reader_closes(linked, machines, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    arriving = hold(a, "receive")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert arriving.reached.wait(5)
+    a.close()
+    assert not a.idle()  # Its handler thread is still running.
+    arriving.release()
+    assert _drain(client) == b""  # Its connection was shut when the reader closed.
+    _wait_for(a.idle)
+    assert isinstance(arriving.outcome, LinkError) and arriving.outcome.code == "paused"
+
+
+def test_requests_are_refused_before_the_file_or_status_says_paused(linked, machines, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    reading = hold(a.catalog, "search")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert reading.reached.wait(5)
+    # Pause is writing the pairing file, slowly.
+    writing = hold(connected, "encode", lambda value: "address" in value and value.get("paused"))
+    pausing = _beside(a.manage, "pause", {})
+    assert writing.reached.wait(5)
+    assert not json.loads(a._statefile.read_bytes()).get("paused") and not a.status()["paused"]
+    reading.release()
+    status, reply = _answer(client)
+    assert (status, reply["code"]) == (503, "paused")
+    writing.release()
+    assert pausing.done() and a.status()["paused"] and json.loads(a._statefile.read_bytes())["paused"]
+
+
+def test_a_pause_that_cannot_be_saved_leaves_sharing_on(linked, machines, monkeypatch, hold):
+    a, _, proxy = linked
+    capture(machines[0])
+    a.sync()
+    token = _phone_key(a, proxy)
+    saved = a._statefile.read_bytes()
+    committed = _hold_answer(hold, "committed")
+    client = _raw_request(a, "search", {"query": "lighthouse"}, token)
+    assert committed.reached.wait(5)
+
+    def full_disk(*args, **kwargs):
+        raise OSError("The disk is full.")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(storage, "atomic_output", full_disk)
+        with pytest.raises(OSError):
+            a.manage("pause", {})
+    # Nothing was written and sharing is still on. The answer that was under
+    # way was stopped while the pause was being tried, and stays stopped.
+    assert a._statefile.read_bytes() == saved and not a.status()["paused"] and a.port
+    committed.release()
+    assert _drain(client) == b"" and _was_cut(committed)
+    assert proxy.request(A, "/api/search", {"query": "lighthouse"}, token)[1]["total"] == 1
+
+
+@pytest.mark.parametrize("how", ["boot", "resume", "enable"])
+def test_a_reader_that_cannot_start_its_sync_worker_does_not_keep_listening(how, linked, machines, monkeypatch):
+    a, _, proxy = linked
+    m = machines[0]
+    backend = _dashboard(a, m, monkeypatch)
+    port = a.port
+    if how == "resume":
+        assert _ask(backend, "pause")[0] == 200
+        a._auto = True
+    else:
+        if how == "enable":
+            assert _ask(backend, "disable", confirm=True)[0] == 200
+        workbench.close()
+        _wait_for(a.idle)
+        if how == "enable":
+            workbench.boot(backend)  # As at the helper's next start: a reader with nothing to share yet.
+    start = threading.Thread.start
+
+    def no_sync_thread(thread):
+        if thread.name == "Library sync":
+            raise RuntimeError("can't start new thread")
+        return start(thread)
+
+    try:
+        with monkeypatch.context() as broken:
+            broken.setattr(threading.Thread, "start", no_sync_thread)
+            if how == "boot":
+                workbench.boot(backend)
+                assert workbench._reader is None
+            else:
+                params = {"address": A, "confirm": True} if how == "enable" else {}
+                status, reply = _ask(backend, how, **params)
+                assert (status, reply["code"]) == (400, "operation_failed"), reply
+                # The reader that tried is still the workbench's, and it is not listening.
+                assert workbench._reader.port is None and not workbench._reader.status()["enabled"]
+        assert _free(port)
+        # The owner tries again and it works.
+        status, reply = _ask(backend, "resume" if how != "boot" else "status")
+        assert (status, reply["enabled"]) == (200, True) and reply["port"], reply
+    finally:
+        workbench.close()
