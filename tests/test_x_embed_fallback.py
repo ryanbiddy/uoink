@@ -655,3 +655,12 @@ def test_a_second_shelf_repeats_the_edit_warning(net, helper, capsys):  # noqa: 
     assert "different words now" in warned
     assert uoink_cli.main(["capture", URL, "--shelf", "Two"]) == 0
     assert json.loads(capsys.readouterr().out)["notice"] == warned
+
+
+def test_an_ordinary_link_to_another_posts_video_keeps_its_address(refused):
+    refused["embed"][ID] = embed(ID, "Watch this " + tco("other"))
+    refused["short"]["https://t.co/other"] = f"https://twitter.com/tide_clock/status/{QUOTED}/video/1"
+    first = x_extractor.extract_x_thread(URL)
+    assert post_of(first)["expanded_links"] and not post_of(first)["media"]
+    del refused["short"]["https://t.co/other"]
+    assert resave(first)[1] == post_of(first)

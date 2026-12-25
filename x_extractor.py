@@ -1763,8 +1763,8 @@ def _completes(full: dict, embed: dict) -> bool:
 
 def _lost_links(fresh: dict, saved: dict) -> bool:
     """True when both records show a link and only the saved one knows where
-    it goes. The post's own media links and the link to its quoted post say
-    nothing when ``fresh`` has that media and that quote."""
+    it goes. Two embeds list links the same way, so every link counts. Another
+    source may name the media and the quoted post without listing their links."""
     known = _addresses(fresh)
     followed = {str(link.get("url")) for link in fresh.get("expanded_links") or [] if isinstance(link, dict)
                 and link.get("expanded_url") and link.get("expanded_url") != link.get("url")}
@@ -1776,6 +1776,8 @@ def _lost_links(fresh: dict, saved: dict) -> bool:
         short = str(link.get("url")) if target else ""
         if target in ("", short) or target in known or short in followed or short not in known:
             continue
+        if x_evidence.bare_embed(fresh):
+            return True
         post = x_embed._STATUS_LINK_RE.fullmatch(target)
         if not post or not (media if post.group(3) else post.group(2) == quote_id):
             return True
