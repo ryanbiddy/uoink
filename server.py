@@ -2830,6 +2830,12 @@ def _redact_error_paths(line: str) -> str:
     return "".join(pieces)
 
 
+def _hide_url(match) -> str:
+    """Hide a URL. Uoink's own install link holds nothing private and is the fix."""
+    url = match.group().rstrip("\"'),.;:!?]}>")
+    return ("<install link>" if url == INSTALL_HELP_URL else "<url>") + match.group().removeprefix(url)
+
+
 def _sanitize_error(msg: str, *, max_len: int = 200,
                     preserve_lines: bool = False) -> str:
     """Strip paths, userinfo URLs and keys before storing or returning errors.
@@ -2851,12 +2857,10 @@ def _sanitize_error(msg: str, *, max_len: int = 200,
         # credential goes with its URL, and a URL never turns into a partial
         # path placeholder.
         cleaned = _USERINFO_URL_RE.sub("<url>", line)
-        cleaned = _URL_SANITIZE_RE.sub(
-            lambda m: "<url>" + m.group().removeprefix(m.group().rstrip("\"'),.;:!?]}>")),
-            cleaned)
+        cleaned = _URL_SANITIZE_RE.sub(_hide_url, cleaned)
         cleaned = _redact_error_credentials(cleaned)
         cleaned = _KEY_SANITIZE_RE.sub("[redacted]", cleaned)
-        cleaned = _redact_error_paths(cleaned)
+        cleaned = _redact_error_paths(cleaned).replace("<install link>", INSTALL_HELP_URL)
         lines.append(re.sub(r"[ \t]+", " ", cleaned).strip())
     # Queue summaries stay on one line; machine details retain the line
     # boundaries used by the extension to find the last yt-dlp ERROR: line.
@@ -11398,17 +11402,64 @@ _RATE_LIMIT_BACKOFF_SEC = (5 * 60, 20 * 60, 60 * 60)
 _RATE_LIMIT_INITIAL_BACKOFF_SEC = _RATE_LIMIT_BACKOFF_SEC[0]
 
 
-def _missing_media_program(e: FileNotFoundError) -> str:
-    # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
-    name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
-    return name if name in ("yt-dlp", "ffmpeg") else "yt-dlp or ffmpeg"
+_YTDLP_MISSING_RE = re.compile(r"No module named '?yt_dlp'?\)?\s*$")
+_FFMPEG_MISSING_RE = re.compile(
+    r"\b(ffmpeg|ffprobe) (?:is not installed|(?:is )?not found|could not be found)", re.IGNORECASE)
+_PROGRAM_NAMED_RE = re.compile(r"Uoink can't find (yt-dlp|ffmpeg|ffprobe) on this machine")
+
+
+def missing_media_program(e: BaseException) -> str | None:
+    """The one program whose absence stopped this save, or None.
+
+    Every message and code asks here, so they cannot disagree. A reason yt-dlp
+    gives for the video itself (gone, blocked, rate limited) always wins."""
+    if isinstance(e, FileNotFoundError):
+        # POSIX supplies filename. Some launchers raise FileNotFoundError("ffmpeg").
+        name = Path(str(e.filename or (e.args[0] if len(e.args) == 1 else ""))).name.lower().removesuffix(".exe")
+        return name if name in ("yt-dlp", "ffmpeg", "ffprobe") else None
+    if isinstance(e, subprocess.CalledProcessError):
+        # yt-dlp runs as "python -m yt_dlp", so without it Python itself starts
+        # and exits. When yt-dlp needs ffmpeg and has none, its ERROR says so.
+        if _video_refusal_facts(e):
+            return None
+        output = _subprocess_output(e)
+        errors = _error_lines(output)
+        if not errors and any(_YTDLP_MISSING_RE.search(line) for line in output.splitlines()
+                              if not line.lstrip().upper().startswith("WARNING")):
+            return "yt-dlp"
+        # The last ERROR line is the one yt-dlp stopped on.
+        named = _FFMPEG_MISSING_RE.search(errors[-1]) if errors else None
+        return named[1].lower() if named else None
+    return None
+
+
+def missing_program_facts(e: BaseException) -> dict:
+    """The message, and the code when the program is known, for a failure a
+    missing program caused. Empty for every other failure."""
+    program = missing_media_program(e)
+    if program:
+        return {"code": "media_requires_ytdlp" if program == "yt-dlp" else "media_requires_ffmpeg",
+                "error": _missing_program_message(program)}
+    # A failed launch has an error number and no file name: Windows never says
+    # which program it was. Any other missing file is not a program.
+    if isinstance(e, FileNotFoundError) and e.errno is not None and not e.filename:
+        return {"error": _missing_program_message(None)}
+    return {}
+
+
+def _missing_file_message(e: FileNotFoundError) -> str:
+    return missing_program_facts(e).get("error") or "Uoink couldn't find a file it needed. Details are tucked below."
+
+
+def _missing_program_message(program: str | None) -> str:
+    return (f"Uoink can't find {program or 'yt-dlp or ffmpeg'} on this machine. "
+            f"Install {'it' if program else 'both'} from {INSTALL_HELP_URL}, then try again.")
 
 
 def _legacy_friendly_error_unused(e: BaseException) -> str:
     """Translate raw exceptions into copy the user can act on."""
     if isinstance(e, FileNotFoundError):
-        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
-                f"Install both, then try again. See {INSTALL_HELP_URL}")
+        return _missing_file_message(e)
 
     if isinstance(e, subprocess.CalledProcessError):
         stderr = (e.stderr.decode("utf-8", errors="ignore") if isinstance(e.stderr, bytes)
@@ -11496,6 +11547,13 @@ def _video_refusal_facts(e: subprocess.CalledProcessError) -> dict:
             facts["retry_after_seconds"] = max(floor, int(min(_youtube_bot_check_until - now,
                                                                YOUTUBE_BOT_CHECK_COOLDOWN_SEC)))
     return facts
+
+
+def _save_refusal_facts(e: BaseException) -> dict:
+    """The code, and any wait, for a save that yt-dlp or a missing program stopped."""
+    facts = _video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}
+    missing = missing_program_facts(e)
+    return facts or ({"code": missing["code"]} if "code" in missing else {})
 
 
 def _youtube_block_detail(e: BaseException) -> str:
@@ -11653,11 +11711,14 @@ def _plain_error_from_text(text: str) -> str:
         return "This video is private or unavailable in your region."
     if "is live" in lower or "premiere" in lower:
         return f"{source} is still live. Try again once the broadcast becomes a replay."
+    named = _PROGRAM_NAMED_RE.search(text)
+    if named:
+        return _missing_program_message(named[1])
     if "ffmpeg" in lower:
         return "The source came down, but the local media step tripped. Details are tucked below."
     if "whisperx" in lower or "whisper" in lower:
         return "The local transcript step tripped. Details are tucked below."
-    if "can't find yt-dlp" in lower or "can't find ffmpeg" in lower or "no such file" in lower:
+    if "no such file" in lower:
         return "Uoink can't find a local media helper. Details are tucked below."
     if source == "X" and ("http error 404" in lower
                           or "not all metadata or media" in lower
@@ -11684,12 +11745,19 @@ def friendly_error(e: BaseException) -> str:
     if isinstance(e, ExtractionPhaseError):
         return str(e)
     if isinstance(e, FileNotFoundError):
-        return (f"Uoink can't find {_missing_media_program(e)} on this machine. "
-                f"Install both from {INSTALL_HELP_URL}, then try again.")
+        return _missing_file_message(e)
     if isinstance(e, subprocess.CalledProcessError):
+        missing = missing_program_facts(e)
+        if missing:
+            return missing["error"]
+        output = _subprocess_output(e)
+        if _video_refusal_facts(e):
+            # The sentence follows the code: the video's own reason, not a
+            # missing program yt-dlp also mentions.
+            output = "\n".join(line for line in output.splitlines() if not _FFMPEG_MISSING_RE.search(line))
         # Classification returns fixed UI copy; keep paths/tool names available
         # here without logging the same raw diagnostic a second time.
-        return _plain_error_from_text(str(e) + "\n" + _subprocess_output(e))
+        return _plain_error_from_text(str(e) + "\n" + output)
     if isinstance(e, RuntimeError):
         return _plain_error_from_text(str(e))
     return "Uoink couldn't finish this one. Details are tucked below."
@@ -20737,8 +20805,8 @@ def _capture_x_video(handler, body: dict, url: str) -> tuple[int, dict]:
         status, video = _handler_reply(handler, handler._handle_extract, dict(body, url=url))
     except Exception as exc:
         video = {"ok": False, "error": friendly_error(exc), **source_subscriptions.capture_network_facts(exc)}
-        if isinstance(exc, subprocess.CalledProcessError):
-            video.update(_video_refusal_facts(exc))
+        if isinstance(exc, (subprocess.CalledProcessError, FileNotFoundError)):
+            video.update(_save_refusal_facts(exc))
         return 500, video
     if video.get("ok") is False and status >= 400:
         video = {"http_status": status, **video}
@@ -27452,7 +27520,7 @@ class Handler(BaseHTTPRequestHandler):
                                          "error": "tool name required"})
         tools = _mcp_tools_module()
         if name not in tools.TOOL_REGISTRY:
-            return self._send_json(404, {"ok": False,
+            return self._send_json(404, {"ok": False, "code": "unknown_tool",
                                          "error": "tool not found"})
         # getattr: test doubles for the tools module predate the library
         # tools and expose only TOOL_REGISTRY (tests/test_openapi_bridge.py).
@@ -30394,7 +30462,8 @@ class Handler(BaseHTTPRequestHandler):
                     "error_detail": detail,
                     "failure_phase": failure_phase,
                     **source_subscriptions.capture_network_facts(e, phase=failure_phase),
-                    **(_video_refusal_facts(e) if isinstance(e, subprocess.CalledProcessError) else {}),
+                    **(_save_refusal_facts(e) if isinstance(
+                        e, (subprocess.CalledProcessError, FileNotFoundError)) else {}),
                     "job_id": (job or {}).get("id"),
                 })
 

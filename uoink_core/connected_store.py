@@ -38,7 +38,7 @@ def _number(v):
 
 def _shelf(name):
     key = shelf_router.clean_shelf_name(name)
-    require(key, "Enter a valid shelf name.")
+    require(key, f"Use {shelf_router.SHELF_NAME_RULE}.")
     return "shelf:" + shelf_router.shelf_key(key)
 
 

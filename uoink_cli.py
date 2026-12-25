@@ -741,7 +741,7 @@ def lookup_command(ns):
         return lookup_library()
     urls = link_inputs(ns)
     if ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
-        raise UsageError("--shelf must be a valid shelf name")
+        raise UsageError(f"--shelf must be {shelf_router.SHELF_NAME_RULE}")
     return lookup_library(urls, shelf=ns.shelf, complete_only=ns.complete, strict=ns.strict,
                           resolve_sidecar_roots=_lookup_sidecar_roots,
                           **({"connected": True} if getattr(ns, "connected", False) else {}))
@@ -935,6 +935,9 @@ def _youtube_lookup(server, kind, target):
     except capture_queue.PacerWait as exc:
         return {"code": exc.reason, "retryable": True, "retry_after_seconds": exc.seconds, "error": str(exc)}
     except subprocess.CalledProcessError as exc:
+        missing = server.missing_program_facts(exc)
+        if missing:
+            return {"code": "failed", **missing, "fatal": True}
         # The ERROR line decides a failed run: a 404 or 410 that only a WARNING
         # mentions came from a side request and must not hide a 5xx or a timeout.
         stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
@@ -950,6 +953,9 @@ def _youtube_lookup(server, kind, target):
     except server.source_subscriptions.ServiceError as exc:
         return {"code": "network", "retryable": True, "error": str(exc)}
     except OSError as exc:
+        missing = server.missing_program_facts(exc)
+        if missing:
+            return {"code": "failed", **missing, "fatal": True}
         return {"code": "failed", "error": f"Could not run yt-dlp: {exc}", "fatal": True}
     # A watch page can answer with a refusal that yt-dlp prints as a warning.
     # A 404 or 410 on a side request inside a warning is not about the video.
@@ -1254,7 +1260,7 @@ def _check_youtube(rows, max_lookups, load_backend):
             lookups += 1
             facts = _youtube_lookup(server, row["kind"], target)
             if facts.pop("fatal", False):
-                fatal = facts["error"]
+                fatal = {"code": facts["code"], "error": facts["error"]}
             row.update(facts)
             if fatal or facts.get("code") in ("bot_check", "rate_limited"):
                 stop = {key: value for key, value in facts.items() if key in ("code", "error", "retryable",
@@ -1318,7 +1324,7 @@ def check_links(urls, *, max_lookups=CHECK_DEFAULT_MAX, load_backend=None, sleep
         payload["summary"]["youtube_api_requests"] = api_requests
     if fatal:
         # yt-dlp would not start: the command itself failed (exit 1).
-        payload.update(ok=False, code="failed", error=fatal)
+        payload.update(ok=False, **fatal)
     return payload
 
 
@@ -1406,14 +1412,14 @@ def shelves_check(ns):
     """Usage errors for shelf options, before the backend or storage loads."""
     import shelf_router
     if ns.command == "capture" and ns.shelf is not None and not shelf_router.clean_shelf_name(ns.shelf):
-        raise UsageError("--shelf must be 1-64 characters that also work as a folder name")
+        raise UsageError(f"--shelf must be {shelf_router.SHELF_NAME_RULE}")
     if ns.command != "shelves":
         return
     if ns.shelves_command == "tidy" and not 1 <= ns.limit <= 5000:
         raise UsageError("--limit must be from 1 to 5000")
     if ns.shelves_command == "move":
         if not shelf_router.clean_shelf_name(ns.shelf):
-            raise UsageError("the shelf name must be 1-64 characters that also work as a folder name")
+            raise UsageError(f"the shelf name must be {shelf_router.SHELF_NAME_RULE}")
         if len(ns.ids) > shelf_router.MAX_MOVES:
             raise UsageError(f"move at most {shelf_router.MAX_MOVES} items at a time")
 
@@ -1452,7 +1458,7 @@ def queue_command(ns, server):
     if action == "add":
         shelf = shelf_router.clean_shelf_name(ns.shelf) if ns.shelf is not None else None
         if ns.shelf is not None and not shelf:
-            raise UsageError("--shelf must be a valid shelf name")
+            raise UsageError(f"--shelf must be {shelf_router.SHELF_NAME_RULE}")
         try:
             options = _video_args(ns)
             return capture_queue.add(server, link_inputs(ns), shelf, options.pop("detail", None), ns.priority,
@@ -1628,7 +1634,7 @@ def error_text(payload):
         extra = f" ({str(reason).replace('_', ' ')})" if reason else ""
         message = error.get("message")
         return f"{error.get('code', 'error')}: {message if isinstance(message, str) else 'operation failed'}{extra}"
-    if str(error) == "tool not found":
+    if payload.get("code") == "unknown_tool":
         return "No tool has that name. Run 'uoink tools --text' to see the names."
     return str(error)
 
@@ -2505,7 +2511,8 @@ def main(argv=None):
             return emit(install_skill(ns.to, ns.force), text_mode)
         if ns.command in ("pack", "export"):
             if not ns.shelf.strip():
-                raise UsageError("--shelf must name a shelf")
+                import shelf_router
+                raise UsageError(f"--shelf must name a shelf: {shelf_router.SHELF_NAME_RULE}")
             import library_pack
             return emit(library_pack.pack_library(shelf=ns.shelf, output=ns.output,
                         token_budget=getattr(ns, "token_budget", 20000), flat=ns.command == "export",
@@ -2515,7 +2522,8 @@ def main(argv=None):
             import library_lookup
             shelf = getattr(ns, "shelf", None)
             if shelf is not None and not shelf.strip():
-                raise UsageError("--shelf must name a shelf")
+                import shelf_router
+                raise UsageError(f"--shelf must name a shelf: {shelf_router.SHELF_NAME_RULE}")
             files = getattr(ns, "covered_by", None)
             payload = library_lookup.audit_library(shelf=shelf, videos_only=getattr(ns, "videos_only", False),
                                                    covered_by=_coverage_ids(files) if files else None)
