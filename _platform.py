@@ -312,12 +312,20 @@ def linux_media_tools_present() -> bool:
 def media_capability() -> dict:
     """Only a bundled runtime requires the app-owned executable self-test."""
     if sys.platform.startswith("linux") and not linux_media_tools_present():
+        missing = [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "ffmpeg and ffprobe are required. Install them: "
+                "reason": f"{' and '.join(missing) or 'ffmpeg or ffprobe'} "
+                          f"{'are' if len(missing) > 1 else 'is'} missing from PATH. Help: https://uoink.app/install The ffmpeg package installs both: "
                           "sudo apt-get install ffmpeg (Debian/Ubuntu), "
                           "sudo dnf install ffmpeg (Fedora, RPM Fusion), "
                           "sudo pacman -S ffmpeg (Arch), apk add ffmpeg (Alpine)."}
     if sys.platform == "darwin" and mac_bundle_contents() is not None:
+        missing = []
+        for name in ("ffmpeg", "ffprobe"):
+            try:
+                media_binary(name)
+            except OSError:
+                missing.append(name)
         try:
             binaries = [media_binary(name) for name in ("ffmpeg", "ffprobe")]
             identities = tuple((p.stat().st_size, p.stat().st_mtime_ns, p.stat().st_ino)
@@ -327,8 +335,9 @@ def media_capability() -> dict:
         except OSError:
             pass
         return {"available": False, "code": "media_requires_ffmpeg",
-                "reason": "Bundled ffmpeg/ffprobe are missing or failed their decode self-test. "
-                          "Media extraction is unavailable."}
+                "reason": (f"Uoink's own {' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} missing. "
+                           if missing else "Uoink's own ffmpeg and ffprobe failed their decode self-test. ")
+                          + "Media extraction is unavailable. Reinstall Uoink from https://uoink.app/install"}
     return {"available": True, "code": None, "reason": None}
 
 

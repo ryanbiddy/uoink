@@ -34,7 +34,7 @@ def post(media, monkeypatch):
 
 @pytest.mark.parametrize("entry", ["uoink_url", "capture"])
 @pytest.mark.parametrize("state,code,exit_code", [
-    ("missing", "failed", 5), ("timeout", "network", 4), ("queued", None, 0),
+    ("missing", "media_requires_ffmpeg", 5), ("timeout", "network", 4), ("queued", None, 0),
 ])
 def test_x_video_outcome(post, helper, monkeypatch, capsys, entry, state, code, exit_code):
     if state == "queued":
@@ -85,7 +85,7 @@ def test_partial_preserves_the_video_handlers_retry_decision(post, monkeypatch):
     (FileNotFoundError("ffmpeg"), "ffmpeg"),
     (FileNotFoundError(2, "missing", "/fixture/bin/yt-dlp"), "yt-dlp"),
     (FileNotFoundError(2, "missing", "FFMPEG.EXE"), "ffmpeg"),
-    (FileNotFoundError("unknown"), "yt-dlp or ffmpeg"),
+    (FileNotFoundError(2, "The system cannot find the file specified"), "yt-dlp or ffmpeg"),
 ])
 def test_missing_program(error, program):
     for formatter in (server.friendly_error, server._legacy_friendly_error_unused):
@@ -420,7 +420,7 @@ runpy.run_module("uoink_mcp", run_name="__main__")
     assert refused["code"] == "bot_check" and refused["retry_after_seconds"] == 1800
     result = json.loads(reply["content"][0]["text"])
     assert result["ok"] and result["item_id"] and result["partial"]
-    assert result["code"] == "video_failed" and result["video"]["code"] == "failed"
+    assert result["code"] == "video_failed" and result["video"]["code"] == "media_requires_ffmpeg"
     assert result["retryable"] is False and result["partial_reason"]
 
 

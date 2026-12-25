@@ -311,6 +311,7 @@ def test_mcp_docs_do_not_restore_removed_tool_aliases() -> None:
         assert uoink_mcp_tools.call_tool(name, {}) == {
             "ok": False,
             "error": "tool not found",
+            "code": "unknown_tool",
         }
     assert "no longer listed or accepted" in security
     assert "aliases resolve to the canonical" not in security

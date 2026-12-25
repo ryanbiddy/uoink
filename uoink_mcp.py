@@ -188,7 +188,7 @@ class RegistryMCP(Server):
 
     async def call_tool(self, name, arguments):
         if name not in uoink_mcp_tools.stdio_tool_names(STDIO_TOOLSET):
-            envelope = {"ok": False, "error": "tool not found"}
+            envelope = uoink_mcp_tools.unknown_tool()
         elif name in uoink_mcp_tools.DISCOVERY_TOOL_NAMES or name in {
                 "research_discover", "research_capture", "research_status", "research_evidence", "research_publish"}:
             # Discovery and research use blocking work and run/store locks.
@@ -794,7 +794,7 @@ def _register_phase4_stdio() -> None:
     async def _phase4_call_tool(ctx, params):
         name = params.name
         if name not in uoink_mcp_tools.stdio_tool_names(STDIO_TOOLSET):
-            envelope = {"ok": False, "error": "tool not found"}
+            envelope = uoink_mcp_tools.unknown_tool()
         elif name in library_resources.TOOL_NAMES:
             return tool_result(name, params.arguments)
         elif name == "get_library_activity":
