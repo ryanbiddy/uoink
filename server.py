@@ -10469,7 +10469,9 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             # A muxed stream could contain a dub. Keep original audio on its
             # own verified path, including under the Mac bundle's codec filter.
             "-f", _platform.video_format("worst*[vcodec!=none][height>=360]/worst*[vcodec!=none]/worst",
-                                         video_only=original_language and not light),
+                                         video_only=original_language and not light,
+                                         # An X clip must keep its sound (kept media, Zing).
+                                         with_sound=x_video),
             "--concurrent-fragments", "4",
             "--retries", "10",
             "--fragment-retries", "10",

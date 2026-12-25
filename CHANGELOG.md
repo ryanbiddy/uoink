@@ -60,6 +60,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and yt-dlp's normal lookup for the video. The embed holds one post, so the save says
   when the rest of a thread is missing. Saving an old link again keeps the fuller saved
   post, and says so when X shows different words now.
+- An X video is saved with its sound. With yt-dlp's normal lookup, Uoink picked one of X's
+  video-only streams, so a kept clip was silent and the words needed a second download.
+  Uoink now asks for a file that holds picture and sound, and joins the two streams when
+  X offers only those. In the Mac app a kept X clip can still be silent.
 - A deleted, protected or suspended X post returns `not_found` instead of `fetch_failed`.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
