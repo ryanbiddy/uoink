@@ -197,7 +197,7 @@ def capture_time_sql(column: str = "yoinked_at") -> str:
 PUBLISHED_KEYS = ("published_at", "published", "upload_date", "release_date")
 _DAY_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})|(\d{4})(\d{2})(\d{2})")
 # Python reads an offset of 60 minutes or more and moves the day by it.
-_BAD_OFFSET_RE = re.compile(r"[+-]\d{2}:?[6-9]\d(?::?\d{2})?(?:\s*\([^)]*\))?$")
+_BAD_OFFSET_RE = re.compile(r"(?<=[\d\s])[+-]\d{2}:?[6-9]\d(?!\d)")
 _ISO_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}[Tt ]")
 PUBLISHED_DAY_MIGRATION = 38
 
@@ -211,7 +211,7 @@ def published_day(value) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        if 19_000_000 < value < 21_010_000 and published_day(str(int(value))):
+        if value % 1 == 0 and published_day(str(int(value))):
             return None  # a YYYYMMDD number, not a time in August 1970
         try:
             return datetime.fromtimestamp(float(value), _tz.utc).strftime("%Y-%m-%d")
@@ -227,7 +227,7 @@ def published_day(value) -> str | None:
             return datetime(year, month, day).strftime("%Y-%m-%d")
         except ValueError:
             return None
-    if _BAD_OFFSET_RE.search(text) and ":" in text:
+    if _BAD_OFFSET_RE.search(text):
         return None
     if _ISO_TIME_RE.match(text):
         try:

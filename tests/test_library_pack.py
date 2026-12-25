@@ -178,13 +178,17 @@ def test_export_reads_the_original_date_over_a_day_an_older_version_misread(pack
 def test_a_date_that_cannot_be_right_falls_back_or_stays_unknown():
     from index import published_day, published_day_from_metadata
     for bad in ("2026-03-03T00:05:00+00:99", "2026-03-03T00:05:00-0060", "Tue, 03 Mar 2026 00:05:00 +0060",
-                "Tue, 03 Mar 2026 00:05:00 +0060 (GMT)", 20260304):
+                "Tue, 03 Mar 2026 00:05:00 +0060 (GMT)", "Tue, 03 Mar 2026 00:05:00 +0060 GMT",
+                "2026-03-03T000500+0060", "2026-03-03T00+0060", 20260304, 18951228):
         assert published_day(bad) is None, bad
         assert published_day_from_metadata({"published_at": bad, "upload_date": "20260401"}) == "2026-04-01"
     for good, day in (("2026-03-03T00:05:00+05:45", "2026-03-02"), ("Tue, 03 Mar 2026 00:05:00 -0030", "2026-03-03"),
                       ("2026-03-03T00:05:59", "2026-03-03"), ("2026-03-03T00:05:59Z", "2026-03-03"),
                       ("2026-03-03", "2026-03-03"), (1772496000, "2026-03-03"),
-                      (94694400, "1973-01-01"), (20261399, "1970-08-23")):
+                      (94694400, "1973-01-01"), (20261399, "1970-08-23"),
+                      (20260304.5, "1970-08-23"), ("2026-03-03T000500+0030", "2026-03-02"),
+                      ("Tue, 03 Mar 2026 22:05:00 EST", "2026-03-04"), ("03 Mar 2026 00:05 +0000 (UTC)", "2026-03-03"),
+                      ("Tue Mar  3 00:05:00 2026", "2026-03-03"), (float("nan"), None), (float("inf"), None)):
         assert published_day(good) == day, good
 
 
