@@ -317,8 +317,9 @@ def test_public_url_admission_precedes_bundle_media_self_test(missing_media, mon
     probe = object.__new__(server.Handler)
     replies = []
     probe._send_json = lambda status, payload: replies.append((status, payload))
-    probe._handle_extract_any({"url": "https://vimeo.com/private"})
-    assert replies[0][0] == 400
+    for url in ("http://127.0.0.1/private", "https://vimeo.com/private"):
+        probe._handle_extract_any({"url": url})
+        assert replies.pop()[0] == 400
     with pytest.raises(server.source_subscriptions.ServiceError, match="private address"):
         server._download_reliability_audio("http://127.0.0.1/private", tmp_path)
     backend = object.__new__(server._ServerCaptureBackend)

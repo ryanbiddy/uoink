@@ -121,7 +121,8 @@ def test_refused_feeds_answer_403_and_unusable_addresses_400(helper, net, settin
     net.replies["casts.example", "/show.xml"] = (200, {}, FEED)
     status, reply = add(pages.ACTOR_AGENT, OUTSIDE)
     assert (status, reply["code"]) == (403, "host_not_allowed")
-    assert add(pages.ACTOR_USER, "http://127.0.0.1/show.xml")[0] == 400
+    for actor in (pages.ACTOR_USER, pages.ACTOR_AGENT):
+        assert add(actor, "http://127.0.0.1/show.xml")[0] == 400
     status, reply = add(pages.ACTOR_USER, "https://casts.example/show.xml")
     assert status == 200
     settings["page_blocked_sites"] = ["casts.example"]

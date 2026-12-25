@@ -1128,6 +1128,10 @@ class LinkRules:
             listed=lambda idx, url: host_is_blocked(url, known) or host_is_allowed(idx, url))
 
     def check(self, url: str) -> None:
+        try:  # listing a site cannot make localhost or an IP address usable, so say that first
+            source_subscriptions._checked_http_target(url.partition("#")[0])
+        except source_subscriptions.ServiceError as exc:
+            raise LinkRefused({"ok": False, "code": exc.code, "error": str(exc)}) from exc
         refusal = self.policy.admit(url)
         if refusal:
             raise LinkRefused(refusal)
