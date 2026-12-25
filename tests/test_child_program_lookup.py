@@ -50,10 +50,16 @@ def test_windows_media_tools_ignore_the_current_folder(tmp_path, name):
 try:
     server._run_subprocess([{name!r}, "-version"], check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     print("started")
-except OSError:
+except FileNotFoundError:
     print("not found")
 # yt-dlp starts these tools itself, so its children need the same rule.
-grandchild = "import subprocess; subprocess.run([{name!r}])"
+grandchild = '''
+import subprocess
+try:
+    subprocess.run([{name!r}])
+except FileNotFoundError:
+    raise SystemExit(7)
+'''
 print("child", subprocess.run([sys.executable, "-c", grandchild], capture_output=True).returncode)
 """, PATH=str(system))
-    assert out.split() == ["not", "found", "child", "1"]
+    assert out.split() == ["not", "found", "child", "7"]
