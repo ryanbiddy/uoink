@@ -475,6 +475,22 @@ Capture API validation is separate from the dashboard's link-opening policy:
     `agent_page_capture: public`, an agent can make Uoink request any public
     page, which can carry text from the library out in the address. Any
     public page's text can be saved and later read by agents.
+- Video links and podcast feeds follow the same site rules, because an agent may
+  be acting on text someone planted in a saved item and an address can carry
+  library text out:
+  - An agent's `uoink_url` or `check_live_status` link must be on a known video
+    site (`VIDEO_SITES` in `page_extractor.py`), on the list, or allowed by
+    `agent_page_capture: public`. An agent's `add_podcast_feed` or
+    `register_source` feed must be on a known podcast host (`PODCAST_SITES`), on
+    the list, already followed, found through an Apple Podcasts link, or allowed
+    by the same setting. The known sites run their own servers, so whoever
+    planted a link cannot read what was requested there.
+  - The user's own dashboard and extension saves can use any public address.
+  - `page_blocked_sites` applies to everyone, including each scheduled check of a
+    followed show.
+  - Redirects that Uoink follows get the same check before the next name is
+    looked up. Redirects that yt-dlp follows itself, thumbnails and episode audio
+    named by a feed do not.
 - Local and intranet sources that previously worked through these fetchers
   now fail, including saved feeds polled by the scheduler. Refused thumbnails
   are omitted; previously downloaded podcast audio remains usable. Localhost

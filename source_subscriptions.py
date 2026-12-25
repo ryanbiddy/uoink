@@ -1099,7 +1099,7 @@ def public_http_open(url: str, *, headers: dict | None = None,
 
 
 def resolve_public_http_url(url: str, *, user_agent: str = FEED_USER_AGENT,
-                            timeout: float = FEED_FETCH_TIMEOUT_SEC) -> str:
+                            timeout: float = FEED_FETCH_TIMEOUT_SEC, **open_options) -> str:
     """Check the GET redirect chain before handing its final URL to yt-dlp.
 
     Close without reading the body: an enclosure may be hours of audio. This
@@ -1107,7 +1107,7 @@ def resolve_public_http_url(url: str, *, user_agent: str = FEED_USER_AGENT,
     """
     try:
         with public_http_open(url, headers={"User-Agent": user_agent},
-                              timeout=timeout) as response:
+                              timeout=timeout, **open_options) as response:
             return response.geturl()
     except urllib.error.HTTPError as exc:
         exc.close()
@@ -1122,11 +1122,12 @@ def resolve_public_http_url(url: str, *, user_agent: str = FEED_USER_AGENT,
 
 
 def default_http_fetch(url: str, headers: dict, *, timeout: float = FEED_FETCH_TIMEOUT_SEC,
-                       max_bytes: int = FEED_MAX_BYTES, podcast_limit: int | None = None) -> FetchResponse:
+                       max_bytes: int = FEED_MAX_BYTES, podcast_limit: int | None = None,
+                       **open_options) -> FetchResponse:
     """Bounded conditional GET. Never called by tests; inject a fake fetcher."""
     _parse_http_url(url)
     try:
-        with public_http_open(url, headers=headers, timeout=timeout) as resp:
+        with public_http_open(url, headers=headers, timeout=timeout, **open_options) as resp:
             if podcast_limit is not None and resp.status == 200:
                 window = read_podcast_window(resp, limit=podcast_limit, max_bytes=max_bytes)
                 return FetchResponse(resp.status, dict(resp.headers.items()), b"", window)
@@ -1524,9 +1525,10 @@ class PodcastRssAdapter(HttpFeedAdapter):
         return result
 
 
-def default_adapters(fetch: Callable[..., FetchResponse] | None = None, *, youtube_fetch=None) -> dict:
+def default_adapters(fetch: Callable[..., FetchResponse] | None = None, *, youtube_fetch=None,
+                     podcast_fetch=None) -> dict:
     return {
-        "podcast_rss_v1": PodcastRssAdapter(fetch),
+        "podcast_rss_v1": PodcastRssAdapter(podcast_fetch or fetch),
         "youtube_channel_rss_v1": YouTubeAtomAdapter(youtube_fetch or fetch),
         "youtube_playlist_flat_v1": YouTubeAtomAdapter(youtube_fetch or fetch),
     }

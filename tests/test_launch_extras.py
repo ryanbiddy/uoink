@@ -41,6 +41,9 @@ def feed_env(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_tools, "_sources_context", lambda *_: REGISTRY)
     monkeypatch.setitem(mcp_tools._SOURCES_RATE_LIMITERS, "register_source", SimpleNamespace(check=lambda: None))
     monkeypatch.setattr(server, "_mcp_tools_module", lambda: mcp_tools)
+    monkeypatch.setattr(mcp_tools, "_b", lambda: server)
+    for host in ("show.example", "offline.example"):
+        server.page_extractor.add_allowed(idx, host)
     handler = object.__new__(server.Handler)
     handler._send_json = lambda code, body: (code, body)
     yield idx, service, calls, handler
@@ -97,7 +100,7 @@ def test_explicit_follow_checks_feed_before_registering_and_requests_title(feed_
     _, _, calls, handler = feed_env
     probes = []
     title_requests = []
-    monkeypatch.setattr(podcasts, "fetch_feed", lambda row, *, limit:
+    monkeypatch.setattr(podcasts, "fetch_feed", lambda row, *, limit, **_:
                         (probes.append((row["feed_url"], limit)) or b"<rss><channel/></rss>", {}))
     monkeypatch.setattr(podcasts, "fetch_title_in_background", lambda idx, feed: title_requests.append(feed["id"]))
     code, result = handler._handle_podcasts_feed_add({"feed_url": FEED_URL})

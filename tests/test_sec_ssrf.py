@@ -297,8 +297,14 @@ def consumers(network, monkeypatch, tmp_path, request):
                                          "_extract_article_page"), page)
     # The relaxed /extract/any and /live/status validator's generic step.
     namespace["page_extractor"].normalize_page_url = page["normalize_page_url"]
+    # Its site rules, with agents opted in to public sites (the setting above).
+    for name in ("LinkRules", "LinkRefused", "VIDEO_SITES", "SITE_RULE_CODES",
+                 "active_link_options"):
+        setattr(namespace["page_extractor"], name, getattr(real_page_extractor, name))
+    namespace["Handler"] = SimpleNamespace(_page_capture_actor=lambda handler: "agent")
     import index
     idx = index.Index.open(tmp_path / "index.db")
+    namespace["_get_index"] = lambda: idx
     request.addfinalizer(idx.close)
     feed = podcasts.add_feed(idx, "https://feed.example/rss")
     podcasts.upsert_episodes(idx, feed["id"], [{"guid": "one", "title": "Episode", "audio_url": PUBLIC}])

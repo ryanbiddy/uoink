@@ -114,6 +114,7 @@ def test_ytdlp_engagement_reaches_sidecar_and_index(
 ])
 def test_generic_capture_indexes_engagement(capture_env, monkeypatch, metrics):
     server, idx, _ = capture_env
+    server.page_extractor.add_allowed(idx, "video.example.test")
     metadata = {"id": "generic-fixture", "title": "Generic fixture", **metrics}
     monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **k: metadata)
     monkeypatch.setattr(server, "_extract_generic_transcript", lambda *a: [])

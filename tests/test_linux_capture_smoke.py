@@ -78,3 +78,16 @@ def test_fixture_allowance_opens_only_its_origin_and_restores_on_failure(smoke, 
             raise RuntimeError("cleanup")
     assert requests == [(url, "HEAD", 5)]
     assert all(getattr(guards, name) is forbidden for name in names)
+
+
+def test_fixture_origin_is_granted_by_the_site_rules_only_inside_the_block(smoke):
+    class Policy:
+        def granted(self, url):
+            return url == "https://listed.example/"
+
+    original = Policy.granted
+    with smoke["allow_fixture_origin"](SimpleNamespace(), "http://127.0.0.1:49494", Policy):
+        assert [Policy().granted(url) for url in (
+            "http://127.0.0.1:49494/feed.xml", "http://127.0.0.1:49495/feed.xml", "https://listed.example/",
+        )] == [True, False, True]
+    assert Policy.granted is original

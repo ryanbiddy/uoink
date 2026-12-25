@@ -330,6 +330,7 @@ def test_light_publication_retry_keeps_request_budget(video_fixture):
 
 
 def test_generic_light_reads_caption_text_and_full_keeps_it(helper, monkeypatch):
+    server.page_extractor.add_allowed(helper, "video.example.test")
     url = "https://video.example.test/episode"
     meta = {"title": "Fixture film", "duration": 9, "description": "A film."}
     monkeypatch.setattr(server, "_fetch_metadata", lambda url, **kw: dict(meta))
@@ -346,6 +347,7 @@ def test_generic_light_reads_caption_text_and_full_keeps_it(helper, monkeypatch)
 
 
 def test_generic_light_preserves_stored_words_when_captions_disappear(helper, monkeypatch):
+    server.page_extractor.add_allowed(helper, "video.example.test")
     url = "https://video.example.test/retired-track"
     monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: {"title": "Fixture"})
     monkeypatch.setattr(server, "_extract_generic_transcript",
@@ -368,6 +370,7 @@ REAL_GENERIC_TRANSCRIPT = server._extract_generic_transcript
 @pytest.fixture
 def generic(helper, monkeypatch):
     """The /extract/any generic path with recorded caption requests."""
+    server.page_extractor.add_allowed(helper, "video.example.test")
     state = {"meta": {"title": "Fixture talk", "description": "A talk."}, "captions": [], "cues": [],
              "caption_calls": 0}
     monkeypatch.setattr(server, "_fetch_metadata", lambda url, **kw: dict(state["meta"]))
@@ -751,6 +754,7 @@ def test_failed_video_stays_partial_on_lookup(media, tmp_path, monkeypatch):
     ([{"text": "Spoken text.", "start": 0}], "", "complete", []),
 ])
 def test_generic_video_transcript_facts(helper, tmp_path, monkeypatch, segments, description, status, missing):
+    server.page_extractor.add_allowed(helper, "example.test")
     monkeypatch.setattr(server, "_fetch_metadata", lambda url: {"title": "Clip", "description": description})
     monkeypatch.setattr(server, "_extract_generic_transcript", lambda meta: segments)
     monkeypatch.setattr(server._platform, "media_capability", lambda: {"available": True})

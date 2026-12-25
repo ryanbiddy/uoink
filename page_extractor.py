@@ -1090,6 +1090,73 @@ def page_site_policy(idx, *, actor: str = ACTOR_AGENT, enforce_allowlist: bool =
                           agent_restricted=agent_restricted, unreadable=settings["settings_unreadable"])
 
 
+# ---- links that go to yt-dlp or a feed reader -----------------------------
+# An agent may be following text someone planted in a saved item, and an
+# address can carry library text out. These sites run their own servers, so
+# whoever planted a link cannot read what was requested there. Any other site
+# needs a list entry, as in page capture.
+VIDEO_SITES = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com",
+               "facebook.com", "reddit.com", "vimeo.com", "twitch.tv", "dailymotion.com", "soundcloud.com")
+PODCAST_SITES = ("podcasts.apple.com", "anchor.fm", "podcasters.spotify.com", "acast.com", "art19.com",
+                 "buzzsprout.com", "captivate.fm", "feeds.feedburner.com", "libsyn.com", "megaphone.fm",
+                 "npr.org", "omnycontent.com", "podbean.com", "redcircle.com", "simplecast.com",
+                 "soundcloud.com", "spreaker.com", "transistor.fm")
+SITE_RULE_CODES = ("host_blocked", "host_not_allowed", "port_not_allowed")
+_LINK_RULES = contextvars.ContextVar("uoink_link_rules", default=None)
+
+
+class LinkRefused(ValueError, source_subscriptions.ServiceError):
+    """The site rules refuse a link or its redirect. result is the reply to send."""
+
+    def __init__(self, result: dict):
+        source_subscriptions.ServiceError.__init__(self, result["code"], result["error"])
+        self.result = result
+        self.by_site_rule = result["code"] in SITE_RULE_CODES  # otherwise the address itself is unusable
+
+
+class LinkRules:
+    """The page site rules for one link that is not fetched as a page.
+
+    The user's own dashboard and extension saves are held only to the block
+    list. An agent also needs a known site, a listed site, or
+    agent_page_capture set to public. Redirects follow the same rules."""
+
+    def __init__(self, idx, *, actor: str = ACTOR_AGENT, known=()):
+        known = () if minimum_listed_active() else known
+        self.policy = page_site_policy(
+            idx, actor=actor, enforce_allowlist=actor != ACTOR_USER,
+            listed=lambda idx, url: host_is_blocked(url, known) or host_is_allowed(idx, url))
+
+    def check(self, url: str) -> None:
+        try:  # listing a site cannot make localhost or an IP address usable, so say that first
+            source_subscriptions._checked_http_target(url.partition("#")[0])
+        except source_subscriptions.ServiceError as exc:
+            raise LinkRefused({"ok": False, "code": exc.code, "error": str(exc)}) from exc
+        refusal = self.policy.admit(url)
+        if refusal:
+            raise LinkRefused(refusal)
+
+    @property
+    def fetch_options(self) -> dict:
+        """Keyword arguments for source_subscriptions.public_http_open."""
+        return {"check_public_redirect": self.check,
+                "check_addresses": None if self.policy.granted_by_caller else self.policy.address_check}
+
+    @contextlib.contextmanager
+    def active(self):
+        """Metadata reads inside this block apply the rules to redirects."""
+        token = _LINK_RULES.set(self)
+        try:
+            yield self
+        finally:
+            _LINK_RULES.reset(token)
+
+
+def active_link_options() -> dict:
+    rules = _LINK_RULES.get()
+    return rules.fetch_options if rules else {}
+
+
 @contextlib.contextmanager
 def _agent_fetch_slot(actor: str):
     """Yields False when agents already have the most page fetches running."""

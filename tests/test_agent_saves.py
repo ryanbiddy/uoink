@@ -71,6 +71,7 @@ def test_bad_shelf_precedes_extraction(name, helper, monkeypatch):
 
 @pytest.mark.parametrize("options", [{}, {"detail": "full"}, {"detail": "light"}])
 def test_generic_url_can_replace_a_hand_shelf(helper, monkeypatch, options):
+    server.page_extractor.add_allowed(helper, "example.test")
     monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: {"title": "Fixture clip"})
     monkeypatch.setattr(server, "_capture_caption_entries", lambda *a, **kw: ([], None, None))
     monkeypatch.setattr(server, "_read_settings", lambda: {"asr_fallback_enabled": False})
