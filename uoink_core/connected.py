@@ -161,12 +161,19 @@ class _Reader(BaseHTTPRequestHandler):
         # A request can be refused before its body is read, and the body can
         # still be on its way. If it arrives after this socket has closed, the
         # connection is reset and the reader loses the answer it was just sent.
-        # Take the body in first. A reader that never sends it costs two seconds.
+        # Take the body in first, for two seconds in all, however slowly it
+        # comes. Nothing here needs a key, so a slow sender must not be able
+        # to hold one of the listener's places for longer than that.
         try:
             lengths = self.headers.get_all("Content-Length", []) if self.command == "POST" else []
             if not getattr(self, "_body_taken", False) and len(lengths) == 1 and lengths[0].isdecimal():
-                self.connection.settimeout(2)
-                self.rfile.read(min(int(lengths[0]), _MAX_REQUEST))
+                left, until = min(int(lengths[0]), _MAX_REQUEST), time.monotonic() + 2
+                while left > 0 and (wait := until - time.monotonic()) > 0:
+                    self.connection.settimeout(wait)
+                    piece = self.rfile.read1(left)
+                    if not piece:
+                        break
+                    left -= len(piece)
         except (AttributeError, OSError, ValueError):
             pass
         super().finish()
