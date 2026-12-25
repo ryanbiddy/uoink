@@ -728,8 +728,10 @@ Windows SmartScreen warnings are expected for unsigned builds.
 
 ### Advisories that wait on WhisperX
 
-You do not need to do anything about these. They affect speaker labels only, and
-an app update will bring the fixed versions once they can be used.
+You do not need to do anything about these. They are in packages that Uoink loads
+for podcast speaker labels and, on a Mac, for all podcast transcription. An app
+update will bring the fixed versions once they can be used. The rest of this
+section is for people who maintain or review Uoink.
 
 A few dependency advisories stay open because the fixed versions do not fit
 WhisperX 3.8.6, which the installer ships. They are left open on purpose, not
@@ -738,20 +740,26 @@ dismissed, so they close when the pins move. Last checked 2026-12-25.
 - **torch 2.8.0** (fixes in 2.9.1, 2.10.0 and 2.13.0). WhisperX 3.8.6 requires
   `torch~=2.8.0`, and so does its 3.8.7rc1 release candidate. The remote
   code execution advisory (GHSA-63cw-57p8-fm3p) is about loading untrusted
-  checkpoint files. Speaker labeling does load checkpoints, but only ones that
-  ship with the app or come from the named model repositories described above.
+  checkpoint files. Transcribing with WhisperX loads one voice detection
+  checkpoint that ships inside the WhisperX package. Speaker labels also
+  download checkpoints, always from sources fixed in the code: the speaker
+  model named above, torchaudio's own models from PyTorch, and WhisperX's list
+  of 36 Hugging Face repositories, one per remaining language. Those
+  repositories belong to other people and are not pinned to a version, so this
+  path trusts them.
   The other three need a caller that passes bad values to `unpack_sequence`,
   `lstm_cell` or `torch.jit.script`. Uoink, WhisperX and pyannote.audio call
   none of them.
 - **transformers 4.57.6** (fixes in 5.x, the latest in 5.25.0). That version
   requires huggingface-hub `>=2.4.0,<3.0`, and WhisperX 3.8.6 requires
-  huggingface-hub below 1.0. Uoink never imports transformers. WhisperX uses it
-  only during speaker labeling, to load a wav2vec2 alignment model from a fixed
-  list of repositories for languages without a built-in torchaudio model
+  huggingface-hub below 1.0. Uoink never imports transformers. WhisperX uses its
+  pipeline classes to batch every transcription, which loads no model through
+  transformers. For speaker labels it also loads a wav2vec2 alignment model from
+  the 36 repositories above, for languages without a built-in torchaudio model
   (English, French, German, Spanish and Italian have one).
   - `Trainer`, `save_pretrained`, LightGlue, custom generation code and the
-    `transformers serve` command are never called on that path.
-  - GHSA-29pf-2h5f-8g72 is on that path: a model's `config.json` can name a
+    `transformers serve` command are never called.
+  - GHSA-29pf-2h5f-8g72 is on the alignment path: a model's `config.json` can name a
     code repository to download and run. The download needs the separate
     `kernels` package. Uoink does not install it, so loading such a model stops
     with an error. **Do not add `kernels` to a lock while transformers is below
