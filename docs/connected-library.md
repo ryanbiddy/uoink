@@ -174,6 +174,11 @@ replaces a later version the other computer had read from it.
 
 - An older backup doesn't count as a delete. The other computer keeps copies and
   edits that the backup doesn't have. They don't return to the restored computer.
+- If the restored computer had changed a save, a note, a pin or a shelf after
+  the backup, the other computer keeps that later version and the restored
+  computer shows the one from its backup. The next change to it on either
+  computer brings the two back together. Putting a save's files back, retrying
+  it or adding it to a shelf doesn't count as a change.
 - The other computer's own saves, shelves and edits stay as they are.
 - Uoink can't detect a restore if the new history had already passed the old
   position before the update or before the clock was corrected. If changes are
