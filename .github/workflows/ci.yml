@@ -357,7 +357,8 @@ jobs:
           PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pyc
           UOINK_READER_BENCH_REQUIRED: "1"
         # Four workers, one per runner core. Each file stays on one worker, and
-        # tests/conftest.py gives every worker its own library and port.
+        # tests/conftest.py gives every worker its own library and port. Files run
+        # in order: xdist would otherwise keep the slowest four for the end.
         # Start pytest as a module. From an inline script without a __main__
         # guard, a test's multiprocessing child runs the whole suite again (#496).
-        run: python -m pytest -n 4 --dist loadfile --durations=25 tests/
+        run: python -m pytest -n 4 --dist loadfile --no-loadscope-reorder --durations=25 tests/

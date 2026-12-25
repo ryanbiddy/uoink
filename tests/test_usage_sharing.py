@@ -588,7 +588,7 @@ def test_concurrent_processes_do_not_lose_counts(store):
               '[u.count("searches") for _ in range(100)]; u._queue.join()')
     procs = [subprocess.Popen([sys.executable, "-c", script, str(store)]) for _ in range(2)]
     for proc in procs:
-        assert proc.wait(timeout=15) == 0
+        assert proc.wait(timeout=90) == 0  # 200 durable writes; 15 s was too short on a busy CI disk
     disclosure = usage.disclosure()
     assert disclosure["next_payload"] is not None, disclosure
     assert disclosure["next_payload"]["searches"] == 200

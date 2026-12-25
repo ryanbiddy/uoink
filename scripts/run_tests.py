@@ -38,27 +38,20 @@ def environment_key() -> str:
 
 def interpreter(folder: Path) -> Path | None:
     # uv also leaves a cpython-3.11-... link beside the real cpython-3.11.x folder.
-    patterns = (("cpython-*.*.*/python.exe",) if os.name == "nt"
-                else ("cpython-*.*.*/bin/python3", "bin/python3"))
-    found = [path for pattern in patterns for path in sorted(folder.glob(pattern))]
+    found = sorted(folder.glob("cpython-*.*.*/" + ("python.exe" if os.name == "nt" else "bin/python3")))
     return found[0] if found else None
 
 
 def build(folder: Path) -> None:
+    # A real interpreter, not a venv. On Windows a venv's python.exe starts the
+    # real one as a child, which breaks the process and port tests.
     uv = shutil.which("uv")
-    requirements = str(ROOT / "requirements-test.txt")
-    if uv:
-        # A real interpreter, not a venv. On Windows a venv's python.exe starts
-        # the real one as a child, which breaks the process and port tests.
-        subprocess.run([uv, "python", "install", VERSION, "--install-dir", str(folder), "--no-bin"], check=True)
-        subprocess.run([uv, "pip", "install", "--python", str(interpreter(folder)),
-                        "--break-system-packages", "-r", requirements], check=True)
-    elif os.name == "nt":
-        raise SystemExit("Install uv first (winget install astral-sh.uv), or pass --python with a "
+    if not uv:
+        raise SystemExit("Install uv first (https://docs.astral.sh/uv/), or pass --python with a "
                          "Python 3.11 that has requirements-test.txt installed.")
-    else:
-        subprocess.run([sys.executable, "-m", "venv", str(folder)], check=True)
-        subprocess.run([str(interpreter(folder)), "-m", "pip", "install", "-r", requirements], check=True)
+    subprocess.run([uv, "python", "install", VERSION, "--install-dir", str(folder), "--no-bin"], check=True)
+    subprocess.run([uv, "pip", "install", "--python", str(interpreter(folder)),
+                    "--break-system-packages", "-r", str(ROOT / "requirements-test.txt")], check=True)
 
 
 def test_python() -> Path:
@@ -66,22 +59,48 @@ def test_python() -> Path:
     if not folder.exists():
         folder.parent.mkdir(parents=True, exist_ok=True)
         print(f"Building the test environment in {folder}", flush=True)
-        if os.name == "nt" or shutil.which("uv"):
-            # Build beside the final name, so two runs cannot share a half-built one.
-            partial = Path(tempfile.mkdtemp(prefix="new-", dir=folder.parent))
+        # Build beside the final name, so two runs cannot share a half-built one.
+        partial = Path(tempfile.mkdtemp(prefix="new-", dir=folder.parent))
+        try:
             build(partial)
-            try:
-                partial.rename(folder)
-            except OSError:
-                if not folder.exists():
-                    raise
-                shutil.rmtree(partial, ignore_errors=True)
-        else:
-            build(folder)  # A venv cannot be moved.
+            partial.rename(folder)
+        except OSError:
+            if not folder.exists():
+                raise
+        finally:
+            shutil.rmtree(partial, ignore_errors=True)
     python = interpreter(folder)
     if python is None:
         raise SystemExit(f"{folder} has no Python. Delete that folder and run this again.")
     return python
+
+
+def install_reader_dom(npm: str) -> None:
+    lock = hashlib.sha256((NPM_FOLDER / "package-lock.json").read_bytes()).hexdigest()
+    done = NPM_FOLDER / "node_modules" / ".uoink-tests-lock"
+    if done.is_file() and done.read_text() == lock:
+        return
+    # Install beside the final folder, so an interrupted or parallel run cannot leave half of it.
+    partial = Path(tempfile.mkdtemp(prefix="new-", dir=NPM_FOLDER))
+    try:
+        for name in ("package.json", "package-lock.json"):
+            shutil.copy2(NPM_FOLDER / name, partial / name)
+        subprocess.run([npm, "ci", "--prefix", str(partial), "--ignore-scripts", "--no-audit", "--no-fund"],
+                       check=True)
+        (partial / "node_modules" / done.name).write_text(lock)
+        shutil.rmtree(done.parent, ignore_errors=True)
+        (partial / "node_modules").rename(done.parent)
+    except OSError:
+        if not (done.is_file() and done.read_text() == lock):  # Another run may have finished first.
+            raise
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+
+
+def names_tests(arg: str) -> bool:
+    """True for a test path in any spelling: tests/x.py, .\\tests\\x.py::test_y or absolute."""
+    path = arg.split("::")[0].replace("\\", "/")
+    return not arg.startswith("-") and (ROOT / path).resolve().is_relative_to(ROOT / "tests")
 
 
 def free_port() -> int:
@@ -102,10 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     environment = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONNOUSERSITE="1", PYTHONOPTIMIZE="0",
                        UOINK_USAGE_SHARING="0", UOINK_DISABLE_AVAILABILITY_CHECK="1")
     npm = shutil.which("npm")
-    if npm and not (NPM_FOLDER / "node_modules").is_dir():
-        subprocess.run([npm, "ci", "--prefix", str(NPM_FOLDER), "--ignore-scripts", "--no-audit", "--no-fund"],
-                       check=True)
     if npm:
+        install_reader_dom(npm)
         environment["UOINK_READER_BENCH_REQUIRED"] = "1"
     else:
         print("Node is missing, so the reader page tests will be skipped. CI runs them.", flush=True)
@@ -122,10 +139,11 @@ def main(argv: list[str] | None = None) -> int:
 
     command = [str(python), "-m", "pytest", f"--basetemp={run / 't'}"]
     if options.workers:
-        command += ["-n", str(options.workers), "--dist", "loadfile"]
+        # Keep pytest's order. xdist would run the files with the fewest tests
+        # last, and those hold the slowest ones, so one worker ends far behind.
+        command += ["-n", str(options.workers), "--dist", "loadfile", "--no-loadscope-reorder"]
     # Naming a file or test runs all of it, slow tests included.
-    chosen = any(arg.replace("\\", "/").startswith("tests/") for arg in extra)
-    if not chosen:
+    if not any(map(names_tests, extra)):
         command.append("tests/")
         if not options.full:
             command += ["-m", "not slow"]

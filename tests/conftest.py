@@ -1,6 +1,7 @@
 import importlib.machinery
 import importlib.util
 import os
+import random
 import shutil
 import socket
 import sys
@@ -29,13 +30,20 @@ def _isolate_worker(worker):
         profile.mkdir(exist_ok=True)
     else:
         profile = Path(tempfile.mkdtemp(prefix=f"uoink-{worker}-"))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    # Every worker draws from its own set, below the ports the system hands out.
+    ports = list(range(20000 + int(worker[2:]) % 64, 30000, 64))
+    random.shuffle(ports)
+    for port in ports:
+        with suppress(OSError), socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+            break
     os.environ.update(UOINK_ISOLATED_PROFILE=str(profile), UOINK_ISOLATED_PORT=str(port))
 
 
 _use_this_tests_folder()
+# GitHub's Linux runners set this. The tests that redirect HOME then still wrote
+# client configs to the real one, where another worker could read them.
+os.environ.pop("XDG_CONFIG_HOME", None)
 if os.environ.get("PYTEST_XDIST_WORKER"):
     _isolate_worker(os.environ["PYTEST_XDIST_WORKER"])
 
@@ -100,11 +108,26 @@ def _new_index_from_template(tmp_path_factory):
     index.Index.open = classmethod(real_open)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _real_first_open(_new_index_from_template, request):
+    """Files about building or repairing the database never get the copy."""
+    import index
+    topics = ("migration", "index", "schema", "upgrade", "recovery")
+    if not any(topic in request.module.__name__ for topic in topics):
+        yield
+        return
+    copying = index.Index.__dict__["open"]
+    index.Index.open = classmethod(copying.__func__.real)
+    yield
+    index.Index.open = copying
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _own_mirror_mutex():
     """The Windows writer gate is one name for the whole computer. Parallel
     workers, other test runs and an installed Uoink must not share it. A test
-    whose child process competes for the gate passes the name along."""
+    whose child process competes for the gate passes the name along, and
+    tests/test_fast_lane.py checks the name the app itself uses."""
     import library_mirror
     library_mirror._WRITER_ADMISSION_MUTEX = "Local\\uoink-test-mirror-" + uuid.uuid4().hex
 
