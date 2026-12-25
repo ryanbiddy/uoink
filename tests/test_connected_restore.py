@@ -236,3 +236,48 @@ def test_a_peer_cannot_use_up_the_numbers(machines):  # noqa: F811
     with pytest.raises(LinkError) as caught:
         b.apply(a.device, page, restored=True)
     assert caught.value.code == "sync_reset" and b.search("")["total"] == 0
+
+
+@pytest.mark.parametrize("restored_first", [False, True])
+def test_restore_resends_the_source_once(machines, linked, tmp_path, restored_first):
+    a, b, _ = linked
+    ma, mb = machines
+    folder = capture(mb, words="Short")
+    link = a.manage("invite", {"kind": "computer"})["link"]
+    b.manage("join", {"link": link, "confirm": True})
+    meet(a, b)
+    capture(ma, words="The longer copy")
+    meet(a, b)
+
+    def texts():
+        return [s.catalog.read(VIDEO)["cues"][0]["text"] for s in (a, b)]
+
+    assert texts() == ["The longer copy"] * 2
+    files = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    backup = sqlite3.connect(tmp_path / "backup.db")
+    try:
+        mb.idx._conn.backup(backup)
+        capture(mb, words="Genuine correction")
+        meet(a, b)
+        assert texts() == ["Genuine correction"] * 2
+        backup.backup(mb.idx._conn)
+    finally:
+        backup.close()
+    for path, contents in files.items():
+        path.write_bytes(contents)
+    run_as(b, Catalog)
+    if restored_first:
+        b.sync()  # The rescan can precede the peer's request for later changes.
+    meet(a, b)
+    assert texts() == ["Short"] * 2
+
+    # After recovery an unchanged rewrite must not displace a new peer edit.
+    capture(ma, words="New edit")
+    meet(a, b)
+    assert texts() == ["New edit"] * 2
+    capture(mb, words="Short")
+    meet(a, b)
+    assert texts() == ["New edit"] * 2
+    for service in (a, b):
+        result = service.sync()
+        assert result["online"] and result["indexed"] == result["received"] == 0

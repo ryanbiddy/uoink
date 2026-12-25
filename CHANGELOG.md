@@ -71,6 +71,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to your terminal.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
   other computer, even if it still runs 3.21.0.
+- Paired computers keep the longer captions when a save is retried or added to a second
+  shelf. Before, both could switch to a shorter copy. Update both computers to get the fix.
+  Known limit: after you restore one computer from a backup, let it sync with the other
+  before you save, note or shelve anything on it. Otherwise that restored save can stay
+  different on the two computers.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.

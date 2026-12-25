@@ -159,6 +159,7 @@ class Catalog:
         self._scan = threading.Lock()
         self._floor = 0  # The highest number of ours that the peer is known to hold.
         self._resend = False
+        self._restore_sources = False
 
     def cursor(self, actor):
         with self.idx._lock:
@@ -183,6 +184,7 @@ class Catalog:
                 # restored backup. Edits made since then can sit below the
                 # cursor if they were counted, or stamped by a clock that is behind.
                 self._floor = max(self._floor, cursor)
+                self._restore_sources = True
                 self._resend = self._resend or cursor < _COUNTED or cursor >= _now()
         return changes
 
@@ -240,6 +242,8 @@ class Catalog:
             for item in changed:
                 _project(db, item)
         self._floor = floor
+        if restored:
+            self._restore_sources = True
 
     @staticmethod
     def leftovers(idx):
@@ -374,6 +378,7 @@ class Catalog:
         with self._scan:
             with self.idx._lock:
                 db = self.idx._conn
+                restoring, self._restore_sources = self._restore_sources, False
                 items = {r["video_id"]: dict(r) for r in db.execute("SELECT * FROM yoinks WHERE deleted_at IS NULL")}
                 previous = {r["item_id"]: dict(r) for r in db.execute("SELECT * FROM connected_scans")}
                 pins = {}
@@ -390,6 +395,10 @@ class Catalog:
                 try:
                     media = [m for _, _, m in media_files(row, self.roots).values()]
                     sig = hashlib.sha256(encode([signature(row, self.roots), media]).encode()).hexdigest()
+                    # A scan can precede restore detection. Revisit suppressed
+                    # rewrites on recovery, leaving untouched sources alone.
+                    if not restoring and old.get("signature") == "quiet:" + sig:
+                        sig = old["signature"]
                     new_pins = pins.get(key, {})
                     if sig == old.get("signature") and not old.get("removed") and old["pins"] == encode(new_pins):
                         continue
@@ -412,7 +421,7 @@ class Catalog:
                         self._remove(key)
                     continue
                 try:
-                    indexed += self._store(key, row, old, sig, data, shelves, new_pins)
+                    indexed += self._store(key, row, old, sig, data, shelves, new_pins, restoring)
                 except LinkError:
                     skipped.append(key)  # One bad field never stops the other saves.
             for key in previous.keys() - items.keys():
@@ -420,7 +429,7 @@ class Catalog:
                     self._remove(key)
             return {"indexed": indexed, "skipped": skipped}
 
-    def _store(self, key, row, old, sig, data, shelves, new_pins):
+    def _store(self, key, row, old, sig, data, shelves, new_pins, restoring):
         with self.idx.write_transaction() as db:
             current = db.execute("SELECT * FROM yoinks WHERE video_id=?", (key,)).fetchone()
             if not current or row != dict(current):
@@ -428,7 +437,15 @@ class Catalog:
             def update(field, value):
                 _write(db, self.device, key, field, value, self._floor)
             if sig != old.get("signature") or old.get("removed"):
-                update("source", data)
+                # A shelf edit or publication retry can rewrite files without
+                # changing the shared document. Don't outvote a peer's edit.
+                same = not restoring and db.execute(
+                    "SELECT 1 FROM connected_events WHERE actor=? AND item_id=? AND field='source' AND value=?",
+                    (self.device, key, encode(data))).fetchone()
+                if same:
+                    sig = "quiet:" + sig
+                else:
+                    update("source", data)
             old_shelves, old_pins = json.loads(old.get("shelves", "{}")), json.loads(old.get("pins", "{}"))
             for k in sorted(old_shelves.keys() | shelves.keys()):
                 if shelves.get(k) != old_shelves.get(k):
