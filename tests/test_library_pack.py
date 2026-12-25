@@ -148,6 +148,18 @@ def test_flat_export_reads_an_older_saves_dates_and_broken_text(pack, library, t
         assert items["aaaaaaaaaaa"]["published"] is None
 
 
+def test_a_date_that_cannot_be_right_falls_back_or_stays_unknown():
+    from index import published_day, published_day_from_metadata
+    for bad in ("2026-03-03T00:05:00+00:99", "2026-03-03T00:05:00-0060", "Tue, 03 Mar 2026 00:05:00 +0060",
+                "Tue, 03 Mar 2026 00:05:00 +0060 (GMT)", 20260304):
+        assert published_day(bad) is None, bad
+        assert published_day_from_metadata({"published_at": bad, "upload_date": "20260401"}) == "2026-04-01"
+    for good, day in (("2026-03-03T00:05:00+05:45", "2026-03-02"), ("Tue, 03 Mar 2026 00:05:00 -0030", "2026-03-03"),
+                      ("2026-03-03T00:05:59", "2026-03-03"), ("2026-03-03T00:05:59Z", "2026-03-03"),
+                      ("2026-03-03", "2026-03-03"), (1772496000, "2026-03-03")):
+        assert published_day(good) == day, good
+
+
 def test_export_repairs_half_an_emoji_anywhere_in_a_saved_record(pack, library, tmp_path):
     """The row's metadata and the sidecar are repaired once, as they are read."""
     _, _, db = library

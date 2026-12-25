@@ -196,6 +196,8 @@ def capture_time_sql(column: str = "yoinked_at") -> str:
 # in yoinks.published_day (indexed) for the search filters.
 _PUBLISHED_KEYS = ("published_at", "published", "upload_date", "release_date")
 _DAY_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})|(\d{4})(\d{2})(\d{2})")
+# Python reads an offset of 60 minutes or more and moves the day by it.
+_BAD_OFFSET_RE = re.compile(r"[+-]\d{2}:?[6-9]\d(?::?\d{2})?(?:\s*\([^)]*\))?$")
 _ISO_TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}[Tt ]")
 PUBLISHED_DAY_MIGRATION = 38
 
@@ -209,6 +211,8 @@ def published_day(value) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
+        if 10_000_000 <= value < 100_000_000:
+            return None  # a YYYYMMDD number, not a time in the early 1970s
         try:
             return datetime.fromtimestamp(float(value), _tz.utc).strftime("%Y-%m-%d")
         except (OverflowError, OSError, ValueError):
@@ -223,6 +227,8 @@ def published_day(value) -> str | None:
             return datetime(year, month, day).strftime("%Y-%m-%d")
         except ValueError:
             return None
+    if _BAD_OFFSET_RE.search(text) and ":" in text:
+        return None
     if _ISO_TIME_RE.match(text):
         try:
             moment = datetime.fromisoformat(text[:-1] + "+00:00" if text[-1] in "Zz" else text)
