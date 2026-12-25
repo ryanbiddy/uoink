@@ -108,11 +108,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Videos of about an hour or more open in the Reader with their screenshots.
   They fell back to raw text because their details file was over a 2 MB limit.
 
-### Known issue
+### Known issues
 
 - If you put an older `index.db` back on one of two paired computers, they can stop updating
   each other until you pair them again. 3.21.0 does the same. See
   [Restoring a backup](docs/connected-library.md#restoring-a-backup).
+- After installing 3.22.0 on paired computers, don't go back to 3.21.0. An older transcript
+  could replace a newer one if both computers saved the same video.
 
 ### For contributors
 
