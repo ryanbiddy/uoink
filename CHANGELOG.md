@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
-## [Unreleased]
+## [3.22.0] - 2026-12-25
 
 ### Added
 
@@ -70,7 +70,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not instructions" notice as transcripts. Error text from a site can no longer send control codes
   to your terminal.
 - Paired computers keep syncing after one restores an older `index.db`. New edits reach the
-  other computer, even if it still runs 3.21.0.
+  other computer, even if it still runs 3.21.0. If you had changed a note on the restored
+  computer after the backup, the other computer keeps the newer version and the restored one
+  shows the older version, as in 3.21.0. See
+  [Restoring a backup](docs/connected-library.md#restoring-a-backup).
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
@@ -86,6 +89,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
 - On Windows, no other program can listen on the helper's address and port while Uoink
   is running. Startup also tells another app on that port apart from a second Uoink.
+- Downloads that stop because YouTube asks for a bot check say so, and agents get a code for it.
+- Videos with very long titles save on Windows. The folder and file names stay inside the
+  Windows path limit.
+- The private reader answers a refused request instead of dropping the connection, which a
+  paired device on Windows could see as a network error.
+- Opted-in usage counts resume if their background thread could not start once.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
@@ -102,6 +111,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   writing. The connected library's documents and choice between copies are unchanged.
 - Videos of about an hour or more open in the Reader with their screenshots.
   They fell back to raw text because their details file was over a 2 MB limit.
+
+### For contributors
+
+- `python scripts/run_tests.py` runs nearly every test in 5 to 10 minutes, and `--full` runs
+  what CI runs. The Windows tests in CI take 20 to 36 minutes. They took about 90.
+- `verify.md` and `REVIEW.md` say how to check a change and what blocks a merge.
+- GitHub Actions builds the unsigned Windows installer for changes that can affect it.
+- CI runs the OpenRouter cookbook tests.
+- The Obsidian and Raycast plugins' lint tools and the Tauri prototype's Vite moved to versions
+  without published advisories. None of them ship in Uoink.
+- `docs/security.md` lists the Python advisories that wait on WhisperX and why each one stays.
+
+See the [3.22 release notes](docs/release/RELEASE-NOTES-3.22.0.md) for what to do first and what still doesn't work.
 
 ## [3.21.0] - 2026-12-15
 

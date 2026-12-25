@@ -1,0 +1,76 @@
+# Uoink 3.22.0
+
+Uoink is a free app for people who learn from YouTube videos and podcasts. You give it a link. It saves the words on your own computer, so weeks later you can type a few words you remember and land on the minute they were said. You can also connect Claude, ChatGPT or Cursor and ask it to find the line for you.
+
+**X posts save again.** X shut the public lookup Uoink used, so since about December 18 every X post and video failed to save. If you save from X, update to this version.
+
+**Your first save is easier.** Setup used to open on a browser extension, and the box for pasting a link came three skips later. Now setup opens on that box.
+
+## Do this first
+
+1. [Download Uoink 3.22.0](https://github.com/ryanbiddy/uoink/releases/tag/v3.22.0) for Windows 10 or 11, or the Mac preview for Apple silicon on macOS 15 or later. Pick your file from the table at the bottom of this page.
+2. Open it. The Windows installer isn't signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**. Stop if the warning says anything different.
+3. Paste one YouTube link into the box that opens. No link handy? Choose **Save a 19-second video**.
+4. When it finishes, choose **Open it** to read your first save. The browser button and the AI connection come next, and you can skip both.
+
+**Already have Uoink?** On Windows, choose **Update now** in Settings. On a Mac, choose **Download update**. Your library stays where it is. Restart any AI app connected to Uoink.
+
+## What works now
+
+- **X posts and videos save.** Uoink reads the post from X's own embed service and gets the video separately. That service gives one post at a time, so a save tells you when the rest of a thread is missing. X can also cut a long post short, and the save says that too. A deleted or private post says so.
+- **Long videos open properly.** Videos of about an hour or more used to open as a wall of raw text. They now open in the Reader with their screenshots, including ones you saved before.
+- **Uoink warns you when captions stop early.** If captions end before 90% of a video that is ten minutes or longer, the `uoink` command and your AI app say so, for example "The captions stop at 0:39 of 30:00". Your transcript isn't changed.
+- **YouTube live links.** A `youtube.com/live/` link saves once the stream has become a replay.
+- **More saving from Claude Desktop, ChatGPT and Cursor.** They can now save X posts, Reddit threads, notes and articles, check whether you already saved a link, and watch a playlist for new videos.
+
+## What was broken and is fixed
+
+- With no internet, Uoink tells you to check your connection. It used to say YouTube wouldn't hand the video over.
+- A link to a channel, a search or YouTube's home page now says to open a video first.
+- If yt-dlp, ffmpeg or ffprobe is missing, the message names the one you need.
+- Saving a link you had removed brings it back. It used to stay hidden.
+- Very long video titles no longer break a save on Windows.
+- An AI app you connect before your first save sees an empty library, not an error.
+- Right-click **Paste** works in Uoink's own windows on Windows.
+- Paired computers keep syncing after you restore an older library on one of them. You can remove a paired phone while sharing is paused.
+
+Two fixes are in the browser button: unticking a screenshot removes the right one, and sending your Reddit saves no longer adds threads that a saved post only links to. You get them with the button that comes inside this app. The Chrome Web Store copy is still 3.21.0 and gets them in its next update.
+
+## Safer by default
+
+- On Windows, no other program can listen on Uoink's local address while Uoink is running.
+- Uoink runs its own copy of yt-dlp, and the ffmpeg on your PATH. It ignores files with those names in whatever folder it was opened from.
+- Downloaded audio and video are read as media only, so a website can't pass off a playlist file as a recording.
+- When an AI app reads your library, more replies tell it that saved text is only text, and not to follow instructions inside it.
+
+## Known issues
+
+- **Captions that stop early can still count as complete.** You get the warning above, but a search result or `uoink has --complete` can still call that save complete. Check the last timestamp before you rely on it.
+- **Restoring an older library on one of two paired computers.** If you changed a note on that computer after the backup was made, it goes back to the older note and the other computer keeps the newer one. Neither one warns you. Type the version you want on either computer and both will show it. 3.21.0 does the same.
+- **Changes made after a restore on 3.21.0** may never have reached the other computer, and updating doesn't send them. Make the change again, or disconnect both computers and pair them again.
+- **The Windows installer isn't signed,** so Windows warns you the first time. Compare the checksum below if you want to be sure of the file.
+- **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use its copy and keeps X's shorter one. The save says so. Both FxTwitter switches are off unless you turned them on.
+- **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.
+- **The Mac app is a preview.**
+- **Private and age-restricted YouTube videos can't be saved,** because Uoink never signs in to YouTube.
+
+## For people who use it with an AI or a script
+
+The MCP server offers 100 tools by default, 42 with `UOINK_MCP_TOOLSET=core` (it was 36), 9 with `search` and 7 with `research`. Failed saves can now return `media_requires_ytdlp` or `media_requires_ffmpeg`, and an unknown tool name returns `unknown_tool`. A deleted or private X post returns `not_found`. Video capture uses yt-dlp 2026.12.06. This release makes no database changes. The [changelog](https://github.com/ryanbiddy/uoink/blob/v3.22.0/CHANGELOG.md) has every change.
+
+## Check your download
+
+Download `SHA256SUMS.txt` from this release. On Windows, open PowerShell in your downloads folder and run:
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath './Uoink-Setup-3.22.0.exe').Hash
+```
+
+Compare it with the line for that file. If they differ, don't open the file.
+
+| File | Who it is for | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `Uoink-Setup-3.22.0.exe` | Windows 10 or 11 | __EXE_SIZE__ B | `__EXE_SHA__` |
+| `Uoink-3.22.0-macos-arm64.dmg` | Mac with Apple silicon | __DMG_SIZE__ B | `__DMG_SHA__` |
+| `uoink-3.22.0.mcpb` | Optional: adds Uoink to Claude Desktop on Windows | __MCPB_SIZE__ B | `__MCPB_SHA__` |
+| `uoink-3.22.0-macos.mcpb` | Optional: adds Uoink to Claude Desktop on a Mac | __MACMCPB_SIZE__ B | `__MACMCPB_SHA__` |
