@@ -47,7 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On Windows, right-click > Paste works in the setup and dashboard windows, and right-click > Copy
   works on selected text.
 - An AI app connected before Uoink's first save sees an empty library instead of a
-  `library_unavailable` error on `resources/list` and `search_library`.
+  `library_unavailable` error on `resources/list`. Asking never creates the database.
 - The reader lists each most-replayed time once. Very short videos repeated 0:00.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
