@@ -257,6 +257,110 @@ def test_an_edited_transcript_file_is_never_overwritten(saved):
     assert _unchanged(saved)
 
 
+def _publish_note(saved):
+    """The note as a save publishes it: header, transcript, comments to come."""
+    corpus, sidecar = saved.files["corpus"], saved.files["sidecar"]
+    side = json.loads(sidecar.read_text(encoding="utf-8"))
+    transcript = server._capture_media_plan(side, saved.folder)["markdown"]
+    corpus.write_text(
+        f"# Daylight\n\n**Channel:** Example\n\n---\n\n{transcript}\n---\n\n## Top Comments\n\n"
+        f"{server.COMMENTS_START_MARK}\n*Fetching comments... they'll appear here when ready.*\n"
+        f"{server.COMMENTS_END_MARK}\n\n---\n\n## Channel Context\n", encoding="utf-8")
+    with saved.idx.write_transaction() as db:  # a real save records its link in the index too
+        db.execute("UPDATE yoinks SET metadata_json=json_set(coalesce(metadata_json, '{}'), '$.url', ?) "
+                   "WHERE video_id=?", (side["url"], VID))
+    server._publish_capture_media(saved.idx, saved.folder, side, corpus, sidecar)
+
+
+def _add_comments(saved, monkeypatch, raw):
+    """What the comments worker does after a save, with ``raw`` from yt-dlp."""
+    folder, side_path = saved.folder, saved.files["sidecar"]
+
+    def add_to_details(_folder, comments, status):  # this fixture names its details file differently
+        side = json.loads(side_path.read_text(encoding="utf-8"))
+        side_path.write_text(json.dumps(dict(side, comments=comments, comments_status=status)), encoding="utf-8")
+
+    def yt_dlp(cmd, **_kwargs):
+        (folder / "x_yoink_comments.info.json").write_text(json.dumps({"comments": raw}), encoding="utf-8")
+    monkeypatch.setattr(server, "_update_sidecar_comments", add_to_details)
+    monkeypatch.setattr(server, "_run_subprocess", yt_dlp)
+    monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url, **_k: url)
+    monkeypatch.setattr(server, "_start_comment_intelligence_thread", lambda *a, **k: None)
+    server._comments_worker("https://x.com/example/status/1", folder, saved.files["corpus"])
+
+
+@pytest.mark.parametrize("raw, line", [
+    ([{"id": "c1", "author": "Viewer", "text": "Great clip", "like_count": 3}], "Great clip"),
+    ([], "Comments are disabled"),  # X has none to fetch, and the worker writes a line that says so
+])
+def test_comments_uoink_added_after_the_save_do_not_block_a_new_transcript(saved, monkeypatch, raw, line):
+    _publish_note(saved)
+    _add_comments(saved, monkeypatch, raw)
+    corpus = saved.files["corpus"]
+    added = corpus.read_text(encoding="utf-8")
+    assert line in added
+    assert server.retranscribe_item(VID, "small")["segments"] == 2
+    text = corpus.read_text(encoding="utf-8")
+    assert "new line one" in text and "old line one" not in text
+    assert len(json.loads(saved.files["sidecar"].read_text(encoding="utf-8"))["comments"]) == len(raw)
+    # Everything outside the transcript is what it was.
+    mark = "## Top Comments"
+    assert text.split(mark)[1] == added.split(mark)[1]
+
+
+def test_every_section_uoink_adds_later_is_known(saved, monkeypatch):
+    _publish_note(saved)
+    corpus = saved.files["corpus"]
+    server._replace_hook_analysis_section(corpus, server._render_hook_failure("no key"))
+    server._replace_hook_analysis_section(corpus, server._render_hook_failure("still no key"))
+    _add_comments(saved, monkeypatch, [])
+    server.retranscribe_item(VID, "small")
+    text = corpus.read_text(encoding="utf-8")
+    assert "still no key" in text and "Comments are disabled" in text and "new line one" in text
+    # That snapshot holds the first two. The third can still arrive after it.
+    side = json.loads(saved.files["sidecar"].read_text(encoding="utf-8"))
+    published = side["media_depth"]["provenance"]["corpus_revision"]
+    server._replace_comment_intelligence_section(corpus, "## Comment Intelligence\n\nThemes")
+    assert server._only_uoink_added(corpus.read_bytes(), published)
+    corpus.write_text(corpus.read_text(encoding="utf-8") + "x", encoding="utf-8")
+    assert not server._only_uoink_added(corpus.read_bytes(), published)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda text: text.replace("old line one", "my corrected line"),
+    lambda text: text.replace("old line two", "old line two, corrected"),
+    lambda text: "My own note\n" + text,
+    lambda text: text + "\nMy own note\n",
+    lambda text: text.replace("**Channel:** Example", "**Channel:** Example, the good one"),
+    # A corrected transcript, with the original kept under a heading of your own.
+    lambda text: text.replace("old line one", "my corrected line") + "\n## The original\n\n" + text,
+])
+def test_your_edits_beside_uoinks_comments_still_block_a_new_transcript(saved, monkeypatch, edit):
+    _publish_note(saved)
+    _add_comments(saved, monkeypatch, [])
+    corpus = saved.files["corpus"]
+    corpus.write_text(edit(corpus.read_text(encoding="utf-8")), encoding="utf-8")
+    saved.before = {name: path.read_bytes() for name, path in saved.files.items()}
+    with pytest.raises(ValueError, match="kept"):
+        server.retranscribe_item(VID, "small")
+    assert _unchanged(saved)
+
+
+def test_an_edit_made_while_transcribing_is_kept(saved, monkeypatch):
+    _publish_note(saved)
+    _add_comments(saved, monkeypatch, [])
+    corpus = saved.files["corpus"]
+
+    def transcribe(*_args, **_kwargs):
+        corpus.write_text(corpus.read_text(encoding="utf-8") + "\nMy late edit", encoding="utf-8")
+        return [(0, 2, "full replacement line here")], "asr", {}
+    monkeypatch.setattr(server, "_resolve_video_transcript", transcribe)
+    with pytest.raises(ValueError, match="edits were kept"):
+        server.retranscribe_item(VID, "small")
+    text = corpus.read_text(encoding="utf-8")
+    assert text.endswith("My late edit") and "old line one" in text
+
+
 def test_cancel_before_saving_keeps_the_old_transcript(saved):
     cancel = threading.Event()
     cancel.set()

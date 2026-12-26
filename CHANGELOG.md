@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Fixed
+
+- **Transcribe again** saves its transcript on a video whose comments Uoink added after the save.
+  It used to finish transcribing, then report "The new transcript could not be saved
+  (revision_unavailable)". The comments stay as they are. If you edited the note yourself,
+  Uoink still leaves it alone.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added

@@ -15872,6 +15872,31 @@ def repair_rolling_captions(video_id: str, *, dry_run=True) -> dict:
         raise ValueError(f"Caption repair could not finish ({reason}).") from exc
 
 
+def _only_uoink_added(corpus: bytes, published: str) -> bool:
+    """True when the note differs from its published snapshot only by the
+    sections Uoink writes after a save: comments, Comment Intelligence and Hook
+    Analysis. Takes them out again and compares the hash of what is left, so
+    one changed character anywhere else, or a moved section, is not a match.
+    Each may be in the snapshot already, so every combination is tried."""
+    from uoink_core.storage import _PENDING_COMMENT
+    try:
+        text = corpus.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        return False
+
+    def section(start, end):
+        return re.escape(start) + r"(?:(?!" + re.escape(start) + r").)*?" + re.escape(end)
+    texts = {text}
+    for added, before in (
+            (r"\n## Hook Analysis\n" + section(HOOK_START_MARK, HOOK_END_MARK) + r"\n+---\n", "\n---\n"),
+            (r"\n\n" + section(CI_START_MARK, CI_END_MARK), ""),
+            (section(COMMENTS_START_MARK, COMMENTS_END_MARK),
+             f"{COMMENTS_START_MARK}\n{_PENDING_COMMENT}\n{COMMENTS_END_MARK}")):
+        texts |= {re.sub(added, before, text, count=1, flags=re.DOTALL) for text in texts}
+    return any(hashlib.sha256(text.replace("\n", newline).encode("utf-8")).hexdigest() == published
+               for text in texts for newline in ("\n", "\r\n"))
+
+
 def _replace_transcript(video_id, model, folder, item, cancel_event, progress, restore):
     """Transcribe one saved video again and replace its transcript.
 
@@ -15895,14 +15920,24 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         raise ValueError("This save has no source link to fetch its audio from.")
     item = {**item, "source_url": url}
+    corpus_path = Path(item["corpus_path"])
+    corpus = read_checked_bytes(DESKTOP_ROOT, corpus_path)
+    published = ((side.get("media_depth") or {}).get("provenance") or {}).get("corpus_revision")
+    if published and published != hashlib.sha256(corpus).hexdigest() and _only_uoink_added(corpus, published):
+        # Record Uoink's own additions in the snapshot, as opening the item
+        # does. Any other difference stays and the publisher refuses it below.
+        try:
+            idx.refresh_media_bindings(video_id)
+        except media.MediaError as exc:
+            raise ValueError(f"The saved transcript could not be read ({exc.code}). It was not changed.") from exc
+        original = read_checked_bytes(DESKTOP_ROOT, side_path, limit=64 * 1024 * 1024)
+        side = media._parse_json_object(original, "sidecar")
     old_block = side.get("media_depth") or {}
     if old_block.get("diarization_state") not in (None, "not_requested"):
         raise ValueError("This transcript has speaker labels, so Uoink left it as is.")
     old_plan = _capture_media_plan(side, folder, item=item)
     if not old_plan or not old_block:
         raise ValueError("This save predates the transcript history needed to replace it safely.")
-    corpus_path = Path(item["corpus_path"])
-    corpus = read_checked_bytes(DESKTOP_ROOT, corpus_path)
     newline = b"\r\n" if b"\r\n" in corpus else b"\n"
     old = old_plan["markdown"].rstrip("\n").encode().replace(b"\n", newline)
     if not old or corpus.count(old) != 1:
