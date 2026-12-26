@@ -471,6 +471,60 @@ def test_existing_edit_refused_before_audio_download(saved, monkeypatch):
         server.retranscribe_item(VID, "small")
 
 
+def _note_changes(saved, how):
+    note = saved.files["corpus"]
+    if how == "comments":  # what the comments worker does after every full save
+        note.write_text(note.read_text(encoding="utf-8")
+                        + f"\n{server.COMMENTS_START_MARK}\npending\n{server.COMMENTS_END_MARK}\n", encoding="utf-8")
+        server._replace_comments_section(note, "**Ada** (3 likes)\n> Great video")
+    else:
+        note.write_text("My own note\n" + note.read_text(encoding="utf-8"), encoding="utf-8")
+    saved.before["corpus"] = note.read_bytes()
+
+
+@pytest.mark.parametrize("how", ["comments", "a person's edit"])
+def test_a_note_that_changed_is_kept_and_the_job_says_what_to_do(saved, job_queue, monkeypatch, how):
+    _note_changes(saved, how)
+    monkeypatch.setattr(server, "_download_reliability_audio", lambda *a: pytest.fail("fetched for nothing"))
+    payload, _status = server.queue_retranscribe({"video_id": VID, "model": "small"})
+    server._run_retranscribe_job(payload["job_id"])
+    job = server._jobs[payload["job_id"]]
+    assert job["state"] == "failed" and "unchanged" in job["message"]
+    assert job["error"].startswith("The note changed after it was saved, by you or by Uoink adding comments.")
+    # The whole advice, with the warning, within what the Library shows of a failure.
+    assert job["error"].endswith("copy out your own edits and save the video again.") and len(job["error"]) <= 180
+    assert "revision_unavailable" not in job["error"]
+    assert _unchanged(saved)
+
+
+def test_a_note_that_changes_during_transcription_gets_the_same_words(saved, monkeypatch):
+    transcribe = server.uoink_reliability.transcribe_media
+
+    def edited_meanwhile(path, **kwargs):
+        begin = saved.idx.begin_media_publication
+
+        def edit_first(*args, **kw):  # after this save's own last look at the note
+            _note_changes(saved, "a person's edit")
+            return begin(*args, **kw)
+        monkeypatch.setattr(saved.idx, "begin_media_publication", edit_first)
+        return transcribe(path, **kwargs)
+    monkeypatch.setattr(server.uoink_reliability, "transcribe_media", edited_meanwhile)
+    with pytest.raises(ValueError, match="The note changed after it was saved.*save the video again"):
+        server.retranscribe_item(VID, "small")
+    assert _unchanged(saved)
+
+
+def test_a_restore_into_a_changed_note_says_nothing_was_restored(saved, monkeypatch):
+    monkeypatch.setattr(server.uoink_reliability, "transcribe_media", lambda path, **kw: [(0.0, 1.0, "hi")])
+    assert server.retranscribe_item(VID, "small")["shorter"] is True
+    backup = json.loads(saved.files["sidecar"].read_text(encoding="utf-8"))["transcript_backup"]
+    saved.before.update({name: path.read_bytes() for name, path in saved.files.items()})
+    _note_changes(saved, "comments")
+    with pytest.raises(ValueError, match="earlier transcript was not restored, and nothing was changed"):
+        server.retranscribe_item(VID, "", restore=backup)
+    assert _unchanged(saved)
+
+
 def test_deleted_legacy_turbo_reports_real_size(models_root, monkeypatch):
     from tests.test_asr_worker import _make_snapshot
     old = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"

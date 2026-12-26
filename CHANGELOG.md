@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Changed
+
+- **Transcribe again** says why it can't replace a transcript when the note has changed since it
+  was saved, which includes the comments Uoink adds after a save. It now stops before downloading
+  the audio, keeps the note as it is and tells you how to get a new transcript. It used to report
+  `revision_unavailable` after transcribing.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added
