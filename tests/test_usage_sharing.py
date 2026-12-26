@@ -289,11 +289,75 @@ def test_slow_counter_writer_never_blocks_caller(store, monkeypatch):
 
 def test_stale_queued_event_does_not_cross_consent_periods(store):
     enabled()
-    before = time.time()
+    before = time.time(), usage._tick()
     usage.set_enabled(False)
     enabled()
-    usage._record(usage._path(), "searches", "count", "ok", before)
+    usage._record(usage._path(), "searches", "count", "ok", *before)
     assert usage.disclosure()["next_payload"]["searches"] == 0
+
+
+@pytest.mark.parametrize("step", [0, -30], ids=["clock stands still", "clock set back"])
+def test_only_events_after_turning_on_count_whatever_the_wall_clock_says(store, monkeypatch, step):
+    """The Windows clock can give an earlier event and the new consent the same time."""
+    enabled()
+    wall = [time.time()]
+    with monkeypatch.context() as patch:
+        patch.setattr(usage, "time", SimpleNamespace(time=lambda: wall[0], sleep=time.sleep))
+        before = wall[0], usage._tick()
+        wall[0] += step
+        usage.set_enabled(False)
+        enabled()
+        usage._record(usage._path(), "searches", "count", "ok", *before)
+        assert usage.disclosure()["next_payload"]["searches"] == 0
+        usage.count("searches")
+        usage._queue.join()
+        assert usage.disclosure()["next_payload"]["searches"] == 1
+
+
+@pytest.mark.parametrize("moment", ["while the time is read", "in the queue"])
+def test_a_real_event_held_up_while_sharing_is_turned_on_is_not_counted(store, monkeypatch, moment):
+    """The event is from before, even if its thread or the writer only gets on with it later."""
+    enabled()
+    usage.set_enabled(False)
+    now, turn_on = time.time(), [lambda: usage.set_enabled(True)]
+
+    def clock():
+        if turn_on and moment == "while the time is read":
+            turn_on.pop()()
+        return now
+    put = usage._queue.put_nowait
+
+    def queue(event):
+        if turn_on:
+            turn_on.pop()()
+        put(event)
+    monkeypatch.setattr(usage._queue, "put_nowait", queue)
+    monkeypatch.setattr(usage, "time", SimpleNamespace(time=clock, sleep=time.sleep))
+    usage.count("searches")
+    usage._queue.join()
+    assert not turn_on and usage.disclosure()["next_payload"]["searches"] == 0
+
+
+def test_an_event_in_another_process_is_ordered_the_same_way(store):
+    enabled()
+    read = [sys.executable, "-c", "import time, uoink_usage as u; print(time.time(), u._tick())"]
+
+    def elsewhere():
+        wall, tick = subprocess.run(read, cwd=Path(__file__).parents[1], capture_output=True, text=True, check=True).stdout.split()
+        return float(wall), int(tick)
+    before = elsewhere()
+    usage.set_enabled(False)
+    enabled()
+    for event, total in ((before, 0), (elsewhere(), 1)):
+        usage._record(usage._path(), "searches", "count", "ok", *event)
+        assert usage.disclosure()["next_payload"]["searches"] == total
+
+
+def test_events_after_a_restart_still_count(store):
+    """Ticks start over when the computer restarts."""
+    enabled()
+    usage._record(usage._path(), "searches", "count", "ok", time.time() + 2 * usage.CONSENT_EDGE, 1)
+    assert usage.disclosure()["next_payload"]["searches"] == 1
 
 
 def open_failure(kind):
