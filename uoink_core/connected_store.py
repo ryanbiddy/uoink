@@ -1,9 +1,7 @@
 """Two-device library. Only explicitly selected source fields cross the wire.
 
 Each author keeps the last operation for each field. A sequence number is
-never reused, even after index.db goes back to a backup: numbers follow the
-clock, so they pass every number the peer already holds. 3.21.0 counted from
-1 and can read these numbers. 'observed' records the opposite author's high water mark at
+never reused while index.db keeps its history. 'observed' records the opposite author's high water mark at
 edit time. This lets a removal cover only adds already seen, and makes a
 concurrent change independent of clocks and the order of delivery.
 """
@@ -29,6 +27,14 @@ from uoink_core.connected_text import (
 _MAX_SEQ = 2**53 - 1
 _COUNTED = 2**40  # Milliseconds passed this in 2004. Lower numbers came from 3.21.0.
 _MAX_FLOOR = 2**52  # A peer's number can't use up the ones this computer needs.
+# Off: after index.db goes back to a backup, this computer behaves like 3.21.0. It counts
+# on from the backup's last number, so the peer skips changes under numbers it has
+# already read, and a peer that saw later ones has to pair again.
+# On: numbers follow the clock, so they usually pass every number the peer holds, and the
+# restored history can be sent again. An older value from the backup then looks newer than the
+# peer's copy and can replace it on both computers. Which version should win after a
+# restore is not decided yet. See docs/connected-library.md.
+SYNC_AFTER_RESTORE = False
 _MAX_BATCH = 9 * 1024**2
 
 
@@ -68,6 +74,8 @@ def _maxseq(db, actor=None, other_than=None):
 
 
 def _now():
+    if not SYNC_AFTER_RESTORE:
+        return 0
     return min(int(time.time() * 1000), _MAX_FLOOR)
 
 
@@ -178,7 +186,7 @@ class Catalog:
                 used += size
                 event["value"] = json.loads(event["value"])
                 changes.append(event)
-            if not changes and _maxseq(self.idx._conn, self.device) < cursor < _MAX_FLOOR:
+            if SYNC_AFTER_RESTORE and not changes and _maxseq(self.idx._conn, self.device) < cursor < _MAX_FLOOR:
                 # The peer holds later changes than this index, which must be a
                 # restored backup. Edits made since then can sit below the
                 # cursor if they were counted, or stamped by a clock that is behind.
@@ -189,10 +197,12 @@ class Catalog:
     def resend(self):
         """Give this computer's changes new numbers after a restore, so the peer reads them.
 
+        Does nothing unless SYNC_AFTER_RESTORE is on.
+
         Call after applying everything the peer has. A change the peer already
         answered keeps its number, or a removed shelf or pin would come back.
         """
-        if not self._resend:
+        if not (SYNC_AFTER_RESTORE and self._resend):
             return
         with self.idx.write_transaction() as db:
             seq = max(_maxseq(db, self.device), self._floor, _now())
@@ -208,8 +218,10 @@ class Catalog:
         """Validate the entire page before advancing the durable cursor.
 
         The peer can only have observed numbers this index issued. Pass restored
-        when the index went back to a backup and no longer has all of them.
+        when the index went back to a backup and no longer has all of them. It
+        has no effect unless SYNC_AFTER_RESTORE is on.
         """
+        restored = restored and SYNC_AFTER_RESTORE
         require(device_id(sender) and sender != self.device)
         require(isinstance(changes, list) and len(changes) <= 128)
         if not changes:
@@ -239,7 +251,8 @@ class Catalog:
                 changed.add(item)
             for item in changed:
                 _project(db, item)
-        self._floor = floor
+        if SYNC_AFTER_RESTORE:
+            self._floor = floor
 
     @staticmethod
     def leftovers(idx):

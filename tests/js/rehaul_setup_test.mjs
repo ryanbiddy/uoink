@@ -103,10 +103,10 @@ const groups = {
     const mac=await setup({os:'mac',setupSource:published,fetch:()=>jsonResponse({ok:false},503)});
     assert.equal(mac.el('download-btn').hidden,false);
     assert.equal(mac.el('manual-install').hidden,true);
-    assert.equal(mac.el('download-btn').href,'https://usage.uoink.app/get/mac?v=3.21.0&from=extension');
+    assert.equal(mac.el('download-btn').href,'https://usage.uoink.app/get/mac?v=3.22.0&from=extension');
     assert.equal(mac.el('download-btn').textContent,'Download for Mac');
     assert.equal(mac.el('backup-download').hidden,false);
-    assert.equal(mac.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/Uoink-3.21.0-macos-arm64.dmg');
+    assert.equal(mac.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.22.0/Uoink-3.22.0-macos-arm64.dmg');
     mac.el('backup-download').click();await settle();
     assert.equal(mac.el('funnel').dataset.state,'connecting');
     assert.match(mac.el('install-instructions').textContent,/drag Uoink to Applications/);
@@ -150,7 +150,7 @@ const groups = {
     const down=()=>jsonResponse({ok:false},503);
     const arm=await setup({os:'mac',arch:'arm',fetch:down});
     assert.equal(arm.el('download-btn').hidden,false);
-    assert.equal(arm.el('download-btn').href,'https://usage.uoink.app/get/mac?v=3.21.0&from=extension');
+    assert.equal(arm.el('download-btn').href,'https://usage.uoink.app/get/mac?v=3.22.0&from=extension');
     assert.match(arm.el('funnel-os').textContent,/Apple silicon/);
     // Chrome reports the architecture separately from the OS.
     const intel=await setup({os:'mac',arch:'x86-64',fetch:down});
@@ -181,9 +181,9 @@ const groups = {
     const win=await setup({os:'win',search:'?source=offline',fetch:down});
     assert.equal(win.el('settings-moved').hidden,true);
     assert.equal(win.document.body.dataset.supported,'true');
-    assert.equal(win.el('download-btn').href,'https://usage.uoink.app/get/windows?v=3.21.0&from=extension');
+    assert.equal(win.el('download-btn').href,'https://usage.uoink.app/get/windows?v=3.22.0&from=extension');
     assert.equal(win.el('backup-download').hidden,false);
-    assert.equal(win.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/Uoink-Setup-3.21.0.exe');
+    assert.equal(win.el('backup-download').href,'https://github.com/ryanbiddy/uoink/releases/download/v3.22.0/Uoink-Setup-3.22.0.exe');
     win.el('backup-download').click();await settle();
     assert.equal(win.el('funnel').dataset.state,'connecting');
   },
