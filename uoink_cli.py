@@ -1990,6 +1990,21 @@ def coverage_note(value):
     return terminal_label(shown.get("note") or "") if isinstance(shown, dict) else ""
 
 
+def keyword_note(payload):
+    """Say so when keyword results stand in for the search that was asked for."""
+    reason = payload.get("fallback_reason")
+    if payload.get("search_mode") != "keyword" or not isinstance(reason, str):
+        return ""
+    import uoink_agent_runtime as runtime
+    if reason == runtime.LATE_HELPER:
+        return "\nNote: " + reason
+    # Plain searches stay quiet about semantic search being off or paused.
+    mode = payload.get("requested_mode")
+    if mode not in ("semantic", "hybrid"):
+        return ""
+    return f"\nNote: These are keyword results, not {mode} results. " + terminal_label(reason)
+
+
 def text_item(payload, index):
     card = payload["card"]
     identity = payload["item_id"]
@@ -2221,11 +2236,12 @@ def human(payload, *, index=None):
         return "\n".join(line for line in lines if line)
     if "hits" in payload or "yoinks" in payload:
         rows = payload.get("hits", payload.get("yoinks", []))
+        note = keyword_note(payload)
         if not rows:
-            return ("No results. Try other words, or run 'uoink recent --text' to see what is saved."
+            return ("No results. Try other words, or run 'uoink recent --text' to see what is saved." + note
                     if "hits" in payload else
                     "Nothing saved yet. Save a link with: uoink capture <url>")
-        lines = [f"{len(rows)} {'result' if len(rows) == 1 else 'results'}"]
+        lines = [f"{len(rows)} {'result' if len(rows) == 1 else 'results'}" + note]
         for row in rows[:10]:
             row = text_library_row(row, index)
             identity = row.get("item_id") or row.get("video_id") or row.get("slug") or ""

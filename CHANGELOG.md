@@ -17,6 +17,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   downloading the audio, and says that nothing was changed. It used to report
   `revision_unavailable` after transcribing.
 
+### Fixed
+
+- `uoink search`, `search_uoinks` and `search_clips` answer when your computer is busy. With semantic
+  search turned on, they gave up with `deadline_exceeded` if the Uoink helper was slow. They now
+  return keyword results and say why. `uoink search` also waits up to 30 seconds for the library
+  instead of 2. An assistant's `search_library` call still has 2 seconds and can time out.
+- While semantic search is paused, those searches go straight to keyword results instead of
+  waiting for the helper.
+- `uoink search --text` says when you got keyword results because the helper was slow.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added

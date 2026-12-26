@@ -120,6 +120,24 @@ def test_empty_and_bounded_results_keep_existing_limits(samples, library):
     assert len(text.splitlines()) == 12
 
 
+def test_text_says_when_keyword_results_replace_the_search_asked_for(samples, library):
+    import uoink_agent_runtime as runtime
+    late = {"search_mode": "keyword", "requested_mode": "auto", "fallback_reason": runtime.LATE_HELPER}
+    paused = {**late, "fallback_reason": "Semantic search is paused. Resume it in Settings."}
+    note = "\nNote: " + runtime.LATE_HELPER
+    assert cli.human({"ok": True, "hits": [], **late}).endswith("what is saved." + note)
+    found = cli.human({**samples["search"], **late}, index=library)
+    assert found.split("\n", 1)[1].startswith(note[1:] + "\n")
+    assert found.replace(note, "") == cli.human(samples["search"], index=library)
+    # Asked for by name: say it. A plain search with semantic paused: don't nag.
+    for mode in ("semantic", "hybrid"):
+        assert cli.human({"ok": True, "hits": [], **paused, "requested_mode": mode}).endswith(
+            f"Note: These are keyword results, not {mode} results. Semantic search is paused. Resume it in Settings.")
+    assert "Note:" not in cli.human({"ok": True, "hits": [], **paused})
+    assert "Note:" not in cli.human({"ok": True, "hits": [], "search_mode": "keyword",
+                                     "requested_mode": "keyword", "fallback_reason": None})
+
+
 @pytest.mark.parametrize("name,args", [("search", ["search", "call stack"]),
                                        ("recent", ["recent"]),
                                        ("quoted_title", ["search", "simple"])])

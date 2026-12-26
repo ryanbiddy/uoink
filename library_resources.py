@@ -2769,6 +2769,21 @@ def _existing_index_factory(backend) -> Callable[..., Any]:
     return guarded
 
 
+_READ_DEADLINE_S: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "uoink_read_deadline_s", default=None)
+
+
+@contextlib.contextmanager
+def read_deadline(seconds: float | None) -> Iterator[None]:
+    """Give readers made inside this block their own deadline. None keeps the
+    service deadline. A stdio request always keeps its transport deadline."""
+    token = _READ_DEADLINE_S.set(seconds)
+    try:
+        yield
+    finally:
+        _READ_DEADLINE_S.reset(token)
+
+
 def make_reader(backend, *, guard: ReadGuard | None = None) -> LibraryReader:
     """A request-scoped reader over the stdio backend (``server`` module).
 
@@ -2778,6 +2793,7 @@ def make_reader(backend, *, guard: ReadGuard | None = None) -> LibraryReader:
     """
     return LibraryReader(None, data_root=getattr(backend, "DATA_ROOT", None),
                          guard=guard or process_guard(),
+                         deadline_s=_READ_DEADLINE_S.get() or LIMITS["service_deadline_s"],
                          index_factory=_existing_index_factory(backend))
 
 

@@ -14,7 +14,7 @@ import index
 import library_resources
 import uoink_agent_runtime
 import uoink_mcp_tools
-from tests.test_semantic_search import db as semantic_db, ready
+from tests.test_semantic_search import db as semantic_db, local_search_counts, ready
 from tests.test_smarter_search import seed
 from uoink_core import local_search as ls
 
@@ -183,25 +183,139 @@ def test_public_score_preserves_underlying_order(dense, monkeypatch, surface):
     assert len(set(scores)) > 1, scores
 
 
+@pytest.fixture
+def stdio_budget():
+    """Run the test inside an MCP request that has a fixed time budget."""
+    token = library_resources._CURRENT_TRANSPORT_SCOPE.set(SimpleNamespace(deadline_at=0, refusal=None))
+    yield
+    library_resources._CURRENT_TRANSPORT_SCOPE.reset(token)
+
+
 @pytest.mark.parametrize("wrapped", [True, False])
-def test_stdio_does_not_retry_helper_deadline(tmp_path, monkeypatch, wrapped):
+def test_stdio_does_not_retry_helper_deadline(tmp_path, monkeypatch, wrapped, stdio_budget):
     error = {"ok": False, "error": {"code": "deadline_exceeded", "retryable": True}}
-    backend = SimpleNamespace(DATA_ROOT=tmp_path,
+    (tmp_path / "index.db").touch()
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
         _call_http_registry_tool=lambda *a, **k: {"ok": True, "result": error} if wrapped else error)
-    monkeypatch.setattr(ls.LocalSearch, "enabled_at", lambda root: True)
+    monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
     result = uoink_agent_runtime.dispatch_search("search_library", {}, backend,
         lambda: pytest.fail("deadline was retried locally"), running=lambda: True)
     assert result == error
 
 
-def test_stdio_does_not_retry_transport_timeout(tmp_path, monkeypatch):
+def test_stdio_does_not_retry_transport_timeout(tmp_path, monkeypatch, stdio_budget):
     def timeout(*args, **kwargs):
         raise TimeoutError()
-    backend = SimpleNamespace(DATA_ROOT=tmp_path, _call_http_registry_tool=timeout)
-    monkeypatch.setattr(ls.LocalSearch, "enabled_at", lambda root: True)
-    result = uoink_agent_runtime.dispatch_search("search_clips", {}, backend,
+    (tmp_path / "index.db").touch()
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
+                              _call_http_registry_tool=timeout)
+    monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
+    # search_library is the one search an MCP request gives a time budget.
+    result = uoink_agent_runtime.dispatch_search("search_library", {}, backend,
         lambda: pytest.fail("transport deadline was retried"), running=lambda: True)
     assert result["error"]["code"] == "deadline_exceeded"
+
+
+@pytest.mark.parametrize("kind", ["no reply", "helper gave up", "refused"])
+@pytest.mark.parametrize("tool, rows", [("search_library", "hits"), ("search_uoinks", "results"), ("search_clips", "results")])
+def test_a_late_helper_still_gets_a_keyword_answer(dense, monkeypatch, tool, rows, kind):
+    """Busy computer: the helper was too slow, but the saved text is right here."""
+    error = {"ok": False, "error": {"code": "deadline_exceeded", "retryable": True}}
+
+    def helper(name, arguments, *, timeout):
+        assert timeout == 2.5
+        if kind == "no reply":
+            raise TimeoutError()
+        return {"ok": True, "result": error} if kind == "helper gave up" else error
+    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_existing_index=lambda: dense, _jobs={},
+                              _get_index=lambda: pytest.fail("used the open that can create a library"),
+                              _call_http_registry_tool=helper)
+    monkeypatch.setattr(uoink_mcp_tools, "_backend", backend)
+    monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
+    result = uoink_agent_runtime.call_tool(tool, {"query": "w3 w50"}, backend, running=lambda: True)
+    assert result["ok"] is True and result[rows]
+    assert result["search_mode"] == "keyword" and result["requested_mode"] == "auto"
+    assert "too long" in result["fallback_reason"]
+
+
+@pytest.mark.usefixtures("local_search_counts")
+def test_a_late_helper_does_not_count_the_search_twice(dense, monkeypatch):
+    """The helper counts a search when it starts, even if its answer comes too late."""
+    import uoink_usage as usage
+
+    usage.set_enabled(True)
+
+    def helper(name, arguments, *, timeout):
+        assert uoink_mcp_tools.call_tool(name, arguments)["ok"]
+        raise TimeoutError()
+    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_existing_index=lambda: dense, _jobs={},
+                              _get_index=lambda: pytest.fail("used the open that can create a library"),
+                              _call_http_registry_tool=helper)
+    monkeypatch.setattr(uoink_mcp_tools, "_backend", backend)
+    monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
+    for count, alive in ((1, True), (2, False)):
+        result = uoink_agent_runtime.call_tool("search_clips", {"query": "w3 w50"}, backend, running=lambda: alive)
+        assert result["ok"] is True and result["search_mode"] == "keyword"
+        assert usage.flush()
+        assert usage.disclosure()["next_payload"]["searches"] == count
+
+
+@pytest.mark.parametrize("tool, rows", [("search_library", "hits"), ("search_uoinks", "results"), ("search_clips", "results")])
+def test_a_helper_that_answers_in_time_is_used_as_is(tmp_path, monkeypatch, tool, rows):
+    """A match only the model can find must not be swapped for keyword results."""
+    monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
+    reply = {"ok": True, "search_mode": "hybrid", rows: [
+        {"source_id": "sea", "timestamp_seconds": 9, "completeness": "complete", "missing": []}]}
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _jobs={},
+                              _call_http_registry_tool=lambda *a, **k: {"ok": True, "result": reply})
+    result = uoink_agent_runtime.dispatch_search(tool, {"query": "ocean"}, backend,
+        lambda: pytest.fail("searched again"), running=lambda: True)
+    assert result == reply
+
+
+def test_paused_semantic_search_does_not_wait_for_the_helper(tmp_path):
+    (tmp_path / "search-settings.json").write_text('{"enabled": true, "paused": true}', encoding="utf-8")
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
+        _call_http_registry_tool=lambda *a, **k: pytest.fail("asked the helper"))
+    result = uoink_agent_runtime.dispatch_search("search_library", {"mode": "hybrid"}, backend,
+        lambda: {"ok": True, "hits": []}, running=lambda: pytest.fail("looked for the helper"))
+    assert result == {"ok": True, "hits": [], "search_mode": "keyword", "requested_mode": "hybrid",
+                      "fallback_reason": "Semantic search is paused. Resume it in Settings."}
+
+
+def test_a_budgeted_search_still_asks_a_paused_helper(tmp_path, stdio_budget):
+    """Its library is already open. Opening it here could use up the two seconds."""
+    (tmp_path / "index.db").touch()
+    (tmp_path / "search-settings.json").write_text('{"enabled": true, "paused": true}', encoding="utf-8")
+    reply = {"ok": True, "search_mode": "keyword", "hits": []}
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
+                              _call_http_registry_tool=lambda *a, **k: {"ok": True, "result": reply})
+    assert uoink_agent_runtime.dispatch_search("search_library", {}, backend,
+        lambda: pytest.fail("opened the library here"), running=lambda: True) == reply
+
+
+@pytest.mark.parametrize("seconds, answered", [(6, True), (29, True), (31, False)])
+def test_a_command_waits_for_a_slow_library(dense, monkeypatch, seconds, answered):
+    """Opening the index can take longer than the two-second service limit."""
+    clock = SimpleNamespace(now=100.0)
+
+    def slow_open(timeout_s=None):
+        clock.now += seconds
+        return dense
+    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_existing_index=slow_open, _jobs={})
+    monkeypatch.setattr(uoink_mcp_tools, "_backend", backend)
+    real = library_resources.LibraryReader
+    monkeypatch.setattr(library_resources, "LibraryReader",
+                        lambda *a, **k: real(*a, **{**k, "clock": lambda: clock.now,
+                                                    "guard": library_resources.ReadGuard(clock=lambda: clock.now)}))
+    result = uoink_agent_runtime.call_tool("search_library", {"query": "w3 w50"}, backend, running=lambda: False)
+    if answered:
+        assert result["ok"] is True and result["hits"]
+    else:
+        assert result["error"]["code"] == "deadline_exceeded"
+    # Every other caller keeps the service limit.
+    direct = uoink_mcp_tools.call_tool("search_library", {"query": "w3 w50"})
+    assert direct["error"]["code"] == "deadline_exceeded"
 
 
 def test_deadline_interrupt_is_not_query_rejection(dense, caplog):

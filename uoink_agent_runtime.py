@@ -5,6 +5,7 @@ Semantic search uses the resident helper after its process identity is checked.
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,12 @@ from pathlib import Path
 import _platform
 import uoink_install_isolation as isolation
 import uoink_mcp_tools as registry
+
+
+# Commands have no fixed budget. A slow answer is better than none.
+COMMAND_SEARCH_SECONDS = 30.0
+LATE_HELPER = ("Uoink took too long to run semantic search, so these are keyword results. "
+               "Try again when this computer is less busy.")
 
 
 def helper_running(backend) -> bool:
@@ -65,8 +72,49 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
     if args.get("mode", "auto") not in ("auto", "semantic", "hybrid"):
         return local()
     from uoink_core.local_search import LocalSearch
-    if not LocalSearch.enabled_at(backend.DATA_ROOT):
+    settings = LocalSearch.settings_at(backend.DATA_ROOT)
+    if settings.get("enabled") is not True:
         return local()
+
+    def keyword(reason):
+        result = local()
+        if result.get("ok") is True:
+            result.update(search_mode="keyword", requested_mode=args.get("mode", "auto"),
+                          fallback_reason=reason)
+        return result
+
+    def stand_in(reason):
+        """Search here instead of in the helper, or return None if that isn't possible."""
+        # An MCP search_library request has two seconds in all, too few for a second
+        # search. It keeps asking the helper, and reports a deadline when that is late.
+        from library_resources import current_transport_scope
+        if current_transport_scope() is not None:
+            return None
+        with registry.existing_library_only():
+            try:
+                # Open it instead of checking for it. The file can move after a check,
+                # and this open is read-only, so it can't create an empty library.
+                backend._get_existing_index()
+            except (OSError, sqlite3.Error):
+                return None
+            return keyword(reason)
+
+    def late(error):
+        # The helper counts a search when it starts. One it never got to start
+        # goes uncounted, which is better than counting the others twice.
+        try:
+            with registry.uoink_usage.search_already_counted():
+                result = stand_in(LATE_HELPER)
+        except Exception:
+            result = None
+        return result if result is not None and result.get("ok") is True else error
+
+    if settings.get("paused") is True:
+        # The helper would run this same keyword search.
+        result = stand_in("Semantic search is paused. Resume it in Settings.")
+        if result is not None:
+            return result
+    too_late = None
     try:
         if running() if running is not None else helper_running(backend):
             # The HTTP transport wraps the registry result. Allow the tool's
@@ -80,8 +128,9 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
             for response in (result, envelope):
                 if (isinstance(response, dict) and isinstance(response.get("error"), dict)
                         and response["error"].get("code") == "deadline_exceeded"):
-                    return response
-            if (isinstance(result, dict) and result.get("ok") is True
+                    too_late = response
+                    break
+            if (too_late is None and isinstance(result, dict) and result.get("ok") is True
                     and (not args.get("skip_sponsors") or result.get("skip_sponsors") is True)
                     and result.get("search_mode") in ("keyword", "semantic", "hybrid")):
                 # A 3.20 helper has no completeness fields. Preserve the ranked
@@ -100,14 +149,12 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
                 return result
     except TimeoutError:
         from library_resources import ResourceError
-        return ResourceError("deadline_exceeded").envelope()
+        too_late = ResourceError("deadline_exceeded").envelope()
     except Exception:
         pass
-    result = local()
-    if result.get("ok") is True:
-        result.update(search_mode="keyword", requested_mode=args.get("mode", "auto"),
-                      fallback_reason="The semantic search helper is unavailable. Open Uoink and retry. Keyword search still works.")
-    return result
+    if too_late is not None:
+        return late(too_late)
+    return keyword("The semantic search helper is unavailable. Open Uoink and retry. Keyword search still works.")
 
 
 def _remote_job_status(arguments, backend):
@@ -145,8 +192,10 @@ def call_tool(name, arguments, backend, *, running=None):
             running() if running is not None else helper_running(backend)):
         return {"ok": False, "error": "Open Uoink first, then retry polling the monitored playlist. "
                 "Its scheduled captures need the running Uoink helper."}
-    result = registry._label_untrusted(name, dispatch_search(
-        name, arguments, backend, lambda: registry.call_tool(name, arguments), running=running))
+    from library_resources import read_deadline
+    with read_deadline(COMMAND_SEARCH_SECONDS if name == "search_library" else None):
+        result = registry._label_untrusted(name, dispatch_search(
+            name, arguments, backend, lambda: registry.call_tool(name, arguments), running=running))
     if remote_job and result.get("ok") is False:
         result["message"] = "If you started this job in Uoink, open Uoink and try again."
     start_helper = (name == "transcribe_podcast_episode"

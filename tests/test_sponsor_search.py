@@ -91,6 +91,23 @@ def test_schema_python_and_registry(saved, name):
     assert not tools.call_tool(name, dict(args, skip_sponsors="false"))["ok"]
 
 
+@pytest.mark.parametrize("name", TOOLS)
+def test_a_late_helper_does_not_lose_the_sponsor_filter(saved, monkeypatch, name):
+    import uoink_agent_runtime
+    from uoink_core.local_search import LocalSearch
+
+    def late(*args, **kwargs):
+        raise TimeoutError()
+    monkeypatch.setattr(LocalSearch, "settings_at", staticmethod(lambda root: {"enabled": True}))
+    monkeypatch.setattr(server, "_call_http_registry_tool", late)
+    reply = uoink_agent_runtime.call_tool(name, dict(query="orbital", limit=1, skip_sponsors=True), server,
+                                          running=lambda: True)
+    assert reply["ok"] and reply["skip_sponsors"] and reply["search_mode"] == "keyword"
+    hit, = reply["hits" if name == "search_library" else "results"]
+    assert hit["source_id"] == "beta" and hit["timestamp_seconds"] == 9
+    assert hit["passage"]["text"] == "Orbital science." and "Voucher" not in str(reply)
+
+
 @pytest.mark.parametrize("extra", ["", "&sort=title", "&kind=videos&sort=oldest"])
 def test_memory_paging_and_match_times(saved, library, extra):
     seed(library, "gamma")
