@@ -89,7 +89,7 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 |---|---|
 | **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
 | **Podcasts** | A transcript made on your computer, from an Apple Podcasts episode link or a show's back catalog. Following a feed only lists episodes until you choose **Turn On Standing Capture** for it, which starts with up to 25 recent ones |
-| **X posts and videos** | By default, one public post per link: its text, author and link, and a transcript if a video has speech. The save says when X cut the text short or the rest of a thread wasn't checked. For a long post, open it in Chrome and save it from the extension's popup, which can read the full text. Save an X Article with **Uoink this article**. Needs 3.22.0; earlier versions stop with "X returned HTTP 403" |
+| **X posts and videos** | By default, one public post per link: its text, author and link, and a transcript if it has one video with speech. A post with two or more videos gets no transcript, and a GIF post saves its words only. The save says when X cut the text short or the rest of a thread wasn't checked. For a long post, open it in Chrome and save it from the extension's popup, which can read the full text. Save an X Article with **Uoink this article**. Needs 3.22.0; earlier versions stop with "X returned HTTP 403" |
 | **Reddit** | The thread and its top comments |
 | **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
