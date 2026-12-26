@@ -127,209 +127,217 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "agentpath"; Description: "Add the uoink command to PATH for AI agents"; GroupDescription: "Agent access:"; Check: not IsolatedInstall
 
 [Files]
+; ProgramDir is {app} for a first install. An update copies to {app}\.new-version
+; and SwapInNewVersion moves the finished copy into place (see [Code]).
 ; Attribution index and exact supplemental notices (staged with hash checks).
-Source: "staging\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\third-party-notices\README.md"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\EmbeddingGemma-NOTICE.md"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\Gemma-Terms-of-Use.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\Gemma-Prohibited-Use-Policy.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\antlr4-python3-runtime-4.9.3-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\proxy-tools-0.1.0-UPSTREAM-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\deno-2.9.8-MIT-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\yt-dlp-ejs-0.9.0-LICENSES.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\scrapecreators-social-media-research-skills-MIT-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\mozilla-readability-APACHE-2.0.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\qrcode-generator-1.4.4-MIT-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\defuddle-0.19.6-MIT-LICENSE.txt"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\faster-whisper-base-NOTICE.md"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
-Source: "staging\third-party-notices\potion-base-8m-NOTICE.md"; DestDir: "{app}\third-party-notices"; Flags: ignoreversion
+Source: "staging\THIRD-PARTY-NOTICES.md"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\third-party-notices\README.md"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\EmbeddingGemma-NOTICE.md"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\Gemma-Terms-of-Use.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\Gemma-Prohibited-Use-Policy.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\antlr4-python3-runtime-4.9.3-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\proxy-tools-0.1.0-UPSTREAM-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\deno-2.9.8-MIT-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\yt-dlp-ejs-0.9.0-LICENSES.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\scrapecreators-social-media-research-skills-MIT-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\mozilla-readability-APACHE-2.0.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\qrcode-generator-1.4.4-MIT-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\defuddle-0.19.6-MIT-LICENSE.txt"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\faster-whisper-base-NOTICE.md"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
+Source: "staging\third-party-notices\potion-base-8m-NOTICE.md"; DestDir: "{code:ProgramDir}\third-party-notices"; Flags: ignoreversion
 
 ; Python embeddable distribution (already includes pythonw.exe + python.exe
 ; + the stdlib zip). After staging, Lib\site-packages contains yt_dlp,
 ; WhisperX, and their runtime dependencies.
-Source: "staging\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\python\*"; DestDir: "{code:ProgramDir}\python"; Flags: recursesubdirs ignoreversion createallsubdirs
 
 ; Bundled binaries -- prepended to PATH at runtime by server.py.
-Source: "staging\bin\*"; DestDir: "{app}\bin"; Flags: recursesubdirs ignoreversion
+Source: "staging\bin\*"; DestDir: "{code:ProgramDir}\bin"; Flags: recursesubdirs ignoreversion
 ; Only agent launchers belong on User PATH. Keep media binaries in bin/.
-Source: "staging\cli\uoink.cmd"; DestDir: "{app}\cli"; Flags: ignoreversion
-Source: "staging\cli\uoink"; DestDir: "{app}\cli"; Flags: ignoreversion
+Source: "staging\cli\uoink.cmd"; DestDir: "{code:ProgramDir}\cli"; Flags: ignoreversion
+Source: "staging\cli\uoink"; DestDir: "{code:ProgramDir}\cli"; Flags: ignoreversion
 
 ; Server source.
-Source: "staging\server.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\server.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; System-tray module (Tier 1 v2.1.1) -- imported by server.py at boot on
 ; installed builds. Optional at runtime (degrades if pystray is unavailable).
-Source: "staging\uoink_tray.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_supervisor.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_tray.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_supervisor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Tier 2 GUI: pywebview splash + dashboard window subprocess entrypoints. The
 ; tray's left-click spawns uoink_dashboard.py; server.py spawns uoink_splash.py
 ; on the first boot. Optional at runtime (graceful degradation if pywebview
 ; or WebView2 Runtime is unavailable).
-Source: "staging\uoink_splash.py";    DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_dashboard.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\index.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\clips.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\provenance.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_cards.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_splash.py";    DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_dashboard.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\index.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\clips.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\provenance.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_cards.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Living Library Phase 2 work-queue service. uoink_mcp_tools.py imports it
 ; lazily; the installed helper must find it beside the other modules.
-Source: "staging\library_work.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\source_subscriptions.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\source_availability.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\transcript_backfill.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\transcript_review.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_analysis.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_resources.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_prompts.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\research_playbooks.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\discovery_scrapecreators.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_briefs.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_remember.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_mirror.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_mirror_vault_io.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_media.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\caption_repair.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_faithfulness.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\usage_meter.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink.cmd"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_cli.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_connect.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\agent_config_writer.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_agent_runtime.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\scripts\install-watchdog.ps1"; DestDir: "{app}\scripts"; Flags: ignoreversion
-Source: "staging\scripts\recall_hook.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "staging\library_work.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\source_subscriptions.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\source_availability.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\transcript_backfill.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\transcript_review.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_analysis.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_resources.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_prompts.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\research_playbooks.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\discovery_scrapecreators.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_briefs.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_remember.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_mirror.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_mirror_vault_io.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_media.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\caption_repair.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_faithfulness.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\usage_meter.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink.cmd"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_cli.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_connect.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\agent_config_writer.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_agent_runtime.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\scripts\install-watchdog.ps1"; DestDir: "{code:ProgramDir}\scripts"; Flags: ignoreversion
+Source: "staging\scripts\recall_hook.py"; DestDir: "{code:ProgramDir}\scripts"; Flags: ignoreversion
 ; Cross-platform path/OS helpers -- server.py and migrate_install.py import
 ; this at module top. Omitting it crashes the helper before it binds the port.
-Source: "staging\_platform.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_processes.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\_platform.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_processes.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Isolated installed-profile configuration. server.py, uoink_mcp.py, the
 ; splash/dashboard wrappers and the isolated stop command import this before
 ; opening default data. Must ship or isolated mode cannot start.
-Source: "staging\uoink_install_isolation.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_usage.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_setup_status.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_client_apps.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_browser.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_store.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\migrate_install.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\channels.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\workspaces.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\claims.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\scripts.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\voice_dna.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\writing_studio.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\corpus_contract.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\corpus_provider.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\corpus_intelligence.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\writer_peer.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\engagement_contract.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\youtube_metadata.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\media_handoff.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\suite_service.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\page_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\article_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\uoink_install_isolation.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_usage.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_setup_status.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_client_apps.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_browser.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_store.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\migrate_install.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\channels.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\workspaces.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\claims.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\scripts.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\voice_dna.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\writing_studio.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\corpus_contract.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\corpus_provider.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\corpus_intelligence.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\writer_peer.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\engagement_contract.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\youtube_metadata.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\media_handoff.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\suite_service.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\page_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\article_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; v3.2.1/v3.3 modules imported by server.py at boot. These must be in both
 ; build.ps1 staging and Inno's installed file list; staging-only coverage is
 ; not enough because the real helper imports from {app}.
-Source: "staging\source_manifest.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\openapi_bridge.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\reddit_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\hn_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\taste_scoring.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\suggestions.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\asr_worker.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\asr_models.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\source_manifest.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\openapi_bridge.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\reddit_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\hn_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\taste_scoring.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\suggestions.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\asr_worker.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\asr_models.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; U-15 X text/thread capture. server.py imports x_extractor at module top, so it
 ; MUST be in Inno's installed file list too -- build.ps1 staging coverage alone is
 ; not enough. Its absence here is why v3.2.6 shipped without it and the helper
 ; crashed on launch with ModuleNotFoundError: No module named 'x_extractor'.
-Source: "staging\x_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\x_article_extractor.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\x_fulltext.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\x_text_repair.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\page_dom_capture.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\list_imports.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\show_capture.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\timed_cues.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\moments.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\capture_queue.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\shelf_router.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_lookup.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\library_pack.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\local_embed.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\research.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\research_verify.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\research_report.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\x_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\x_article_extractor.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\x_fulltext.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\x_text_repair.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\page_dom_capture.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\list_imports.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\show_capture.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\timed_cues.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\moments.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\capture_queue.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\shelf_router.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_lookup.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\library_pack.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\local_embed.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\research.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\research_verify.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\research_report.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Context-layer item 1: quick notes capture. server.py imports notes at module
 ; top, so it must be installed too or the helper crashes on launch.
-Source: "staging\notes.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\notes.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Context-layer item 3: image / meme capture. server.py imports images at
 ; module top, so it must be installed too or the helper crashes on launch.
-Source: "staging\images.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\memory_layer.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\podcasts.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\mobile_playlists.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\whisper_runner.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_mcp.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_mcp_tools.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink_reliability.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\images.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\memory_layer.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\podcasts.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\mobile_playlists.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\whisper_runner.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_mcp.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_mcp_tools.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink_reliability.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; Back-compat shim so existing MCP client configs that still launch
 ; yoink_mcp.py keep working through the v2.x alias window (removed in v3).
-Source: "staging\yoink_mcp.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\yt_extract.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\topics.json"; DestDir: "{app}"; Flags: ignoreversion
-; VERSION is read by server.py at import (_read_version). build.ps1 stages it
-; but the installer must also copy it into {app}, or the helper crashes on a
-; clean install before binding the port.
-Source: "staging\VERSION"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\helper\*"; DestDir: "{app}\helper"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\yoink_mcp.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\requirements.txt"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\yt_extract.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\topics.json"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\helper\*"; DestDir: "{code:ProgramDir}\helper"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; Sprint 21: uoink_core/ package (modules split out of server.py). server.py
 ; imports it at module top -- must ship or the helper crashes before binding.
-Source: "staging\uoink_core\*"; DestDir: "{app}\uoink_core"; Flags: recursesubdirs ignoreversion createallsubdirs
-Source: "staging\skills\*"; DestDir: "{app}\skills"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\uoink_core\*"; DestDir: "{code:ProgramDir}\uoink_core"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\skills\*"; DestDir: "{code:ProgramDir}\skills"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; v3.2 Writing Studio: ship the canonical Voice DNA doc so voice_dna.py
 ; can load VOICE_DNA_PROMPT at boot.
-Source: "staging\voice_dna\*"; DestDir: "{app}\voice_dna"; Flags: recursesubdirs ignoreversion createallsubdirs
-Source: "staging\assets\dashboard\*"; DestDir: "{app}\assets\dashboard"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "staging\voice_dna\*"; DestDir: "{code:ProgramDir}\voice_dna"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\assets\dashboard\*"; DestDir: "{code:ProgramDir}\assets\dashboard"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Tier 2 GUI assets: splash HTML (served at /splash, wrapped by uoink_splash.py)
 ; and the shared brand-tokens stylesheet both pages consume.
-Source: "staging\assets\splash\*"; DestDir: "{app}\assets\splash"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "staging\assets\brand\*";  DestDir: "{app}\assets\brand";  Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "staging\assets\splash\*"; DestDir: "{code:ProgramDir}\assets\splash"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "staging\assets\brand\*";  DestDir: "{code:ProgramDir}\assets\brand";  Flags: ignoreversion recursesubdirs createallsubdirs
 ; v3.1.3: unpacked Chrome extension. Chrome still requires user-controlled
 ; "Load unpacked"; the first-run splash points at this installed folder.
-Source: "staging\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "staging\extension\*"; DestDir: "{code:ProgramDir}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; v2.2.0: canonical rust-U mark loaded by the tray glyph (uoink_tray._image
 ; reads {app}\assets\logo-mark-color.png at start) so the tray icon and the
 ; installer .ico render the same artwork from the same source PNG.
-Source: "staging\assets\logo-mark-color.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "staging\assets\logo-mark-color.png"; DestDir: "{code:ProgramDir}\assets"; Flags: ignoreversion
 ; Library-index migrations -- index._run_migrations applies these at boot.
 ; Sprint 19.6 / Fix 1: pre-Sprint-19.6 installers omitted these, causing
 ; the helper to crash with "no such table: schema_version" on first launch.
-Source: "staging\migrations\*"; DestDir: "{app}\migrations"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\migrations\*"; DestDir: "{code:ProgramDir}\migrations"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; v3.2.3: curated default style anchors, seeded on first run by
 ; server._seed_default_style_anchors. Same bundle discipline as the v3.2.1
 ; module fix -- staging coverage alone is not enough; the file must land in
 ; {app}\defaults or the seed silently no-ops. verify_install.ps1 asserts it.
-Source: "staging\defaults\*"; DestDir: "{app}\defaults"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\defaults\*"; DestDir: "{code:ProgramDir}\defaults"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; 3.12: the default transcription model ships with the app, so a fresh install
 ; transcribes caption-less videos with no download step. build.ps1 stages it
 ; from scripts\whisper_model_pin.json (pinned revision, SHA-256 per file).
 ; [InstallDelete] below clears the previous version's copy first.
-Source: "staging\models\whisper-bundled\*"; DestDir: "{app}\models\whisper-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\models\whisper-bundled\*"; DestDir: "{code:ProgramDir}\models\whisper-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; 3.18: the static text-embedding model for shelf suggestions, staged from
 ; scripts\embed_model_pin.json the same way. [InstallDelete] clears it first.
-Source: "staging\models\embed-bundled\*"; DestDir: "{app}\models\embed-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
-Source: "staging\stop-server.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\stop-server.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\verify_install.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "staging\uoink.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "staging\models\embed-bundled\*"; DestDir: "{code:ProgramDir}\models\embed-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
+Source: "staging\stop-server.bat"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\stop-server.ps1"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\verify_install.ps1"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+Source: "staging\uoink.ico"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 
 ; v2.2.0 upgrade-prep PowerShell. Flags: dontcopy keeps it out of {app} --
 ; ExtractTemporaryFile() drops it into {tmp} during PrepareToInstall, runs
 ; it once, and the wizard's normal {tmp} cleanup deletes it after.
 Source: "staging\upgrade_prep.ps1"; Flags: dontcopy
+
+; VERSION is read by server.py at import (_read_version). build.ps1 stages it
+; but the installer must also copy it into {app}, or the helper crashes on a
+; clean install before binding the port.
+Source: "staging\VERSION"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+
+; Keep this entry last. Inno asks for its folder when every other file is copied,
+; and the answer swaps in the new version. By then VERSION is there, so nothing
+; is copied. (Inno ignores an error in AfterInstall. An error here stops setup.)
+Source: "staging\VERSION"; DestDir: "{code:SwappedProgramDir}"; Flags: onlyifdoesntexist
 
 [Icons]
 ; The launcher entry is plain "Uoink" (not "Uoink Server") -- users don't
@@ -449,8 +457,9 @@ Filename: "{app}\python\python.exe"; \
 [InstallDelete]
 ; Replace, never merge, the bundled model: a release that pins another
 ; revision or size must not leave the old files beside the new ones.
-Type: filesandordirs; Name: "{app}\models\whisper-bundled"
-Type: filesandordirs; Name: "{app}\models\embed-bundled"
+; An update replaces both folders whole, after the copy, so it must keep them here.
+Type: filesandordirs; Name: "{app}\models\whisper-bundled"; Check: not HasInstalledVersion
+Type: filesandordirs; Name: "{app}\models\embed-bundled"; Check: not HasInstalledVersion
 
 [UninstallDelete]
 Type: files; Name: "{localappdata}\Uoink\setup-status.json"; Check: not IsolatedInstall
@@ -504,6 +513,16 @@ var
   DefaultNextWidth: Integer;
   IsolatedErrorText: String;
   HelperStartWanted: Boolean;
+  UpdatingInstall: Boolean;     { a previous version is in the install folder }
+  CopyStarted: Boolean;
+  SwapFinished: Boolean;
+  SetupFinished: Boolean;
+  UpdateFailure: String;
+  UpdateLock: TFileStream;
+  UpdateLockPath: String;
+  SwapSteps: TStringList;
+  BlockedPath: String;
+  MoveRetriesLeft: Integer;
 
 function IsolatedCmdToken(const Param: String; var Name, Value: String; var HasValue: Boolean): Boolean;
 var
@@ -1820,6 +1839,450 @@ begin
   Result := True;
 end;
 
+(* Updating without a half-installed result.
+
+   Copying over the installed files one by one stops half way when a program
+   has one of them open, and Inno's rollback does not bring back files it has
+   already replaced. AI apps restart uoink_mcp.py from the installed Python as
+   soon as it stops, so that is common. An update works like this instead:
+
+   1. [Files] copies the new version to {app}\.new-version. The installed
+      version is untouched and still works if anything stops the copy.
+   2. After the last file, SwapInNewVersion renames each installed program file
+      or folder into {app}\.old-version and its new one into place. Windows
+      allows a rename while a program runs from the file or has it loaded.
+      python.exe goes first, then setup stops what still runs from it.
+   3. {app}\.update-journal lists the renames. Undoing them in reverse restores
+      the old version exactly. Deleting the journal is the commit. If it exists
+      when setup starts, an update was cut off during the swap and is undone.
+
+   {app} is also the data folder. Only names found in .new-version ever move. *)
+function AppPath(const Name: String): String;
+begin
+  Result := ExpandConstant('{app}\') + Name;
+end;
+
+function HasInstalledVersion(): Boolean;
+begin
+  Result := UpdatingInstall;
+end;
+
+function ProgramDir(Param: String): String;
+begin
+  if UpdatingInstall then
+    Result := AppPath('.new-version')
+  else
+    Result := ExpandConstant('{app}');
+end;
+
+function PathExists(const Path: String): Boolean;
+begin
+  Result := FileExists(Path) or DirExists(Path);
+end;
+
+function ListFolder(const Folder: String): TStringList;
+var
+  FindRec: TFindRec;
+begin
+  Result := TStringList.Create;
+  if FindFirst(Folder + '\*', FindRec) then
+  try
+    repeat
+      if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        Result.Add(FindRec.Name);
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function SaveSwapSteps(): Boolean;
+begin
+  Result := SaveStringToFile(AppPath('.update-journal'), Utf8Encode(SwapSteps.Text), False);
+end;
+
+{ Rename, waiting while a program has the file open without sharing. One update
+  waits 15 seconds in total. }
+function RenameWithRetry(const Source, Dest: String; Tries: Integer): Boolean;
+begin
+  Result := RenameFile(Source, Dest);
+  while (not Result) and (Tries > 0) and (MoveRetriesLeft > 0) do
+  begin
+    Tries := Tries - 1;
+    MoveRetriesLeft := MoveRetriesLeft - 1;
+    Sleep(250);
+    Result := RenameFile(Source, Dest);
+  end;
+end;
+
+{ One rename, written to the journal before it happens. Names are relative to
+  the install folder. }
+function SwapStep(const Source, Dest: String; Tries: Integer): Boolean;
+begin
+  Result := False;
+  SwapSteps.Add(Source + '|' + Dest);
+  if SaveSwapSteps() then
+    Result := RenameWithRetry(AppPath(Source), AppPath(Dest), Tries);
+  if not Result then
+  begin
+    SwapSteps.Delete(SwapSteps.Count - 1);
+    SaveSwapSteps();
+  end;
+end;
+
+{ Windows refuses to rename a folder that is a program's current folder or has
+  an open file inside. Its contents then move one by one. }
+function MoveItem(const Source, Dest: String): Boolean;
+var
+  Names: TStringList;
+  I: Integer;
+begin
+  Result := True;
+  ForceDirectories(ExtractFileDir(AppPath(Dest)));
+  if DirExists(AppPath(Source)) then
+  begin
+    RemoveDir(AppPath(Dest));  { an empty folder some program still sits in }
+    if not DirExists(AppPath(Dest)) then
+      if SwapStep(Source, Dest, 4) then
+        Exit;
+    ForceDirectories(AppPath(Dest));
+    Names := ListFolder(AppPath(Source));
+    try
+      for I := 0 to Names.Count - 1 do
+        if Result then
+          Result := MoveItem(Source + '\' + Names[I], Dest + '\' + Names[I]);
+    finally
+      Names.Free;
+    end;
+    RemoveDir(AppPath(Source));
+  end
+  else if FileExists(AppPath(Source)) then
+  begin
+    Result := SwapStep(Source, Dest, MoveRetriesLeft);
+    if not Result then
+    begin
+      BlockedPath := AppPath(Source);
+      Log('Update: could not move ' + BlockedPath);
+    end;
+  end;
+end;
+
+{ Restore the version from before the swap. Safe to run again after a stop. }
+function UndoSwap(): Boolean;
+var
+  Saved: AnsiString;
+  Steps: TStringList;
+  I, Bar: Integer;
+  Source, Dest, Folder: String;
+begin
+  Result := True;
+  if not FileExists(AppPath('.update-journal')) then
+    Exit;
+  Result := LoadStringFromFile(AppPath('.update-journal'), Saved);
+  if not Result then
+    Exit;
+  MoveRetriesLeft := 60;
+  Steps := TStringList.Create;
+  try
+    Steps.Text := Utf8Decode(Saved);
+    for I := Steps.Count - 1 downto 0 do
+    begin
+      Bar := Pos('|', Steps[I]);
+      Source := AppPath(Copy(Steps[I], 1, Bar - 1));
+      Dest := AppPath(Copy(Steps[I], Bar + 1, Length(Steps[I])));
+      { No Dest: this step never ran, or an earlier undo already did it. }
+      if Result and (Bar > 1) and PathExists(Dest) then
+      begin
+        RemoveDir(Source);
+        ForceDirectories(ExtractFileDir(Source));
+        Result := (not PathExists(Source)) and RenameWithRetry(Dest, Source, MoveRetriesLeft);
+        if not Result then
+          Log('Update: could not put back ' + Source);
+        Folder := ExtractFileDir(Dest);
+        while Result and (Length(Folder) > Length(AppPath(''))) and RemoveDir(Folder) do
+          Folder := ExtractFileDir(Folder);
+      end;
+    end;
+  finally
+    Steps.Free;
+  end;
+  if Result then
+    Result := DeleteFile(AppPath('.update-journal'));
+  if Result then
+    Log('Update: the previous version is back in place');
+end;
+
+{ Runs upgrade_prep.ps1 in one of its small extra modes. }
+function RunPrepScript(const Params: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := False;
+  try
+    ExtractTemporaryFile('upgrade_prep.ps1');
+    Result := Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\upgrade_prep.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '" ' + Params,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  except
+    Log('Update: could not run upgrade_prep.ps1 ' + Params);
+  end;
+end;
+
+{ Isolated setups never stop a process. }
+procedure StopInstalledPython();
+begin
+  if not IsolatedInstall() then
+    RunPrepScript('-SweepOnly');
+end;
+
+function MergedNames(const Saved: AnsiString; Names: TStringList): AnsiString;
+var
+  All: TStringList;
+  I: Integer;
+begin
+  All := TStringList.Create;
+  All.Text := Utf8Decode(Saved);
+  for I := 0 to Names.Count - 1 do
+    if All.IndexOf(Names[I]) < 0 then
+      All.Add(Names[I]);
+  Result := Utf8Encode(All.Text);
+  All.Free;
+end;
+
+function BlockedMessage(): String;
+var
+  Holders: AnsiString;
+  Output: String;
+begin
+  Output := ExpandConstant('{tmp}\file-holders.txt');
+  if RunPrepScript('-HoldersOf "' + BlockedPath + '" -OutFile "' + Output + '"') then
+    LoadStringFromFile(Output, Holders);
+  Result := Trim(Utf8Decode(Holders));
+  if Result = '' then
+    Result := 'Claude, Codex, Cursor and any other app connected to Uoink';
+  Result := 'Another program is using one of Uoink''s files:' + #13#10 + BlockedPath + #13#10#13#10 +
+    'Close ' + Result + ', then run the update again.';
+end;
+
+procedure ReleaseUpdateLock();
+begin
+  if UpdateLock = nil then
+    Exit;
+  UpdateLock.Free;
+  UpdateLock := nil;
+  DeleteFile(UpdateLockPath);
+end;
+
+{ Returns the message to stop with, or an empty string when the way is clear. }
+function PrepareUpdate(): String;
+begin
+  Result := '';
+  ReleaseUpdateLock();  { a second try, perhaps for another folder }
+  UpdatingInstall := FileExists(AppPath('.update-journal')) or DirExists(AppPath('python')) or
+    FileExists(AppPath('server.py'));
+  if not UpdatingInstall then
+    Exit;
+  UpdateLockPath := AppPath('.update-lock');
+  try
+    { Windows gives this file to one setup at a time and frees it if setup dies. }
+    UpdateLock := TFileStream.Create(UpdateLockPath, fmCreate);
+  except
+    Result := 'Another Uoink setup is already updating this folder, or setup cannot write to it. ' +
+      'Let the other setup finish, then try again.';
+    Exit;
+  end;
+  if FileExists(AppPath('.update-journal')) then
+    StopInstalledPython();
+  if not UndoSwap() then
+  begin
+    Result := 'An earlier update was cut off and setup could not undo it yet. Restart Windows, then run setup again.';
+    Exit;
+  end;
+  DelTree(AppPath('.new-version'), True, True, True);
+  DelTree(AppPath('.old-version'), True, True, True);
+  if DirExists(AppPath('.new-version')) then
+    Result := 'A program is using files from an earlier update in ' + AppPath('.new-version') +
+      '. Restart Windows, then run setup again.';
+end;
+
+{ Leaving with Abort makes Inno remove
+  what it copied; the installed version is still, or again, in place. }
+procedure SwapInNewVersion();
+var
+  Names, Models: TStringList;
+  OldDir: String;
+  Saved: AnsiString;
+  I, ResultCode: Integer;
+  Moved: Boolean;
+begin
+  { Someone can press Skip on a file that would not copy. }
+  if (not Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      AppPath('.new-version\verify_install.ps1') + '" -ExpectedVersion "{#AppVersion}"',
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    Log('Update: the new version is not complete (' + IntToStr(ResultCode) + ')');
+    Abort;
+  end;
+
+  I := 1;
+  while DirExists(AppPath('.old-version\' + IntToStr(I))) do
+    I := I + 1;
+  OldDir := '.old-version\' + IntToStr(I) + '\';
+  SwapSteps := TStringList.Create;
+  MoveRetriesLeft := 60;
+  Names := ListFolder(AppPath('.new-version'));
+  try
+    { models also holds models the user downloaded. }
+    I := Names.IndexOf('models');
+    if I >= 0 then
+    begin
+      Names.Delete(I);
+      Models := ListFolder(AppPath('.new-version\models'));
+      for I := 0 to Models.Count - 1 do
+        Names.Add('models\' + Models[I]);
+      Models.Free;
+    end;
+    { python leaves first and arrives last, so nothing can start in between. }
+    I := Names.IndexOf('python');
+    if I > 0 then
+    begin
+      Names.Delete(I);
+      Names.Insert(0, 'python');
+    end;
+    { The uninstaller only knows the .new-version paths of an update. }
+    if not LoadStringFromFile(AppPath('.updated-files'), Saved) then
+      Saved := '';
+    Moved := SaveStringToFile(AppPath('.updated-files'), MergedNames(Saved, Names), False);
+    { uoink_mcp.py keeps files in the python folder open, and an AI app starts it
+      again as soon as it is stopped. Windows lets a running program file move, so
+      take those two away, stop what still runs, and then move the folder. }
+    if Moved then
+      Moved := MoveItem('python\python.exe', OldDir + '.started\python.exe') and
+        MoveItem('python\pythonw.exe', OldDir + '.started\pythonw.exe');
+    if Moved then
+      StopInstalledPython();
+    for I := 0 to Names.Count - 1 do
+      if Moved then
+        Moved := MoveItem(Names[I], OldDir + Names[I]);
+    for I := Names.Count - 1 downto 0 do
+      if Moved then
+        Moved := MoveItem('.new-version\' + Names[I], Names[I]);
+    if Moved then
+    begin
+      I := 0;
+      while (I < 40) and not DeleteFile(AppPath('.update-journal')) do
+      begin
+        Sleep(250);
+        I := I + 1;
+      end;
+      SwapFinished := not FileExists(AppPath('.update-journal'));
+    end;
+  finally
+    Names.Free;
+  end;
+
+  if not SwapFinished then
+  begin
+    if BlockedPath <> '' then
+      UpdateFailure := BlockedMessage();
+    UndoSwap();
+    Abort;
+  end;
+  Log('Update: the new version is in place');
+  DelTree(AppPath('.new-version'), True, True, True);
+  if not DelTree(AppPath('.old-version'), True, True, True) then
+    Log('Update: a program still uses files of the old version. The next update removes them.');
+end;
+
+{ Folder of the last [Files] entry. Setup also asks for it before the copy. }
+function SwappedProgramDir(Param: String): String;
+begin
+  if UpdatingInstall and CopyStarted and not SwapFinished then
+    SwapInNewVersion();
+  Result := ExpandConstant('{app}');
+end;
+
+procedure RemoveUpdatedFiles();
+var
+  Saved: AnsiString;
+  Names: TStringList;
+  I: Integer;
+begin
+  if LoadStringFromFile(AppPath('.updated-files'), Saved) then
+  begin
+    Names := TStringList.Create;
+    Names.Text := Utf8Decode(Saved);
+    for I := 0 to Names.Count - 1 do
+      if Trim(Names[I]) <> '' then
+        DelTree(AppPath(Names[I]), True, True, True);
+    Names.Free;
+    DeleteFile(AppPath('.updated-files'));
+  end;
+  DelTree(AppPath('.new-version'), True, True, True);
+  DelTree(AppPath('.old-version'), True, True, True);
+  RemoveDir(AppPath('models'));
+  RemoveDir(ExpandConstant('{app}'));
+end;
+
+procedure StartInstalledHelper();
+var
+  ResultCode: Integer;
+begin
+  if IsolatedInstall() or (not FileExists(ExpandConstant('{tmp}\uoink-helper-restart.txt'))) or
+     (not FileExists(AppPath('uoink_supervisor.py'))) then
+    Exit;
+  if Exec(AppPath('python\pythonw.exe'), '"' + AppPath('uoink_supervisor.py') + '" --quiet',
+    ExpandConstant('{app}'), SW_HIDE, ewNoWait, ResultCode) then
+    Log('Update: started the installed helper again')
+  else
+    Log('Update: could not start the installed helper again');
+end;
+
+{ Runs on every way out of setup, after Inno has removed a stopped copy. }
+procedure DeinitializeSetup();
+var
+  Failure: String;
+  Prepared: Boolean;
+begin
+  Prepared := UpdateLock <> nil;
+  if Prepared and not SwapFinished then
+  begin
+    if not UndoSwap() then
+      UpdateFailure := 'Setup could not put every file of your current version back. ' +
+        'Restart Windows and run setup again. Your library is not affected.'
+    else
+    begin
+      DelTree(AppPath('.new-version'), True, True, True);
+      DelTree(AppPath('.old-version'), True, True, True);
+    end;
+  end;
+  ReleaseUpdateLock();
+  if SetupFinished then
+    Exit;
+  StartInstalledHelper();
+
+  Failure := UpdateFailure;
+  if SwapFinished then
+    Failure := 'Uoink was updated, but setup stopped before its last steps. Run setup again to finish them.'
+  else if Prepared and CopyStarted then
+  begin
+    if Failure = '' then
+      Failure := 'Setup stopped before the new files were in place. If you did not cancel it, the disk may be full ' +
+        'or a security program may have blocked a file. Check both, then run the update again.';
+    Failure := 'Uoink was not updated. Your current version is still installed.' + #13#10#13#10 + Failure;
+  end
+  else if not WizardSilent then
+    Failure := '';  { the setup window already showed it }
+  if Failure = '' then
+    Exit;
+  Log(Failure);
+  { Update now runs setup with /SILENT /SUPPRESSMSGBOXES while someone watches,
+    so this must not be the suppressible kind of box. winget and npx use
+    /VERYSILENT and read the exit code. }
+  if not IsolatedCmdSwitchPresent('VERYSILENT') then
+    MsgBox(Failure, mbError, MB_OK);
+end;
+
 (* Stop the old helper before copying files so the new helper can bind its
    port. Keep setup markers across upgrades. The helper uses the old splash
    marker to recognize an established install.
@@ -1828,7 +2291,7 @@ end;
    instead of the house brace style because Inno's Pascal Script does NOT
    nest comments, and the bodies below need to reference literal Inno
    constants whose names embed brace characters. *)
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PrepareToInstallFiles(): String;
 var
   ScriptPath: string;
   RestartMarker: string;
@@ -1838,7 +2301,6 @@ var
   AppDir: String;
 begin
   Result := '';
-  NeedsRestart := False;
   AppDir := ExpandConstant('{app}');
   (* Final chosen directory is valid here. InitializeSetup must not treat the
      default {app} as the target. Ordinary setup against an isolated target
@@ -1872,8 +2334,13 @@ begin
       Exit;
     end;
     Log('PrepareToInstall: isolated mode skips upgrade_prep.ps1');
+    Result := PrepareUpdate();
     Exit;
   end;
+  (* Before anything is stopped: this repairs an update that was cut off. *)
+  Result := PrepareUpdate();
+  if Result <> '' then
+    Exit;
   (* No helper files yet: a fresh install. The silent start treats it like
      the default-checked finish page box. *)
   FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
@@ -1917,6 +2384,13 @@ begin
   HelperStartWanted := FreshInstall or FileExists(RestartMarker);
   if HelperStartWanted then
     Log('PrepareToInstall: a silent install starts the helper after setup');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  NeedsRestart := False;
+  Result := PrepareToInstallFiles();
+  UpdateFailure := Result;
 end;
 
 { Agent PATH ownership is deliberately independent of the desktop task.
@@ -2083,6 +2557,8 @@ begin
       if not UnregisterHelperRecovery(False) then Abort;
     RemoveAgentPath();
   end;
+  if CurUninstallStep = usPostUninstall then
+    RemoveUpdatedFiles();
 end;
 
 procedure VerifyInstalledHelper();
@@ -2181,8 +2657,11 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    CopyStarted := True;
   if CurStep = ssPostInstall then
   begin
+    SetupFinished := True;
     if IsolatedInstall() then
     begin
       if not WriteIsolatedMarker() then

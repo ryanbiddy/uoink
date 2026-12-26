@@ -1,4 +1,4 @@
-param([string]$Script, [string]$InstallDir, [string]$Scenario, [string]$EventsPath, [string]$RestartMarker = '')
+param([string]$Script, [string]$InstallDir, [string]$Scenario, [string]$EventsPath, [string]$RestartMarker = '', [switch]$SweepOnly)
 $ErrorActionPreference = 'Stop'
 $global:recoveryFixtureKilled = $false
 $global:recoveryFixtureTime = [DateTime]'2026-01-01T00:00:00'
@@ -69,5 +69,5 @@ $source = [IO.File]::ReadAllText($Script)
 foreach ($replacement in ($replacements | Sort-Object Start -Descending)) {
     $source = $source.Substring(0, $replacement.Start) + $replacement.Text + $source.Substring($replacement.End)
 }
-& ([ScriptBlock]::Create($source)) -InstallDir $InstallDir -RestartMarker $RestartMarker
+& ([ScriptBlock]::Create($source)) -InstallDir $InstallDir -RestartMarker $RestartMarker -SweepOnly:$SweepOnly
 exit $LASTEXITCODE

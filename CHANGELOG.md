@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Fixed
+
+- A Windows update finishes while an AI app is connected to Uoink. Setup copies the new
+  version next to the installed one, then switches folders by renaming them, which Windows
+  allows while a program is using the files. It used to stop at the first file in use and
+  leave a mix of two versions.
+- If an update cannot finish, the version you had stays in place, its helper starts again,
+  and setup says what to close. That covers a file no one may move, a full disk, a cancelled
+  setup and a computer that turns off halfway. The next run of setup undoes a switch that
+  was cut off.
+
+### Changed
+
+- A Windows update needs free disk space for a second copy of the program (about 2.5 GB) while
+  it runs. Python packages you added to Uoink's own Python are not carried over.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added

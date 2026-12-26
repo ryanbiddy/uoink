@@ -166,5 +166,5 @@ def test_generated_and_committed_supplement_match():
     installer = (ROOT / "installer/uoink.iss").read_text(encoding="utf8")
     for name in ("README.md", "antlr4-python3-runtime-4.9.3-LICENSE.txt", "proxy-tools-0.1.0-UPSTREAM-LICENSE.txt",
                  "scrapecreators-social-media-research-skills-MIT-LICENSE.txt"):
-        assert f'Source: "staging\\third-party-notices\\{name}"; DestDir: "{{app}}\\third-party-notices"; Flags: ignoreversion' in installer
-    assert 'Source: "staging\\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion' in installer
+        assert f'Source: "staging\\third-party-notices\\{name}"; DestDir: "{{code:ProgramDir}}\\third-party-notices"; Flags: ignoreversion' in installer
+    assert 'Source: "staging\\THIRD-PARTY-NOTICES.md"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion' in installer

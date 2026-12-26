@@ -74,10 +74,10 @@ def prepare(*, previous_install, marker_written, isolated=False):
         isolatedcloseswitchesvalid=lambda: True, isolatedvalidatedeclaredinputs=lambda: True,
         log=logs.append, inttostr=str, extracttemporaryfile=lambda name: None,
         fileexists=fileexists, deletefile=lambda p: True, sw_hide='hidden',
-        ewwaituntilterminated='wait', isolatederrortext='',
+        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '',
     )
     installer = InstallerCallbacks(ISS, externals, execute)
-    assert installer.call('PrepareToInstall', needsrestart=False) == ''
+    assert installer.call('PrepareToInstallFiles') == ''
     return logs, params_seen
 
 

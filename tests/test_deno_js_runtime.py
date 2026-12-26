@@ -61,7 +61,7 @@ def test_youtube_call_detection_still_works_with_the_flag(monkeypatch, tmp_path)
 
 
 def test_installer_ships_and_verifies_deno():
-    assert 'Source: "staging\\bin\\*"; DestDir: "{app}\\bin"; Flags: recursesubdirs ignoreversion' in ISS
+    assert 'Source: "staging\\bin\\*"; DestDir: "{code:ProgramDir}\\bin"; Flags: recursesubdirs ignoreversion' in ISS
     assert "'bin\\deno.exe'" in VERIFY
     assert "deno.exe" in VERIFY and "--version" in VERIFY
     assert "$StagingDir\\bin\\deno.exe" in BUILD

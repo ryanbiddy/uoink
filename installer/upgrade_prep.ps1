@@ -11,9 +11,17 @@
 # also relabels the stop file it caused as an upgrade stop, which the new
 # supervisor does not treat as a user's Quit. A stop file that was already
 # there before setup started is the user's own Quit and is left alone.
+#
+# When the new version is copied, setup moves python.exe away and runs this again
+# with -SweepOnly. It stops the uoink_mcp.py an AI app started during the copy.
+# When a file cannot be moved, -HoldersOf names the programs that have it open,
+# for the message setup shows. It stops nothing.
 
 param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Uoink'),
-      [string]$RestartMarker = '')
+      [string]$RestartMarker = '',
+      [switch]$SweepOnly,
+      [string]$HoldersOf = '',
+      [string]$OutFile = '')
 
 $ErrorActionPreference = 'Continue'
 $logPath = Join-Path $env:TEMP 'uoink-upgrade-prep.log'
@@ -60,6 +68,100 @@ function Test-UserStopFile($path) {
     } catch { return $true }
 }
 
+function Stop-InstalledPython {
+    $roots = @(
+        $InstallDir,
+        (Join-Path $env:LOCALAPPDATA 'Uoink'),
+        (Join-Path $env:LOCALAPPDATA 'Yoink')
+    )
+    try {
+        $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop
+    } catch {
+        Write-PrepLog ("Get-CimInstance failed (CIM service down?): {0}" -f $_.Exception.Message)
+        $procs = @()
+    }
+    foreach ($p in $procs) {
+        $exe = $p.ExecutablePath
+        if (-not $exe) { continue }
+        $matched = $false
+        foreach ($r in $roots) {
+            if ($exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $matched = $true; break }
+        }
+        if (-not $matched) { continue }
+        try {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
+            Write-PrepLog ("Stop-Process pid={0} exe={1}" -f $p.ProcessId, $exe)
+        } catch {
+            Write-PrepLog ("Stop-Process pid={0} failed: {1}" -f $p.ProcessId, $_.Exception.Message)
+        }
+    }
+}
+
+function Get-FileHolderNames($path) {
+    # Windows' own Restart Manager answers. Empty when it finds no one.
+    $source = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class UoinkFileHolders {
+    [StructLayout(LayoutKind.Sequential)]
+    struct UniqueProcess { public int Pid; public System.Runtime.InteropServices.ComTypes.FILETIME Started; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessInfo {
+        public UniqueProcess Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string AppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string ServiceName;
+        public int AppType; public uint AppStatus; public uint SessionId;
+        [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+    }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint session, int flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint session);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint session, uint files, string[] names,
+        uint apps, IntPtr processes, uint services, string[] serviceNames);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint session, out uint needed, ref uint count,
+        [In, Out] ProcessInfo[] list, ref uint reasons);
+    public static string[] Find(string path) {
+        var names = new List<string>();
+        uint session;
+        if (RmStartSession(out session, 0, new StringBuilder(64)) != 0) return names.ToArray();
+        try {
+            if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, null) != 0) return names.ToArray();
+            uint needed, count = 32, reasons = 0;
+            var list = new ProcessInfo[count];
+            if (RmGetList(session, out needed, ref count, list, ref reasons) != 0) return names.ToArray();
+            for (int i = 0; i < count; i++)
+                if (!string.IsNullOrEmpty(list[i].AppName) && !names.Contains(list[i].AppName)) names.Add(list[i].AppName);
+        } finally { RmEndSession(session); }
+        return names.ToArray();
+    }
+}
+'@
+    Add-Type -TypeDefinition $source -ErrorAction Stop
+    return @([UoinkFileHolders]::Find($path) | Select-Object -First 4)
+}
+
+if ($HoldersOf) {
+    try {
+        $names = (Get-FileHolderNames $HoldersOf) -join ' and '
+        [System.IO.File]::WriteAllText($OutFile, $names, (New-Object System.Text.UTF8Encoding $false))
+        Write-PrepLog ("could not move {0} -- held by: {1}" -f $HoldersOf, $names)
+        exit 0
+    } catch {
+        Write-PrepLog ("could not look up who holds {0}: {1}" -f $HoldersOf, $_.Exception.Message)
+        exit 1
+    }
+}
+
+if ($SweepOnly) {
+    Write-PrepLog 'python.exe moved away -- stopping any Uoink python started since'
+    Stop-InstalledPython
+    exit 0
+}
+
 $stopPath = Join-Path $env:LOCALAPPDATA 'Uoink\helper-stop.json'
 # Read before --stop below writes its own stop file.
 $userStopped = Test-UserStopFile $stopPath
@@ -83,6 +185,16 @@ Write-PrepLog '==== upgrade prep start ===='
 Write-PrepLog ("LOCALAPPDATA={0}" -f $env:LOCALAPPDATA)
 $portStart = Test-Port5179Bound
 Write-PrepLog ("port 5179 bound at start? {0}" -f $portStart)
+# Written before anything is stopped: setup also reads it to start the old
+# helper again when the update fails.
+if ($portStart -and $RestartMarker) {
+    try {
+        [System.IO.File]::WriteAllText($RestartMarker, 'restart')
+        Write-PrepLog 'helper was running before the upgrade -- setup will start it again'
+    } catch {
+        Write-PrepLog ("could not write the restart marker: {0}" -f $_.Exception.Message)
+    }
+}
 
 # ---- Step 1: graceful POST /helper/quit ----------------------------------
 # Token lives at <install>\token.txt. We try the Uoink path first, then the
@@ -131,37 +243,12 @@ Write-PrepLog ("port 5179 free after graceful wait? {0}" -f $freed)
 # Do this even when the HTTP port is already free: GUI subprocesses such as
 # uoink_splash.py can hold pywebview DLLs open without binding 5179, causing
 # Inno to abort while replacing site-packages files.
-$roots = @(
-    $InstallDir,
-    (Join-Path $env:LOCALAPPDATA 'Uoink'),
-    (Join-Path $env:LOCALAPPDATA 'Yoink')
-)
 if (-not $freed) {
     Write-PrepLog 'port still bound -- escalating to Stop-Process under Yoink/Uoink roots'
 } else {
     Write-PrepLog 'port is free -- still stopping Yoink/Uoink python processes to unlock GUI DLLs'
 }
-try {
-    $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop
-} catch {
-    Write-PrepLog ("Get-CimInstance failed (CIM service down?): {0}" -f $_.Exception.Message)
-    $procs = @()
-}
-foreach ($p in $procs) {
-    $exe = $p.ExecutablePath
-    if (-not $exe) { continue }
-    $matched = $false
-    foreach ($r in $roots) {
-        if ($exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $matched = $true; break }
-    }
-    if (-not $matched) { continue }
-    try {
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
-        Write-PrepLog ("Stop-Process pid={0} exe={1}" -f $p.ProcessId, $exe)
-    } catch {
-        Write-PrepLog ("Stop-Process pid={0} failed: {1}" -f $p.ProcessId, $_.Exception.Message)
-    }
-}
+Stop-InstalledPython
 $freedAfterKill = Wait-PortFree 2
 Write-PrepLog ("port 5179 free after Stop-Process wait? {0}" -f $freedAfterKill)
 if (-not $freedAfterKill) {
@@ -180,14 +267,6 @@ if ((-not $userStopped) -and (Test-Path -LiteralPath $stopPath)) {
         Write-PrepLog 'marked helper-stop.json as an upgrade stop'
     } catch {
         Write-PrepLog ("could not mark helper-stop.json as an upgrade stop: {0}" -f $_.Exception.Message)
-    }
-}
-if ($portStart -and $RestartMarker) {
-    try {
-        [System.IO.File]::WriteAllText($RestartMarker, 'restart')
-        Write-PrepLog 'helper was running before the upgrade -- setup will start it again'
-    } catch {
-        Write-PrepLog ("could not write the restart marker: {0}" -f $_.Exception.Message)
     }
 }
 
