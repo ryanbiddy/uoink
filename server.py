@@ -15880,7 +15880,7 @@ def _note_changed_error(restore=None) -> ValueError:
     Each text fits the 180 characters the Library shows of a failure."""
     return ValueError("Uoink can't tell its own later additions to this note from your edits, so it "
                       + ("did not restore the earlier transcript." if restore is not None
-                         else "kept the old transcript.") + " Nothing was changed.")
+                         else "stopped before saving a transcript.") + " Nothing was changed.")
 
 
 def _replace_transcript(video_id, model, folder, item, cancel_event, progress, restore):

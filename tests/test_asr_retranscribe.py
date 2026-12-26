@@ -498,8 +498,8 @@ def test_a_note_that_changed_is_kept_and_the_job_says_so(saved, job_queue, monke
     job = server._jobs[payload["job_id"]]
     assert job["state"] == "failed" and "unchanged" in job["message"]
     # True of every case above: it names no culprit and promises nothing.
-    assert job["error"] == ("Uoink can't tell its own later additions to this note from your edits, so it kept "
-                            "the old transcript. Nothing was changed.")
+    assert job["error"] == ("Uoink can't tell its own later additions to this note from your edits, so it "
+                            "stopped before saving a transcript. Nothing was changed.")
     assert _unchanged(saved)
 
 
@@ -515,7 +515,7 @@ def test_a_note_that_changes_during_transcription_gets_the_same_words(saved, mon
         monkeypatch.setattr(saved.idx, "begin_media_publication", edit_first)
         return transcribe(path, **kwargs)
     monkeypatch.setattr(server.uoink_reliability, "transcribe_media", edited_meanwhile)
-    with pytest.raises(ValueError, match="kept the old transcript. Nothing was changed"):
+    with pytest.raises(ValueError, match="stopped before saving a transcript. Nothing was changed"):
         server.retranscribe_item(VID, "small")
     assert _unchanged(saved)
 
