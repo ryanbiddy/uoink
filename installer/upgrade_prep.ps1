@@ -12,16 +12,21 @@
 # supervisor does not treat as a user's Quit. A stop file that was already
 # there before setup started is the user's own Quit and is left alone.
 #
-# An update runs this after copying the new version beside the old one. It then
-# moves python.exe away and runs this again with -SweepOnly, to stop a uoink_mcp.py
-# that an AI app started in between.
-# When a file cannot be moved, -HoldersOf names the programs that have it open,
-# for the message setup shows. It stops nothing.
+# An update runs this after copying the new version beside the old one, and again
+# with -SweepOnly once python.exe is moved away, to stop a uoink_mcp.py that an AI
+# app started in between. Setup can be ended while this script still runs, so it
+# holds -StopLock and stops nothing unless -Record still names this update.
+# -ProbeOnly, -HoldersOf and -InstalledNames only answer a question.
 
 param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Uoink'),
       [string]$RestartMarker = '',
+      [string]$StopLock = '',
+      [string]$Record = '',
+      [string]$UpdateId = '',
       [switch]$SweepOnly,
+      [switch]$ProbeOnly,
       [string]$HoldersOf = '',
+      [string]$InstalledNames = '',
       [string]$OutFile = '')
 
 $ErrorActionPreference = 'Continue'
@@ -70,6 +75,8 @@ function Test-UserStopFile($path) {
 }
 
 function Stop-InstalledPython($roots) {
+    # Returns how many matching programs it found.
+    $found = 0
     try {
         $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop
     } catch {
@@ -84,6 +91,7 @@ function Stop-InstalledPython($roots) {
             if ($exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $matched = $true; break }
         }
         if (-not $matched) { continue }
+        $found += 1
         try {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
             Write-PrepLog ("Stop-Process pid={0} exe={1}" -f $p.ProcessId, $exe)
@@ -91,10 +99,20 @@ function Stop-InstalledPython($roots) {
             Write-PrepLog ("Stop-Process pid={0} failed: {1}" -f $p.ProcessId, $_.Exception.Message)
         }
     }
+    return $found
+}
+
+function Write-CheckedList($path, $lines) {
+    # The last line proves to setup that the list is whole.
+    $body = ($lines | ForEach-Object { $_ + "`r`n" }) -join ''
+    $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($body)
+    $hash = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    [System.IO.File]::WriteAllText($path, $body + 'end ' + $hash + "`r`n", (New-Object System.Text.UTF8Encoding $false))
 }
 
 function Get-FileHolderNames($path) {
-    # Windows' own Restart Manager answers. Empty when it finds no one.
+    # Windows' own Restart Manager answers. Empty when it finds no one else: setup
+    # stops what runs from Uoink's own Python.
     $source = @'
 using System;
 using System.Collections.Generic;
@@ -120,7 +138,7 @@ public static class UoinkFileHolders {
     [DllImport("rstrtmgr.dll")]
     static extern int RmGetList(uint session, out uint needed, ref uint count,
         [In, Out] ProcessInfo[] list, ref uint reasons);
-    public static string[] Find(string path) {
+    public static string[] Find(string path, string ownFolder) {
         var names = new List<string>();
         uint session;
         if (RmStartSession(out session, 0, new StringBuilder(64)) != 0) return names.ToArray();
@@ -129,34 +147,171 @@ public static class UoinkFileHolders {
             uint needed, count = 32, reasons = 0;
             var list = new ProcessInfo[count];
             if (RmGetList(session, out needed, ref count, list, ref reasons) != 0) return names.ToArray();
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < count; i++) {
+                string program = "";
+                try { program = System.Diagnostics.Process.GetProcessById(list[i].Process.Pid).MainModule.FileName; } catch { }
+                if (program.StartsWith(ownFolder, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!string.IsNullOrEmpty(list[i].AppName) && !names.Contains(list[i].AppName)) names.Add(list[i].AppName);
+            }
         } finally { RmEndSession(session); }
         return names.ToArray();
     }
 }
 '@
+    if (-not ('UoinkFileHolders' -as [type])) { Add-Type -TypeDefinition $source -ErrorAction Stop }
+    return @([UoinkFileHolders]::Find($path, (Join-Path $InstallDir 'python') + '\') | Select-Object -First 4)
+}
+
+function Get-InstalledNames {
+    # Inno's uninstall log names every file each setup run installed. Only the last
+    # run counts: it is the installed version. The log is a 448-byte header, then
+    # blocks (size, ~size, crc32, data), then records (type, extra, size, data).
+    $source = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+public static class UoinkInstallLog {
+    static uint[] table;
+    static uint Crc(byte[] data, int count) {
+        if (table == null) {
+            table = new uint[256];
+            for (uint n = 0; n < 256; n++) {
+                uint c = n;
+                for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                table[n] = c;
+            }
+        }
+        uint crc = 0xFFFFFFFFu;
+        for (int i = 0; i < count; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+        return ~crc;
+    }
+    static void Need(bool good) { if (!good) throw new InvalidDataException("damaged uninstall log"); }
+    static string First(byte[] d) {
+        if (d.Length < 1) return "";
+        if (d[0] == 0xFE) {
+            Need(d.Length >= 5);
+            int n = BitConverter.ToInt32(d, 1);
+            Need(n > -200000 && n < 200000 && 5 + Math.Abs(n) <= d.Length);
+            return n < 0 ? Encoding.Unicode.GetString(d, 5, -n) : Encoding.Default.GetString(d, 5, n);
+        }
+        if (d[0] < 0xFD) { Need(1 + d[0] <= d.Length); return Encoding.Default.GetString(d, 1, d[0]); }
+        return "";
+    }
+    public static bool Read(string path, string appId, string root, HashSet<string> names) {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20))
+        using (var reader = new BinaryReader(file)) {
+            byte[] head = reader.ReadBytes(448);
+            Need(head.Length == 448);
+            Need(BitConverter.ToUInt32(head, 444) == Crc(head, 444));
+            if (Encoding.ASCII.GetString(head, 64, 128).TrimEnd('\0') != appId) return false;
+            int records = BitConverter.ToInt32(head, 324);
+            uint end = BitConverter.ToUInt32(head, 328);
+            Need(end == file.Length);
+            var last = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pending = new MemoryStream();
+            var block = new byte[65536];
+            byte[] rest = new byte[0];
+            int seen = 0;
+            while (file.Position < end) {
+                int size = reader.ReadInt32(), inverse = reader.ReadInt32();
+                uint crc = reader.ReadUInt32();
+                Need(size == ~inverse && size > 0 && size <= block.Length && reader.Read(block, 0, size) == size && Crc(block, size) == crc);
+                var data = new byte[rest.Length + size];
+                Buffer.BlockCopy(rest, 0, data, 0, rest.Length);
+                Buffer.BlockCopy(block, 0, data, rest.Length, size);
+                int at = 0;
+                while (data.Length - at >= 10) {
+                    int kind = BitConverter.ToUInt16(data, at), length = BitConverter.ToInt32(data, at + 6);
+                    Need(length >= 0 && length < 1 << 28);
+                    if (data.Length - at - 10 < length) break;
+                    seen++;
+                    if (kind == 0x10) last.Clear();
+                    if (kind == 0x82) {
+                        var body = new byte[length];
+                        Buffer.BlockCopy(data, at + 10, body, 0, length);
+                        string name = First(body);
+                        if (name.StartsWith(root, StringComparison.OrdinalIgnoreCase)) last.Add(name.Substring(root.Length));
+                    }
+                    at += 10 + length;
+                }
+                rest = new byte[data.Length - at];
+                Buffer.BlockCopy(data, at, rest, 0, rest.Length);
+            }
+            Need(rest.Length == 0 && seen == records);
+            names.UnionWith(last);
+            return true;
+        }
+    }
+}
+'@
     Add-Type -TypeDefinition $source -ErrorAction Stop
-    return @([UoinkFileHolders]::Find($path) | Select-Object -First 4)
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $root = (Get-Item -LiteralPath $InstallDir).FullName.TrimEnd('\') + '\'
+    $logs = @()
+    foreach ($log in Get-ChildItem -LiteralPath $InstallDir -Filter 'unins???.dat' -File) {
+        if ([UoinkInstallLog]::Read($log.FullName, $InstalledNames, $root, $names)) { $logs += '*' + $log.Name }
+    }
+    # "*" marks the logs themselves.
+    return @($logs) + @($names | Sort-Object)
+}
+
+if ($InstalledNames) {
+    try {
+        $lines = Get-InstalledNames
+        Write-CheckedList $OutFile $lines
+        Write-PrepLog ("Inno's log names {0} installed files" -f $lines.Count)
+        exit 0
+    } catch {
+        Write-PrepLog ("could not read Inno's log: {0}" -f $_.Exception.Message)
+        exit 1
+    }
+}
+
+if ($ProbeOnly) {
+    # A busy helper can miss one quick look.
+    for ($i = 0; $i -lt 3; $i++) { if (Test-Port5179Bound) { exit 10 } }
+    exit 0
 }
 
 if ($HoldersOf) {
+    # -HoldersOf is a file with one path per line. Answers with the first path that a
+    # program other than Uoink's own has open, and who that is.
     try {
-        $names = (Get-FileHolderNames $HoldersOf) -join ' and '
-        [System.IO.File]::WriteAllText($OutFile, $names, (New-Object System.Text.UTF8Encoding $false))
-        Write-PrepLog ("could not move {0} -- held by: {1}" -f $HoldersOf, $names)
+        $answer = ''
+        foreach ($path in ([System.IO.File]::ReadAllLines($HoldersOf) | Where-Object { $_ } | Select-Object -First 40)) {
+            $names = (Get-FileHolderNames $path) -join ' and '
+            if ($names) { $answer = $path + "`r`n" + $names; break }
+        }
+        [System.IO.File]::WriteAllText($OutFile, $answer, (New-Object System.Text.UTF8Encoding $false))
+        Write-PrepLog ("files that cannot be moved are held by: {0}" -f $answer)
         exit 0
     } catch {
-        Write-PrepLog ("could not look up who holds {0}: {1}" -f $HoldersOf, $_.Exception.Message)
+        Write-PrepLog ("could not look up who holds a file: {0}" -f $_.Exception.Message)
         exit 1
     }
+}
+
+if ($StopLock) {
+    $held = $null
+    for ($i = 0; $i -lt 60 -and -not $held; $i++) {
+        try { $held = [System.IO.File]::Open($StopLock, 'OpenOrCreate', 'ReadWrite', 'None') } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $held) { Write-PrepLog 'another setup is stopping or restoring Uoink'; exit 1 }
+    # Setup renames the record before it starts the old helper again.
+    try { $mine = [System.IO.File]::ReadAllLines($Record) -contains ('id=' + $UpdateId) } catch { $mine = $false }
+    if (-not $mine) { Write-PrepLog 'this update is over -- stopping nothing'; exit 1 }
 }
 
 if ($SweepOnly) {
     Write-PrepLog 'python.exe moved away -- stopping any Uoink python started since'
     # Windows still reports the path they were started from.
-    Stop-InstalledPython @(Join-Path $InstallDir 'python')
-    exit 0
+    for ($i = 0; $i -lt 20; $i++) {
+        if (-not (Stop-InstalledPython @(Join-Path $InstallDir 'python'))) { exit 0 }
+        Start-Sleep -Milliseconds 250
+    }
+    Write-PrepLog 'a Uoink python would not stop'
+    exit 1
 }
 
 $stopPath = Join-Path $env:LOCALAPPDATA 'Uoink\helper-stop.json'
@@ -182,18 +337,6 @@ Write-PrepLog '==== upgrade prep start ===='
 Write-PrepLog ("LOCALAPPDATA={0}" -f $env:LOCALAPPDATA)
 $portStart = Test-Port5179Bound
 Write-PrepLog ("port 5179 bound at start? {0}" -f $portStart)
-# Written before the helper stops: setup also reads it to start the old helper
-# again when the update fails, or on its next run if it was ended.
-if ($portStart -and $RestartMarker) {
-    try {
-        [System.IO.File]::WriteAllText($RestartMarker, 'restart')
-        Write-PrepLog 'helper was running before the upgrade -- setup will start it again'
-    } catch {
-        Write-PrepLog ("could not write the restart marker: {0}" -f $_.Exception.Message)
-        # A first install has no folder yet and starts its helper anyway.
-        if (Test-Path -LiteralPath $InstallDir) { exit 1 }
-    }
-}
 
 # ---- Step 1: graceful POST /helper/quit ----------------------------------
 # Token lives at <install>\token.txt. We try the Uoink path first, then the
@@ -242,16 +385,11 @@ Write-PrepLog ("port 5179 free after graceful wait? {0}" -f $freed)
 # Do this even when the HTTP port is already free: GUI subprocesses such as
 # uoink_splash.py can hold pywebview DLLs open without binding 5179, causing
 # Inno to abort while replacing site-packages files.
-if (-not $freed) {
-    Write-PrepLog 'port still bound -- escalating to Stop-Process under Yoink/Uoink roots'
-} else {
-    Write-PrepLog 'port is free -- still stopping Yoink/Uoink python processes to unlock GUI DLLs'
-}
-Stop-InstalledPython @(
+[void](Stop-InstalledPython @(
     $InstallDir,
     (Join-Path $env:LOCALAPPDATA 'Uoink'),
     (Join-Path $env:LOCALAPPDATA 'Yoink')
-)
+))
 $freedAfterKill = Wait-PortFree 2
 Write-PrepLog ("port 5179 free after Stop-Process wait? {0}" -f $freedAfterKill)
 if (-not $freedAfterKill) {
@@ -270,6 +408,14 @@ if ((-not $userStopped) -and (Test-Path -LiteralPath $stopPath)) {
         Write-PrepLog 'marked helper-stop.json as an upgrade stop'
     } catch {
         Write-PrepLog ("could not mark helper-stop.json as an upgrade stop: {0}" -f $_.Exception.Message)
+    }
+}
+if ($portStart -and $RestartMarker) {
+    try {
+        [System.IO.File]::WriteAllText($RestartMarker, 'restart')
+        Write-PrepLog 'helper was running before the upgrade -- setup will start it again'
+    } catch {
+        Write-PrepLog ("could not write the restart marker: {0}" -f $_.Exception.Message)
     }
 }
 

@@ -132,8 +132,8 @@ def test_windows_build_stages_installs_and_checks_the_model():
     assert ('Source: "staging\\models\\embed-bundled\\*"; DestDir: "{code:ProgramDir}\\models\\embed-bundled"; '
             'Flags: recursesubdirs ignoreversion createallsubdirs') in iss
     assert 'Source: "staging\\third-party-notices\\potion-base-8m-NOTICE.md"' in iss
-    install_delete = iss.split("\n[InstallDelete]\n", 1)[1].split("\n[", 1)[0]
-    assert 'Type: filesandordirs; Name: "{app}\\models\\embed-bundled"' in install_delete
+    # An update takes the files of the previous revision away: test_update_swap.py.
+    assert "'models\\embed-bundled\\'" in iss.split("function BundledModelFile", 1)[1].split("\nend;", 1)[0]
     verify = (ROOT / "installer/verify_install.ps1").read_text(encoding="utf-8")
     assert "'models\\embed-bundled\\potion-base-8m\\model.safetensors'" in verify
 

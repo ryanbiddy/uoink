@@ -53,6 +53,9 @@ OutputDir=..\build
 OutputBaseFilename=Uoink-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
+; Logs of versions up to 3.22.0 delete whole folders and topics.json. The first update
+; replaces such a log. From then on setup's own list says what uninstall removes.
+UninstallLogMode=overwrite
 ; Modern Windows 11 look that follows the system light/dark setting. The canvas
 ; matches the uoink.app download page: cream #FFF4EC in light mode, the app
 ; icon's warm ink #15110D in dark mode. No bevel lines, no gray button band.
@@ -281,7 +284,8 @@ Source: "staging\uoink_reliability.py"; DestDir: "{code:ProgramDir}"; Flags: ign
 Source: "staging\yoink_mcp.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 Source: "staging\requirements.txt"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 Source: "staging\yt_extract.py"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
-Source: "staging\topics.json"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
+; Settings edits this one, so setup only ever adds it.
+Source: "staging\topics.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "staging\helper\*"; DestDir: "{code:ProgramDir}\helper"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; Sprint 21: uoink_core/ package (modules split out of server.py). server.py
 ; imports it at module top -- must ship or the helper crashes before binding.
@@ -314,10 +318,10 @@ Source: "staging\defaults\*"; DestDir: "{code:ProgramDir}\defaults"; Flags: recu
 ; 3.12: the default transcription model ships with the app, so a fresh install
 ; transcribes caption-less videos with no download step. build.ps1 stages it
 ; from scripts\whisper_model_pin.json (pinned revision, SHA-256 per file).
-; [InstallDelete] below clears the previous version's copy first.
+; An update takes the files of the previous version's copy away.
 Source: "staging\models\whisper-bundled\*"; DestDir: "{code:ProgramDir}\models\whisper-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
 ; 3.18: the static text-embedding model for shelf suggestions, staged from
-; scripts\embed_model_pin.json the same way. [InstallDelete] clears it first.
+; scripts\embed_model_pin.json the same way.
 Source: "staging\models\embed-bundled\*"; DestDir: "{code:ProgramDir}\models\embed-bundled"; Flags: recursesubdirs ignoreversion createallsubdirs
 Source: "staging\stop-server.bat"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 Source: "staging\stop-server.ps1"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
@@ -328,6 +332,8 @@ Source: "staging\uoink.ico"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 ; ExtractTemporaryFile() drops it into {tmp} during PrepareToInstall, runs
 ; it once, and the wizard's normal {tmp} cleanup deletes it after.
 Source: "staging\upgrade_prep.ps1"; Flags: dontcopy
+; Every file here with its size, written by write_payload.py.
+Source: "staging\payload.txt"; Flags: dontcopy
 
 ; VERSION is read by server.py at import (_read_version). build.ps1 stages it
 ; but the installer must also copy it into {app}, or the helper crashes on a
@@ -454,27 +460,17 @@ Filename: "{app}\python\python.exe"; \
   RunOnceId: "StopIsolatedUoink"; \
   Check: IsolatedInstall
 
-[InstallDelete]
-; Replace, never merge, the bundled model: a release that pins another
-; revision or size must not leave the old files beside the new ones.
-; An update replaces both folders whole, after the copy, so it must keep them here.
-Type: filesandordirs; Name: "{app}\models\whisper-bundled"; Check: not HasInstalledVersion
-Type: filesandordirs; Name: "{app}\models\embed-bundled"; Check: not HasInstalledVersion
-
 [UninstallDelete]
 Type: files; Name: "{localappdata}\Uoink\setup-status.json"; Check: not IsolatedInstall
 Type: files; Name: "{localappdata}\Uoink\setup-status.lock"; Check: not IsolatedInstall
 Type: files; Name: "{localappdata}\Uoink\.setup-complete"; Check: not IsolatedInstall
 Type: files; Name: "{localappdata}\Uoink\.first-run-done"; Check: not IsolatedInstall
 Type: files; Name: "{localappdata}\Uoink\.extension-loaded"; Check: not IsolatedInstall
-; Pip and the running Python create files we didn't ship (.pyc caches, the
-; PID file, the live log). Sweep the whole install dir on uninstall.
+; Files the running helper makes. No folders here: people keep files of their own in
+; them. RemoveInstalledFiles takes the caches Python made for our modules.
 Type: files; Name: "{app}\server.log"
 Type: files; Name: "{app}\server.pid"
 Type: files; Name: "{app}\isolated-install.json"
-Type: filesandordirs; Name: "{app}\python\Lib\site-packages\__pycache__"
-Type: filesandordirs; Name: "{app}\python\Lib\site-packages"
-Type: filesandordirs; Name: "{app}\python\__pycache__"
 
 [Code]
 { Wizard look: a modern one-click installer, built on Inno's own pages.
@@ -520,9 +516,15 @@ var
   UpdateFailure: String;
   UpdateLock: TFileStream;
   UpdateLockPath: String;
-  JournalFailed: Boolean;
+  StopLock: TFileStream;
+  UninstallLogs: array of Integer;
+  Payload, PayloadNames: TStringList;
+  AppRoot: String;
+  UpdateId: String;
+  RestartWanted: Boolean;       { the helper ran before an update stopped it }
   BlockedPath: String;
   MoveRetriesLeft: Integer;
+  ExitCode: Integer;
 
 function IsolatedCmdToken(const Param: String; var Name, Value: String; var HasValue: Boolean): Boolean;
 var
@@ -1766,6 +1768,8 @@ begin
       mbInformation, MB_OK, IDOK);
 end;
 
+function RepairForUninstall(): Boolean; forward;
+
 function InitializeUninstall(): Boolean;
 var
   AppDir, IsolatedFlag, PersistedProfile, PersistedPort, PersistedAppDir: String;
@@ -1782,7 +1786,8 @@ begin
   if (CompareText(Trim(IsolatedFlag), '1') <> 0) and (not MarkerExists) then
   begin
     (* Read-only preflight. Declining confirmation must leave startup intact. *)
-    Result := UnregisterHelperRecovery(True);
+    if UnregisterHelperRecovery(True) then
+      Result := RepairForUninstall();
     Exit;
   end;
 
@@ -1830,6 +1835,9 @@ begin
     Exit;
   end;
 
+  if not RepairForUninstall() then
+    Exit;
+
   if not IsolatedOwnedStop(AppDir) then
   begin
     IsolatedUninstallAbort('isolated-stop-failed: owned isolated stop failed or returned nonzero; refusing deletion');
@@ -1848,318 +1856,580 @@ end;
 
    1. [Files] copies the new version to {app}\.new-version. The installed
       version is untouched and keeps running, whatever stops the copy.
-   2. After the last file, SwapInNewVersion stops the helper, renames each
-      installed program file or folder into {app}\.old-version and renames its new
-      one into place. Windows allows a rename while a program runs from the file
-      or has it loaded. python.exe goes first, then setup stops what still runs.
-   3. {app}\.update-journal records each rename before it happens. Undoing them in
-      reverse restores the old version. Deleting the journal is the commit. If it
-      exists when setup starts, an update was cut off during the swap and is undone.
+   2. After the last file, setup checks the copy, looks for a program that is in
+      the way, and writes {app}\.update-journal: every file that will move. Only
+      then does it stop the helper.
+   3. Each old file moves to {app}\.old-version\<n>, each new file to its place.
+      Windows allows a rename while a program runs from the file or has it loaded.
+      Files that start Uoink leave first and come back last.
+   4. Renaming the journal to .update-finished is the commit. Until then, any stop
+      is undone, by this run or by the next one. After it, any stop is completed.
 
-   {app} is also the data folder. Only names found in .new-version ever move. *)
+   {app} is also the data folder, so files move one at a time, by name, and folders
+   never do. Setup's own files are the ones the last install put there: its
+   .installed-files list, or Inno's uninstall log for older versions. A file that
+   is not on it but has the name of a new one belongs to a person. It moves to
+   {app}\kept-files\<n> and nothing ever deletes it. So where a file lies always
+   says whose it is, even if setup is ended half way.
+
+   A journal line is a kind and a name: "=" replaces one of setup's files, "K" one
+   that is not, "+" is a new name and "-" goes away. "|" adds the new file's size and
+   time, which a rename keeps and which tell it from any other file. *)
+const
+  JOURNAL = '.update-journal';       { the swap has begun }
+  UNDOING = '.update-undo';          { it is being undone, and may not stop anything any more }
+  FINISHED = '.update-finished';     { the new version is in place }
+  RESTORED = 0;
+  FILES_MISSING = 1;                 { neither copy of an old file exists any more }
+  FILES_STUCK = 2;                   { run setup again when no program uses them }
+  JOURNAL_DAMAGED = 3;
+
+procedure StartInstalledHelper(); forward;
+
 function AppPath(const Name: String): String;
 begin
-  Result := ExpandConstant('{app}\') + Name;
-end;
-
-function HasInstalledVersion(): Boolean;
-begin
-  Result := UpdatingInstall;
+  if AppRoot = '' then
+    Result := ExpandConstant('{app}\') + Name
+  else
+    Result := AppRoot + Name;
 end;
 
 function ProgramDir(Param: String): String;
 begin
   if UpdatingInstall then
-    Result := AppPath('.new-version')
+    Result := ExpandConstant('{app}\.new-version')
   else
     Result := ExpandConstant('{app}');
-end;
-
-function PathExists(const Path: String): Boolean;
-begin
-  Result := FileExists(Path) or DirExists(Path);
-end;
-
-function ListFolder(const Folder: String): TStringList;
-var
-  FindRec: TFindRec;
-begin
-  Result := TStringList.Create;
-  if FindFirst(Folder + '\*', FindRec) then
-  try
-    repeat
-      if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
-        Result.Add(FindRec.Name);
-    until not FindNext(FindRec);
-  finally
-    FindClose(FindRec);
-  end;
 end;
 
 function FlushFileBuffers(Handle: Integer): Integer;
 external 'FlushFileBuffers@kernel32.dll stdcall';
 
-{ The journal only ever grows, so stopping setup or losing power can damage its
-  last line at most. "Source|Dest" is a rename about to happen, "<" takes back
-  the last one that still counts, and a line ending in "*" was cut off. }
-function AddToJournal(const Line: String): Boolean;
+function MoveFileEx(Source, Dest: String; Flags: Integer): Boolean;
+external 'MoveFileExW@kernel32.dll stdcall';
+
+type
+  TWindowsMessage = record
+    Window, Kind, WParam, LParam, Time, X, Y: Integer;
+  end;
+
+function PeekMessage(var Found: TWindowsMessage; Window, First, Last, Remove: Integer): Integer;
+external 'PeekMessageW@user32.dll stdcall';
+
+{ Windows calls a window that does not look for messages for 5 seconds "not responding". }
+procedure StillAlive(Step: Integer);
 var
+  Found: TWindowsMessage;
+begin
+  if Step mod 200 = 0 then
+    PeekMessage(Found, 0, 0, 0, 0);
+end;
+
+{ Text files setup relies on end in a line with the hash of everything before it. }
+function ReadCheckedFile(const Path: String; Lines: TStringList): Boolean;
+var
+  Saved, Body, Last: AnsiString;
+  I: Integer;
+begin
+  Lines.Clear;
+  Result := LoadStringFromFile(Path, Saved);
+  if not Result then
+    Exit;
+  I := Length(Saved) - 2;
+  while (I > 0) and (Saved[I] <> #10) do
+    I := I - 1;
+  Body := Copy(Saved, 1, I);
+  Last := Copy(Saved, I + 1, Length(Saved));
+  Result := Last = 'end ' + GetSHA256OfString(Body) + #13#10;
+  if Result then
+    Lines.Text := Utf8Decode(Body)
+  else
+    Log('Update: ' + Path + ' is damaged');
+end;
+
+{ False when the file is not on disk in full. }
+function WriteCheckedFile(const Path: String; Lines: TStringList): Boolean;
+var
+  Body: AnsiString;
+  Back: TStringList;
   Handle: Integer;
 begin
-  Result := SaveStringToFile(AppPath('.update-journal'), Utf8Encode(Line) + #13#10, True);
-  if not Result then
+  Body := Utf8Encode(Lines.Text);
+  Result := SaveStringToFile(Path + '.tmp', Body + 'end ' + GetSHA256OfString(Body) + #13#10, False);
+  if Result then
   begin
-    JournalFailed := True;
-    Exit;
-  end;
-  { On disk before the rename: GENERIC_WRITE, shared, open existing. }
-  Handle := IsolatedWinCreateFile(AppPath('.update-journal'), $40000000, 7, 0, 3, 0, 0);
-  if Handle <> -1 then
-  begin
-    FlushFileBuffers(Handle);
-    IsolatedWinCloseHandle(Handle);
-  end;
-end;
-
-{ The renames to undo, oldest first. }
-function ReadJournal(Steps: TStringList): Boolean;
-var
-  Saved: AnsiString;
-  Lines: TStringList;
-  I: Integer;
-begin
-  Result := LoadStringFromFile(AppPath('.update-journal'), Saved);
-  if not Result then
-    Exit;
-  if (Length(Saved) > 0) and (Saved[Length(Saved)] <> #10) then
-  begin
-    Result := AddToJournal('*');
-    Saved := Saved + '*';
-  end;
-  Lines := TStringList.Create;
-  Lines.Text := Utf8Decode(Saved);
-  for I := 0 to Lines.Count - 1 do
-    if Lines[I] = '<' then
+    Handle := IsolatedWinCreateFile(Path + '.tmp', $40000000, 7, 0, 3, 0, 0);  { GENERIC_WRITE, open existing }
+    Result := Handle <> -1;
+    if Result then
     begin
-      if Steps.Count > 0 then
-        Steps.Delete(Steps.Count - 1);
-    end
-    else if (Pos('|', Lines[I]) > 1) and (Lines[I][Length(Lines[I])] <> '*') then
-      Steps.Add(Lines[I]);
-  Lines.Free;
+      Result := FlushFileBuffers(Handle) <> 0;
+      IsolatedWinCloseHandle(Handle);
+    end;
+  end;
+  if Result then
+  begin
+    Back := TStringList.Create;
+    Result := ReadCheckedFile(Path + '.tmp', Back) and (Back.Text = Lines.Text);
+    Back.Free;
+  end;
+  Result := Result and MoveFileEx(Path + '.tmp', Path, 9);  { replace it, and wait for the disk }
+  if not Result then
+  begin
+    DeleteFile(Path + '.tmp');
+    Log('Update: could not write ' + Path);
+  end;
 end;
 
-{ Rename, waiting while a program has the file open without sharing. One update
-  waits 15 seconds in total. }
-function RenameWithRetry(const Source, Dest: String; Tries: Integer): Boolean;
+{ Names in lists are relative to the install folder and stay inside it. }
+function PlainName(const Name: String): Boolean;
 begin
-  Result := RenameFile(Source, Dest);
-  while (not Result) and (Tries > 0) and (MoveRetriesLeft > 0) do
+  Result := (Name <> '') and (Copy(Name, 1, 1) <> '\') and (Pos(':', Name) = 0) and (Pos('/', Name) = 0) and
+    (Pos('..\', Name) = 0) and (CompareText(Name, 'topics.json') <> 0);
+end;
+
+function BeforeBar(const Line: String): String;
+begin
+  Result := Line;
+  if Pos('|', Line) > 0 then
+    Result := Copy(Line, 1, Pos('|', Line) - 1);
+end;
+
+function AfterBar(const Line: String): String;
+begin
+  Result := '';
+  if Pos('|', Line) > 0 then
+    Result := Copy(Line, Pos('|', Line) + 1, Length(Line));
+end;
+
+{ The parts of a journal line. }
+function LineKind(const Line: String): String;
+begin
+  Result := Copy(Line, 1, 1);
+end;
+
+function LineName(const Line: String): String;
+begin
+  Result := BeforeBar(Copy(Line, 2, Length(Line)));
+end;
+
+function ParentFolder(const Name: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(ExtractFilePath(Name));
+end;
+
+{ Size and time. Empty when it is not a file. }
+function FileIdentity(const Path: String): String;
+var
+  Found: TFindRec;
+  Size: Int64;
+begin
+  Result := '';
+  if FindFirst(Path, Found) then
   begin
-    Tries := Tries - 1;
+    if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+    begin
+      Size := Found.SizeHigh;
+      Size := Size * 65536 * 65536 + Found.SizeLow;
+      Result := IntToStr(Size) + ',' + IntToStr(Found.LastWriteTime.dwHighDateTime) + ',' +
+        IntToStr(Found.LastWriteTime.dwLowDateTime);
+    end;
+    FindClose(Found);
+  end;
+end;
+
+{ A link in a program folder would lead setup to somebody else's files. }
+function IsLink(const Folder: String): Boolean;
+var
+  Attributes: Integer;
+begin
+  Attributes := IsolatedWinGetFileAttributes(Folder);
+  Result := (Attributes <> -1) and ((Attributes and $400) <> 0);
+end;
+
+{ True when the folder and those above it, up to the install folder, are no links. }
+function PlainFolder(Name: String): Boolean;
+begin
+  Result := True;
+  while Result and (Name <> '') do
+  begin
+    Result := not IsLink(AppPath(Name));
+    Name := ParentFolder(Name);
+  end;
+end;
+
+procedure RemoveEmptyFolders(Name: String);
+begin
+  while (Name <> '') and RemoveDir(AppPath(Name)) do
+    Name := ParentFolder(Name);
+end;
+
+{ Rename, waiting while a program has the file open without sharing. One swap or
+  undo waits 15 seconds in total. Never replaces a file. }
+function MoveFile(const Source, Dest: String): Boolean;
+begin
+  ForceDirectories(ExtractFileDir(AppPath(Dest)));
+  Result := RenameFile(AppPath(Source), AppPath(Dest));
+  while (not Result) and (MoveRetriesLeft > 0) do
+  begin
     MoveRetriesLeft := MoveRetriesLeft - 1;
     Sleep(250);
-    Result := RenameFile(Source, Dest);
+    Result := RenameFile(AppPath(Source), AppPath(Dest));
   end;
-end;
-
-{ One rename, written to the journal before it happens. Names are relative to
-  the install folder. }
-function SwapStep(const Source, Dest: String; Tries: Integer): Boolean;
-begin
-  Result := AddToJournal(Source + '|' + Dest);
-  if Result then
+  if not Result then
   begin
-    Result := RenameWithRetry(AppPath(Source), AppPath(Dest), Tries);
-    if not Result then
-      AddToJournal('<');
-  end;
-end;
-
-{ Windows refuses to rename a folder that is a program's current folder or has
-  an open file inside. Its contents then move one by one. }
-function MoveItem(const Source, Dest: String): Boolean;
-var
-  Names: TStringList;
-  I: Integer;
-begin
-  Result := True;
-  ForceDirectories(ExtractFileDir(AppPath(Dest)));
-  if DirExists(AppPath(Source)) then
-  begin
-    RemoveDir(AppPath(Dest));  { an empty folder some program still sits in }
-    if not DirExists(AppPath(Dest)) then
-      if SwapStep(Source, Dest, 4) then
-        Exit;
-    if JournalFailed then
-    begin
-      Result := False;
-      Exit;
-    end;
-    ForceDirectories(AppPath(Dest));
-    Names := ListFolder(AppPath(Source));
-    try
-      for I := 0 to Names.Count - 1 do
-        if Result then
-          Result := MoveItem(Source + '\' + Names[I], Dest + '\' + Names[I]);
-    finally
-      Names.Free;
-    end;
-    RemoveDir(AppPath(Source));
-  end
-  else if FileExists(AppPath(Source)) then
-  begin
-    Result := SwapStep(Source, Dest, MoveRetriesLeft);
-    if not (Result or JournalFailed) then
-    begin
+    if BlockedPath = '' then
       BlockedPath := AppPath(Source);
-      Log('Update: could not move ' + BlockedPath);
-    end;
+    Log('Update: could not move ' + AppPath(Source));
   end;
 end;
 
-{ Restore the version from before the swap. Each undone rename leaves the journal
-  at once, so a second run after a stop never takes a restored file for a new one. }
-function UndoSwap(): Boolean;
+{ For a file that is not one setup knows. }
+function KeepFile(const Name, Number: String): Boolean;
 var
-  Steps: TStringList;
-  I, Bar: Integer;
-  Source, Dest, Folder: String;
+  Dest: String;
+begin
+  Dest := 'kept-files\' + Number + '\' + Name;
+  while FileExists(AppPath(Dest)) do
+    Dest := Dest + '~';
+  Result := MoveFile(Name, Dest);
+  if Result then
+    Log('Update: kept ' + AppPath(Dest));
+end;
+
+{ These can start Uoink's code. Two of them fall back to another Python. }
+function StartsUoink(const Name: String): Boolean;
+begin
+  Result := (CompareText(Name, 'python\python.exe') = 0) or (CompareText(Name, 'python\pythonw.exe') = 0) or
+    (CompareText(Name, 'uoink.cmd') = 0) or (CompareText(Name, 'cli\uoink') = 0);
+end;
+
+function BackupOf(const Kind, Name, Number: String): String;
+begin
+  if Kind = 'K' then
+    Result := 'kept-files\' + Number + '\' + Name
+  else
+    Result := '.old-version\' + Number + '\' + Name;
+end;
+
+function JournalValue(Lines: TStringList; const Name: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to 4 do
+    if (I < Lines.Count) and (Pos(Name + '=', Lines[I]) = 1) then
+      Result := Copy(Lines[I], Length(Name) + 2, Length(Lines[I]));
+end;
+
+{ The first 5 lines are the format, id, restart, number and "files". }
+function ReadJournal(const Name: String; Lines: TStringList): Boolean;
+var
+  I: Integer;
+begin
+  Result := ReadCheckedFile(AppPath(Name), Lines) and (Lines.Count >= 5);
+  if Result then
+    Result := (Lines[0] = 'uoink-update 1') and (Lines[4] = 'files') and
+      (StrToIntDef(JournalValue(Lines, 'number'), 0) > 0);
+  for I := 5 to Lines.Count - 1 do
+    if Result then
+      Result := (Lines[I] <> '') and (Pos(LineKind(Lines[I]), '=K+-') > 0) and PlainName(LineName(Lines[I]));
+end;
+
+{ The new file leaves the place of an old one. Never into staging: Inno's rollback
+  empties that. }
+function UndoNewFile(const Name, Number: String): Boolean;
+var
+  Dest: String;
+begin
+  Dest := '.old-version\' + Number + '\.undone\' + Name;
+  while FileExists(AppPath(Dest)) do
+    Dest := Dest + '~';
+  Result := MoveFile(Name, Dest);
+end;
+
+{ Reads only what lies where, so it can be stopped and run again at any point. }
+function UndoLine(const Line, Number: String): Integer;
+var
+  Kind, Name, Backup, Expected, Installed: String;
+begin
+  Result := RESTORED;
+  Kind := LineKind(Line);
+  Name := LineName(Line);
+  Expected := AfterBar(Line);
+  Backup := BackupOf(Kind, Name, Number);
+  if StartsUoink(Name) and (Expected <> '') and (FileIdentity(AppPath(Name + '.new')) = Expected) then
+    if not UndoNewFile(Name + '.new', Number) then
+      Result := FILES_STUCK;
+  if Kind = '+' then
+  begin
+    if FileIdentity(AppPath(Name)) = Expected then
+      if not UndoNewFile(Name, Number) then
+        Result := FILES_STUCK;
+    Exit;
+  end;
+  if not FileExists(AppPath(Backup)) then
+  begin
+    { No backup copy: the installed file is still, or again, the old one. }
+    if not FileExists(AppPath(Name)) then
+    begin
+      Log('Update: nothing left to restore ' + Name);
+      Result := FILES_MISSING;
+    end;
+    Exit;
+  end;
+  Installed := FileIdentity(AppPath(Name));
+  if Installed <> '' then
+  begin
+    if (Kind <> '-') and (Installed = Expected) then
+    begin
+      if not UndoNewFile(Name, Number) then
+        Result := FILES_STUCK;
+    end
+    else if not KeepFile(Name, Number) then
+      Result := FILES_STUCK;
+  end;
+  if Result = RESTORED then
+  begin
+    if not MoveFile(Backup, Name) then
+      Result := FILES_STUCK
+    else if Kind = 'K' then
+      RemoveEmptyFolders(ParentFolder(Backup));
+  end;
+end;
+
+{ Files that start Uoink come back only when everything they need did. }
+function UndoSwap(Lines: TStringList): Integer;
+var
+  I, Pass, One: Integer;
+  Number: String;
+begin
+  Result := RESTORED;
+  Number := JournalValue(Lines, 'number');
+  MoveRetriesLeft := 60;
+  for Pass := 1 to 2 do
+    if (Pass = 1) or (Result <> FILES_STUCK) then
+      for I := 5 to Lines.Count - 1 do
+      begin
+        StillAlive(I);
+        if StartsUoink(LineName(Lines[I])) = (Pass = 2) then
+        begin
+          One := UndoLine(Lines[I], Number);
+          if One > Result then
+            Result := One;
+        end;
+      end;
+end;
+
+{ After the commit. Running it again completes what is left. }
+function FinishSwap(Lines: TStringList): Boolean;
+var
+  I: Integer;
+  Name: String;
 begin
   Result := True;
-  if not FileExists(AppPath('.update-journal')) then
-    Exit;
   MoveRetriesLeft := 60;
-  Steps := TStringList.Create;
-  try
-    Result := ReadJournal(Steps);
-    for I := Steps.Count - 1 downto 0 do
-      if Result then
-      begin
-        Bar := Pos('|', Steps[I]);
-        Source := AppPath(Copy(Steps[I], 1, Bar - 1));
-        Dest := AppPath(Copy(Steps[I], Bar + 1, Length(Steps[I])));
-        { No Dest: this rename never ran, or its undo was not recorded. }
-        if PathExists(Dest) then
-        begin
-          RemoveDir(Source);
-          ForceDirectories(ExtractFileDir(Source));
-          Result := (not PathExists(Source)) and RenameWithRetry(Dest, Source, MoveRetriesLeft);
-          if not Result then
-            Log('Update: could not put back ' + Source);
-          Folder := ExtractFileDir(Dest);
-          while Result and (Length(Folder) > Length(AppPath(''))) and RemoveDir(Folder) do
-            Folder := ExtractFileDir(Folder);
-        end;
-        if Result then
-          Result := AddToJournal('<');
-      end;
-  finally
-    Steps.Free;
-  end;
-  if Result then
-    Result := DeleteFile(AppPath('.update-journal'));
-  if Result then
-    Log('Update: the previous version is back in place');
-end;
-
-{ Someone can keep files of their own in a program folder. Copying over it never
-  removed them, so move them across. python and the bundled models are replaced whole. }
-procedure KeepAddedFiles(const OldFolder, Folder: String);
-var
-  Names: TStringList;
-  I: Integer;
-  Source, Dest: String;
-begin
-  Names := ListFolder(AppPath(OldFolder));
-  for I := 0 to Names.Count - 1 do
+  for I := 5 to Lines.Count - 1 do
   begin
-    Source := OldFolder + '\' + Names[I];
-    Dest := Names[I];
-    if Folder <> '' then
-      Dest := Folder + '\' + Names[I];
-    if (Dest = 'python') or (Dest = 'models') or (Dest = '.started') or (Names[I] = '__pycache__') then
-      Continue;
-    if DirExists(AppPath(Source)) then
-      KeepAddedFiles(Source, Dest)
-    else if not PathExists(AppPath(Dest)) then
-    begin
-      ForceDirectories(ExtractFileDir(AppPath(Dest)));
-      if RenameFile(AppPath(Source), AppPath(Dest)) then
-        Log('Update: kept ' + Dest);
-    end;
+    Name := LineName(Lines[I]);
+    if StartsUoink(Name) and (LineKind(Lines[I]) <> '-') then
+      if FileIdentity(AppPath(Name + '.new')) = AfterBar(Lines[I]) then
+      begin
+        if FileExists(AppPath(Name)) then
+          if not KeepFile(Name, JournalValue(Lines, 'number')) then
+            Result := False;
+        if not MoveFile(Name + '.new', Name) then
+          Result := False;
+      end;
   end;
-  Names.Free;
+  if FileExists(AppPath('.installed-files.new')) then
+    if not MoveFileEx(AppPath('.installed-files.new'), AppPath('.installed-files'), 9) then
+      Result := False;
+  if Result then
+  begin
+    { Only setup's own files are in these two. }
+    DelTree(AppPath('.new-version'), True, True, True);
+    DelTree(AppPath('.old-version'), True, True, True);
+    if DirExists(AppPath('.old-version')) then
+      Log('Update: a program still uses files of the old version. A later update removes them.');
+  end;
 end;
 
-{ False while a program still uses a file in it. }
-function RemoveOldVersions(): Boolean;
+procedure ReleaseStopLock();
+begin
+  if StopLock = nil then
+    Exit;
+  StopLock.Free;
+  StopLock := nil;
+  DeleteFile(AppPath('.update-stopping'));
+end;
+
+{ upgrade_prep.ps1 holds this while it stops programs, even when setup is gone. }
+function TakeStopLock(): Boolean;
 var
-  Names: TStringList;
   I: Integer;
 begin
-  Names := ListFolder(AppPath('.old-version'));
-  for I := 0 to Names.Count - 1 do
-    KeepAddedFiles('.old-version\' + Names[I], '');
-  Names.Free;
-  DelTree(AppPath('.old-version'), True, True, True);
-  Result := not DirExists(AppPath('.old-version'));
+  I := 0;
+  while (StopLock = nil) and (I < 120) do
+  begin
+    try
+      StopLock := TFileStream.Create(AppPath('.update-stopping'), fmCreate);
+    except
+      Sleep(500);
+    end;
+    I := I + 1;
+  end;
+  Result := StopLock <> nil;
 end;
 
-{ Runs upgrade_prep.ps1 in one of its small extra modes. }
-function RunPrepScript(const Params: String): Boolean;
+{ Brings the folder back to one whole version: the old one before the commit, the new
+  one after it. Sets RestartWanted if the helper was running. Only for the setup or
+  uninstaller that holds the update lock. }
+function RecoverUpdate(): Integer;
 var
-  ResultCode: Integer;
+  Lines: TStringList;
 begin
-  Result := False;
+  Result := RESTORED;
+  Lines := TStringList.Create;
   try
-    ExtractTemporaryFile('upgrade_prep.ps1');
-    Result := Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    if FileExists(AppPath(FINISHED)) then
+    begin
+      if not ReadJournal(FINISHED, Lines) then
+        Result := JOURNAL_DAMAGED
+      else
+      begin
+        RestartWanted := RestartWanted or (JournalValue(Lines, 'restart') = '1');
+        if FinishSwap(Lines) then
+          Log('Update: the new version is in place')
+        else
+          Result := FILES_STUCK;
+      end;
+    end
+    else if FileExists(AppPath(JOURNAL)) or FileExists(AppPath(UNDOING)) then
+    begin
+      if not TakeStopLock() then
+      begin
+        Result := FILES_STUCK;
+        Exit;
+      end;
+      { From here on a stop script that is still starting has no permission. }
+      if FileExists(AppPath(JOURNAL)) then
+        if not RenameFile(AppPath(JOURNAL), AppPath(UNDOING)) then
+        begin
+          Result := FILES_STUCK;
+          Exit;
+        end;
+      if not ReadJournal(UNDOING, Lines) then
+        Result := JOURNAL_DAMAGED
+      else
+      begin
+        RestartWanted := RestartWanted or (JournalValue(Lines, 'restart') = '1');
+        Result := UndoSwap(Lines);
+        if Result <> FILES_STUCK then
+        begin
+          Log('Update: the previous version is back in place');
+          DeleteFile(AppPath('.installed-files.new'));
+          DelTree(AppPath('.old-version'), True, True, True);
+        end;
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
+end;
+
+{ Runs upgrade_prep.ps1 in one of its extra modes. -1: it did not run. }
+function RunPrepScript(const Params: String): Integer;
+begin
+  Result := -1;
+  try
+    if not FileExists(ExpandConstant('{tmp}\upgrade_prep.ps1')) then
+      ExtractTemporaryFile('upgrade_prep.ps1');
+    if not Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{tmp}\upgrade_prep.ps1') + '" -InstallDir "' + ExpandConstant('{app}') + '" ' + Params,
-      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Result) then
+      Result := -1;
   except
     Log('Update: could not run upgrade_prep.ps1 ' + Params);
   end;
 end;
 
-{ Isolated setups never stop a process. }
-procedure StopInstalledPython();
+function StopPermission(): String;
 begin
-  if not IsolatedInstall() then
-    RunPrepScript('-SweepOnly');
+  Result := ' -StopLock "' + AppPath('.update-stopping') + '" -Record "' + AppPath(JOURNAL) + '" -UpdateId ' + UpdateId;
 end;
 
-function MergedNames(const Saved: AnsiString; Names: TStringList): AnsiString;
+{ Isolated setups never stop a process. }
+function StopInstalledPython(): Boolean;
+begin
+  Result := IsolatedInstall();
+  if not Result then
+    Result := RunPrepScript('-SweepOnly' + StopPermission()) = 0;
+end;
+
+{ Who, apart from Uoink itself, has one of these files open? Empty: nobody, or unknown. }
+function WhoHolds(Paths: TStringList): String;
 var
-  All: TStringList;
+  Answer: AnsiString;
+begin
+  Result := '';
+  if SaveStringToFile(ExpandConstant('{tmp}\held-files.txt'), Utf8Encode(Paths.Text), False) then
+    if RunPrepScript('-HoldersOf "' + ExpandConstant('{tmp}\held-files.txt') + '" -OutFile "' +
+      ExpandConstant('{tmp}\file-holders.txt') + '"') = 0 then
+      if LoadStringFromFile(ExpandConstant('{tmp}\file-holders.txt'), Answer) then
+        Result := Utf8Decode(Answer);
+  if Pos(#13#10, Result) > 0 then
+  begin
+    BlockedPath := Copy(Result, 1, Pos(#13#10, Result) - 1);
+    Result := Trim(Copy(Result, Pos(#13#10, Result) + 2, Length(Result)));
+  end;
+end;
+
+function BlockedMessage(Who: String): String;
+begin
+  if Who = '' then
+    Who := 'Claude, Codex, Cursor and any other app connected to Uoink';
+  Result := 'Another program is using one of Uoink''s files:' + #13#10 + BlockedPath + #13#10#13#10 +
+    'Close ' + Who + ', then run the update again.';
+end;
+
+procedure ReleaseUninstallLogs();
+var
   I: Integer;
 begin
-  All := TStringList.Create;
-  All.Text := Utf8Decode(Saved);
-  for I := 0 to Names.Count - 1 do
-    if All.IndexOf(Names[I]) < 0 then
-      All.Add(Names[I]);
-  Result := Utf8Encode(All.Text);
-  All.Free;
+  for I := 0 to GetArrayLength(UninstallLogs) - 1 do
+    IsolatedWinCloseHandle(UninstallLogs[I]);
+  SetArrayLength(UninstallLogs, 0);
 end;
 
-function BlockedMessage(): String;
+{ An uninstaller opens its log for itself alone. While setup reads it, none can start. }
+function HoldUninstallLogs(): Boolean;
 var
-  Holders: AnsiString;
-  Output: String;
+  Found: TFindRec;
+  Handle: Integer;
 begin
-  Output := ExpandConstant('{tmp}\file-holders.txt');
-  if RunPrepScript('-HoldersOf "' + BlockedPath + '" -OutFile "' + Output + '"') then
-    LoadStringFromFile(Output, Holders);
-  Result := Trim(Utf8Decode(Holders));
-  if Result = '' then
-    Result := 'Claude, Codex, Cursor and any other app connected to Uoink';
-  Result := 'Another program is using one of Uoink''s files:' + #13#10 + BlockedPath + #13#10#13#10 +
-    'Close ' + Result + ', then run the update again.';
+  Result := True;
+  ReleaseUninstallLogs();
+  if FindFirst(AppPath('unins???.dat'), Found) then
+  try
+    repeat
+      Handle := IsolatedWinCreateFile(AppPath(Found.Name), $80000000, 1, 0, 3, 0, 0);
+      if Handle = -1 then
+        Result := False
+      else
+      begin
+        SetArrayLength(UninstallLogs, GetArrayLength(UninstallLogs) + 1);
+        UninstallLogs[GetArrayLength(UninstallLogs) - 1] := Handle;
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
 end;
 
 procedure ReleaseUpdateLock();
 begin
+  ReleaseStopLock();
+  ReleaseUninstallLogs();
   if UpdateLock = nil then
     Exit;
   UpdateLock.Free;
@@ -2167,41 +2437,112 @@ begin
   DeleteFile(UpdateLockPath);
 end;
 
+{ Windows gives this file to one setup or uninstaller at a time and frees it if that dies. }
+function TakeUpdateLock(): Boolean;
+begin
+  ReleaseUpdateLock();
+  AppRoot := ExpandConstant('{app}\');
+  UpdateLockPath := AppPath('.update-lock');
+  try
+    UpdateLock := TFileStream.Create(UpdateLockPath, fmCreate);
+  except
+    UpdateLock := nil;
+  end;
+  Result := UpdateLock <> nil;
+end;
+
+function RecoveryMessage(State: Integer): String;
+begin
+  if State = JOURNAL_DAMAGED then
+    Result := 'An earlier update was cut off and its record in ' + ExpandConstant('{app}') +
+      ' is damaged. Setup changed nothing. Your library is not affected.'
+  else
+    Result := 'An earlier update was cut off and setup cannot complete the repair while a program uses Uoink''s files. ' +
+      'Restart Windows, then run setup again. Your library is not affected.';
+end;
+
+{ payload.txt: every file this setup installs, and its size. }
+function LoadPayload(): Boolean;
+var
+  I: Integer;
+begin
+  if Payload = nil then
+  begin
+    Payload := TStringList.Create;
+    try
+      ExtractTemporaryFile('payload.txt');
+      ReadCheckedFile(ExpandConstant('{tmp}\payload.txt'), Payload);
+    except
+      Log('Update: could not read payload.txt');
+    end;
+    PayloadNames := TStringList.Create;
+    PayloadNames.Sorted := True;
+    for I := 0 to Payload.Count - 1 do
+      PayloadNames.Add(BeforeBar(Payload[I]));
+  end;
+  Result := Payload.Count > 0;
+end;
+
+function AnyProgramFile(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if DirExists(ExpandConstant('{app}')) then
+    for I := 0 to PayloadNames.Count - 1 do
+      if not Result then
+        Result := FileExists(AppPath(PayloadNames[I]));
+end;
+
 { Returns the message to stop with, or an empty string when the way is clear. }
 function PrepareUpdate(): String;
+var
+  State: Integer;
 begin
   Result := '';
   ReleaseUpdateLock();  { a second try, perhaps for another folder }
-  UpdatingInstall := FileExists(AppPath('.update-journal')) or DirExists(AppPath('python')) or
-    FileExists(AppPath('server.py'));
+  AppRoot := ExpandConstant('{app}\');
+  RestartWanted := False;
+  BlockedPath := '';
+  if not LoadPayload() then
+  begin
+    Result := 'This copy of setup is damaged. Download it again.';
+    Exit;
+  end;
+  UpdatingInstall := FileExists(AppPath(JOURNAL)) or FileExists(AppPath(UNDOING)) or
+    FileExists(AppPath(FINISHED)) or AnyProgramFile();
   if not UpdatingInstall then
     Exit;
-  UpdateLockPath := AppPath('.update-lock');
-  try
-    { Windows gives this file to one setup at a time and frees it if setup dies. }
-    UpdateLock := TFileStream.Create(UpdateLockPath, fmCreate);
-  except
+  if not TakeUpdateLock() then
+  begin
     Result := 'Another Uoink setup is already updating this folder, or setup cannot write to it. ' +
       'Let the other setup finish, then try again.';
     Exit;
   end;
-  if FileExists(AppPath('.update-journal')) then
-    StopInstalledPython();
-  if not UndoSwap() then
+  State := RecoverUpdate();
+  if State >= FILES_STUCK then
   begin
-    Result := 'An earlier update was cut off and setup could not undo it yet. Restart Windows, then run setup again.';
+    Result := RecoveryMessage(State);
     Exit;
   end;
+  { A version that is back whole can run during the copy. }
+  if RestartWanted and (State = RESTORED) then
+    StartInstalledHelper();
+  DeleteFile(AppPath(UNDOING));
+  DeleteFile(AppPath(FINISHED));
+  ReleaseStopLock();
   DelTree(AppPath('.new-version'), True, True, True);
-  RemoveOldVersions();
+  DelTree(AppPath('.old-version'), True, True, True);
   if DirExists(AppPath('.new-version')) then
     Result := 'A program is using files from an earlier update in ' + AppPath('.new-version') +
-      '. Restart Windows, then run setup again.';
+      '. Restart Windows, then run setup again.'
+  else if not HoldUninstallLogs() then
+    Result := 'Uoink''s uninstaller is open. Close it, then run setup again.';
 end;
 
-(* Stop the old helper before copying files so the new helper can bind its
-   port. Keep setup markers across upgrades. The helper uses the old splash
-   marker to recognize an established install.
+(* Stop the old helper so the new one can bind its port. Keep setup markers
+   across upgrades. The helper uses the old splash marker to recognize an
+   established install.
 
    Note: this block + the ones below use Pascal's other comment delimiter
    instead of the house brace style because Inno's Pascal Script does NOT
@@ -2215,14 +2556,19 @@ var
   ResultCode: Integer;
   Executed: Boolean;
   AppDir: String;
+  Params: String;
 begin
   Result := '';
   AppDir := ExpandConstant('{app}');
   (* No helper files yet: a fresh install. The silent start treats it like
      the default-checked finish page box. *)
   FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
-  (* In {app}, not {tmp}: setup may be ended before it can start the helper again. *)
-  RestartMarker := AppPath('.update-restart');
+  RestartMarker := ExpandConstant('{tmp}\uoink-helper-restart.txt');
+  (* An update wrote down whether to restart the helper before it came here. *)
+  if UpdatingInstall then
+    Params := StopPermission()
+  else
+    Params := ' -RestartMarker "' + RestartMarker + '"';
 
   (* dontcopy file -- ExtractTemporaryFile pulls it into {tmp} the first
      time we call it. ScriptPath then resolves to that {tmp} location. *)
@@ -2240,7 +2586,7 @@ begin
     ResultCode := -1;
     Executed := Exec(
       'powershell.exe',
-      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -RestartMarker "' + RestartMarker + '"',
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '"' + Params,
       ExpandConstant('{tmp}'),
       SW_HIDE,
       ewWaitUntilTerminated,
@@ -2259,7 +2605,10 @@ begin
 
   (* The script writes the marker only when the old helper was answering
      before the script stopped it. *)
-  HelperStartWanted := FreshInstall or FileExists(RestartMarker);
+  if UpdatingInstall then
+    HelperStartWanted := RestartWanted
+  else
+    HelperStartWanted := FreshInstall or FileExists(RestartMarker);
   if HelperStartWanted then
     Log('PrepareToInstall: a silent install starts the helper after setup');
 end;
@@ -2274,106 +2623,293 @@ begin
     Log('Update: the new ' + Name + ' did not start');
 end;
 
-{ Leaving with Abort makes Inno remove
-  what it copied; the installed version is still, or again, in place. }
-procedure SwapInNewVersion();
+{ The files the last install put here. Empty when nothing says so: then none are setup's. }
+function InstalledFiles(): TStringList;
 var
-  Names, Models: TStringList;
-  OldDir: String;
-  Saved: AnsiString;
-  I, ResultCode: Integer;
-  Moved: Boolean;
+  Lines: TStringList;
+  I: Integer;
+  FromLog: Boolean;
 begin
-  { Someone can press Skip on a file that would not copy. }
-  if (not Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-      AppPath('.new-version\verify_install.ps1') + '" -ExpectedVersion "{#AppVersion}"',
-      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
-  begin
-    Log('Update: the new version is not complete (' + IntToStr(ResultCode) + ')');
-    Abort;
+  Result := TStringList.Create;
+  Result.Sorted := True;
+  Lines := TStringList.Create;
+  FromLog := not ReadCheckedFile(AppPath('.installed-files'), Lines);
+  for I := 0 to Lines.Count - 1 do
+    if PlainName(Lines[I]) then
+      Result.Add(Lines[I]);
+  Lines.Clear;
+  { "*" marks Inno's own logs. They move away with the version they would remove. }
+  if RunPrepScript('-InstalledNames "' + GetInstallAppId('') + '" -OutFile "' + ExpandConstant('{tmp}\installed-names.txt') + '"') = 0 then
+    ReadCheckedFile(ExpandConstant('{tmp}\installed-names.txt'), Lines)
+  else
+    Log('Update: Inno''s uninstall log could not be read');
+  for I := 0 to Lines.Count - 1 do
+    if (Copy(Lines[I], 1, 1) = '*') or (FromLog and PlainName(Lines[I])) then
+      Result.Add(Lines[I]);
+  Lines.Free;
+  Log('Update: ' + IntToStr(Result.Count) + ' installed files are setup''s');
+end;
+
+function BundledModelFile(const Name: String): Boolean;
+begin
+  Result := (Pos('models\whisper-bundled\', Lowercase(Name)) = 1) or
+    (Pos('models\embed-bundled\', Lowercase(Name)) = 1);
+end;
+
+{ Lists every file that will move, and the files that are setup's afterwards. }
+function PlanSwap(Lines, NewList: TStringList): Boolean;
+var
+  Owned: TStringList;
+  I: Integer;
+  Name, Folder, LastFolder, Identity, Kind: String;
+begin
+  Result := False;
+  Owned := InstalledFiles();
+  try
+    for I := 0 to Owned.Count - 1 do
+      if Copy(Owned[I], 1, 1) = '*' then
+        Lines.Add('-' + Copy(Owned[I], 2, Length(Owned[I])));
+    LastFolder := '?';
+    for I := 0 to Payload.Count - 1 do
+    begin
+      StillAlive(I);
+      Name := BeforeBar(Payload[I]);
+      Identity := FileIdentity(AppPath('.new-version\' + Name));
+      if Copy(Identity, 1, Pos(',', Identity) - 1) <> AfterBar(Payload[I]) then
+      begin
+        Log('Update: not copied in full: ' + Name);
+        UpdateFailure := 'The new version was not copied in full (' + Name + '). The disk may be full, or a security ' +
+          'program may have removed a file. Check both, then run the update again.';
+        Exit;
+      end;
+      Folder := ParentFolder(Name);
+      if DirExists(AppPath(Name)) or
+         ((Folder <> LastFolder) and (FileExists(AppPath(Folder)) or not PlainFolder(Folder))) then
+      begin
+        UpdateFailure := 'Something else is in the place of one of Uoink''s files or folders: ' + AppPath(Name) + #13#10 +
+          'Move it away, then run the update again.';
+        Exit;
+      end;
+      LastFolder := Folder;
+      if not FileExists(AppPath(Name)) then
+        Kind := '+'
+      else if Owned.IndexOf(Name) >= 0 then
+        Kind := '='
+      else
+        Kind := 'K';
+      Lines.Add(Kind + Name + '|' + Identity);
+      NewList.Add(Name);
+    end;
+    { A bundled model is replaced, never merged: another revision must not leave its
+      files. Setup leaves other files that Uoink no longer has, as it always did. }
+    for I := 0 to Owned.Count - 1 do
+      if (Copy(Owned[I], 1, 1) <> '*') and (PayloadNames.IndexOf(Owned[I]) < 0) and FileExists(AppPath(Owned[I])) then
+      begin
+        if BundledModelFile(Owned[I]) and PlainFolder(ParentFolder(Owned[I])) then
+          Lines.Add('-' + Owned[I])
+        else
+          NewList.Add(Owned[I]);
+      end;
+    Result := True;
+  finally
+    Owned.Free;
   end;
-  { A security program can remove or block a new python.exe. }
-  if not (NewPythonStarts('python.exe') and NewPythonStarts('pythonw.exe')) then
+end;
+
+{ Opening with DELETE access is what a rename needs. }
+function CanMove(const Path: String): Boolean;
+var
+  Handle: Integer;
+begin
+  Handle := IsolatedWinCreateFile(Path, $00010000, 7, 0, 3, 0, 0);
+  Result := Handle <> -1;
+  if Result then
+    IsolatedWinCloseHandle(Handle);
+end;
+
+{ Before anything stops: is a program other than Uoink's own in the way? }
+function NobodyInTheWay(Lines: TStringList): Boolean;
+var
+  Held: TStringList;
+  I: Integer;
+  Name, Who: String;
+begin
+  Held := TStringList.Create;
+  for I := 5 to Lines.Count - 1 do
   begin
-    UpdateFailure := 'The new version''s Python did not start. If a security program blocked it, allow Uoink, ' +
-      'then run the update again.';
-    Abort;
+    StillAlive(I);
+    Name := LineName(Lines[I]);
+    if (LineKind(Lines[I]) <> '+') and (Pos('unins', Name) <> 1) then
+      if not CanMove(AppPath(Name)) then
+        Held.Add(AppPath(Name));
+    if LineKind(Lines[I]) <> '-' then
+      if not CanMove(AppPath('.new-version\' + Name)) then
+        Held.Add(AppPath('.new-version\' + Name));
   end;
+  { Many are only open for a moment. }
+  if Held.Count > 0 then
+    Sleep(1000);
+  for I := Held.Count - 1 downto 0 do
+    if CanMove(Held[I]) then
+      Held.Delete(I);
+  Who := '';
+  if Held.Count > 0 then
+    Who := WhoHolds(Held);
+  Result := Who = '';
+  if not Result then
+    UpdateFailure := BlockedMessage(Who);
+  Held.Free;
+end;
+
+{ One old file out of the way. }
+function MoveOldFile(const Line, Number: String): Boolean;
+var
+  Name: String;
+begin
+  Name := LineName(Line);
+  Result := (LineKind(Line) = '+') or not FileExists(AppPath(Name));
+  if not Result then
+    Result := MoveFile(Name, BackupOf(LineKind(Line), Name, Number));
+end;
+
+{ One new file into place. }
+function MoveNewFile(const Line, Number: String): Boolean;
+var
+  Name, Dest: String;
+begin
+  Result := True;
+  if LineKind(Line) = '-' then
+    Exit;
+  Name := LineName(Line);
+  Dest := Name;
+  if StartsUoink(Name) then
+    Dest := Name + '.new';
+  { Someone can have saved a file there since setup looked. }
+  if FileExists(AppPath(Dest)) then
+    Result := KeepFile(Dest, Number);
+  if Result then
+    Result := MoveFile('.new-version\' + Name, Dest);
+end;
+
+{ Moves every old file out and every new one in. False: UpdateFailure or BlockedPath says why. }
+function MoveFiles(Lines: TStringList; const Number: String): Boolean;
+var
+  I, Pass: Integer;
+begin
+  Result := True;
+  MoveRetriesLeft := 60;
+  { Inno's logs first: an uninstaller that opened one in this moment stops the update here. }
+  ReleaseUninstallLogs();
+  for I := 5 to Lines.Count - 1 do
+    if Result and (Pos('-unins', Lines[I]) = 1) then
+      Result := MoveOldFile(Lines[I], Number);
+  if not Result then
+    Exit;
   if not IsolatedInstall() then
   begin
     UpdateFailure := StopPreviousHelper();
-    if UpdateFailure <> '' then
-      Abort;
+    Result := UpdateFailure = '';
   end;
-
-  I := 1;
-  while DirExists(AppPath('.old-version\' + IntToStr(I))) do
-    I := I + 1;
-  OldDir := '.old-version\' + IntToStr(I) + '\';
-  MoveRetriesLeft := 60;
-  Names := ListFolder(AppPath('.new-version'));
-  try
-    { models also holds models the user downloaded. }
-    I := Names.IndexOf('models');
-    if I >= 0 then
-    begin
-      Names.Delete(I);
-      Models := ListFolder(AppPath('.new-version\models'));
-      for I := 0 to Models.Count - 1 do
-        Names.Add('models\' + Models[I]);
-      Models.Free;
-    end;
-    { python leaves first and arrives last, so nothing can start in between. }
-    I := Names.IndexOf('python');
-    if I > 0 then
-    begin
-      Names.Delete(I);
-      Names.Insert(0, 'python');
-    end;
-    { The uninstaller only knows the .new-version paths of an update. }
-    JournalFailed := False;
-    if not LoadStringFromFile(AppPath('.updated-files'), Saved) then
-      Saved := '';
-    Moved := SaveStringToFile(AppPath('.updated-files'), MergedNames(Saved, Names), False);
-    { uoink_mcp.py keeps files in the python folder open, and an AI app starts it
-      again as soon as it is stopped. Windows lets a running program file move, so
-      take those two away, stop what still runs, and then move the folder. }
-    if Moved then
-      Moved := MoveItem('python\python.exe', OldDir + '.started\python.exe') and
-        MoveItem('python\pythonw.exe', OldDir + '.started\pythonw.exe');
-    if Moved then
-      StopInstalledPython();
-    for I := 0 to Names.Count - 1 do
-      if Moved then
-        Moved := MoveItem(Names[I], OldDir + Names[I]);
-    for I := Names.Count - 1 downto 0 do
-      if Moved then
-        Moved := MoveItem('.new-version\' + Names[I], Names[I]);
-    if Moved then
-    begin
-      I := 0;
-      while (I < 40) and not DeleteFile(AppPath('.update-journal')) do
-      begin
-        Sleep(250);
-        I := I + 1;
-      end;
-      SwapFinished := not FileExists(AppPath('.update-journal'));
-    end;
-  finally
-    Names.Free;
-  end;
-
-  if not SwapFinished then
+  { Nothing can start Uoink again after the first pass. uoink_mcp.py keeps files of
+    the bundled Python open, so stop what still runs before the rest. }
+  for Pass := 1 to 2 do
   begin
-    if BlockedPath <> '' then
-      UpdateFailure := BlockedMessage();
-    UndoSwap();
-    Abort;
+    for I := 5 to Lines.Count - 1 do
+    begin
+      StillAlive(I);
+      if Result and (StartsUoink(LineName(Lines[I])) = (Pass = 1)) then
+        Result := MoveOldFile(Lines[I], Number);
+    end;
+    if Result and (Pass = 1) then
+    begin
+      Result := StopInstalledPython();
+      if not Result then
+        UpdateFailure := 'Setup could not stop Uoink. Restart Windows, then run the update again.';
+    end;
   end;
-  Log('Update: the new version is in place');
-  DelTree(AppPath('.new-version'), True, True, True);
-  if not RemoveOldVersions() then
-    Log('Update: a program still uses files of the old version. The next update removes them.');
+  for I := 5 to Lines.Count - 1 do
+  begin
+    StillAlive(I);
+    if Result then
+      Result := MoveNewFile(Lines[I], Number);
+  end;
+end;
+
+procedure TrySwap();
+var
+  Lines, NewList, Held: TStringList;
+  I: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Checking the new version...';
+  Lines := TStringList.Create;
+  NewList := TStringList.Create;
+  try
+    NewList.Sorted := True;
+    { A security program can remove or block a new python.exe. }
+    if not (NewPythonStarts('python.exe') and NewPythonStarts('pythonw.exe')) then
+    begin
+      UpdateFailure := 'The new version''s Python did not start. If a security program blocked it, allow Uoink, ' +
+        'then run the update again.';
+      Exit;
+    end;
+    I := 1;
+    while DirExists(AppPath('.old-version\' + IntToStr(I))) or DirExists(AppPath('kept-files\' + IntToStr(I))) do
+      I := I + 1;
+    UpdateId := GetDateTimeString('yyyymmddhhnnss', #0, #0) + IntToStr(Random(1000000000));
+    if not IsolatedInstall() then
+      if RunPrepScript('-ProbeOnly') = 10 then
+        RestartWanted := True;
+    Lines.Add('uoink-update 1');
+    Lines.Add('id=' + UpdateId);
+    if RestartWanted then
+      Lines.Add('restart=1')
+    else
+      Lines.Add('restart=0');
+    Lines.Add('number=' + IntToStr(I));
+    Lines.Add('files');
+    if not PlanSwap(Lines, NewList) then
+      Exit;
+    if not NobodyInTheWay(Lines) then
+      Exit;
+    if not (WriteCheckedFile(AppPath('.installed-files.new'), NewList) and WriteCheckedFile(AppPath(JOURNAL), Lines)) then
+    begin
+      UpdateFailure := 'Setup could not write to ' + ExpandConstant('{app}') + '. The disk may be full. ' +
+        'Check it, then run the update again.';
+      Exit;
+    end;
+
+    WizardForm.StatusLabel.Caption := 'Switching to the new version...';
+    if not MoveFiles(Lines, IntToStr(I)) then
+    begin
+      if UpdateFailure = '' then
+      begin
+        Held := TStringList.Create;
+        Held.Add(BlockedPath);
+        UpdateFailure := BlockedMessage(WhoHolds(Held));
+        Held.Free;
+      end;
+      Exit;
+    end;
+    { The commit. No new code could run before it. }
+    if MoveFileEx(AppPath(JOURNAL), AppPath(FINISHED), 8) then
+      SwapFinished := RecoverUpdate() = RESTORED;
+  finally
+    Lines.Free;
+    NewList.Free;
+  end;
+end;
+
+{ Leaving with Abort makes Inno remove what it copied. DeinitializeSetup brings back
+  the installed version. Any other error would let Inno offer to skip this step. }
+procedure SwapInNewVersion();
+begin
+  try
+    TrySwap();
+  except
+    Log('Update: ' + GetExceptionMessage);
+  end;
+  if not SwapFinished then
+    Abort;
 end;
 
 { Folder of the last [Files] entry. Setup also asks for it before the copy. }
@@ -2384,30 +2920,92 @@ begin
   Result := ExpandConstant('{app}');
 end;
 
-procedure RemoveUpdatedFiles();
+{ An uninstall starts with one whole version, not the two a cut-off update leaves. }
+function RepairForUninstall(): Boolean;
 var
-  Saved: AnsiString;
+  Failure: String;
+  State: Integer;
+begin
+  Failure := '';
+  if not TakeUpdateLock() then
+    Failure := 'Uoink''s setup is running. Let it finish, then uninstall again.'
+  else
+  begin
+    State := RecoverUpdate();
+    if State >= FILES_STUCK then
+      Failure := RecoveryMessage(State)
+    else
+    begin
+      DeleteFile(AppPath(UNDOING));
+      DeleteFile(AppPath(FINISHED));
+    end;
+    ReleaseStopLock();
+  end;
+  Result := Failure = '';
+  if not Result then
+  begin
+    ReleaseUpdateLock();
+    Log(Failure);
+    SuppressibleMsgBox(Failure, mbInformation, MB_OK, IDOK);
+  end;
+end;
+
+procedure DeinitializeUninstall();
+begin
+  ReleaseUpdateLock();
+  { Someone answered No after a repair. }
+  if RestartWanted and FileExists(AppPath('uoink_supervisor.py')) then
+    StartInstalledHelper();
+end;
+
+{ The end of the names Python gives its caches here, such as .cpython-313.pyc. }
+function CacheEnding(Names: TStringList): String;
+var
+  I: Integer;
+  Name: String;
+begin
+  Result := '';
+  for I := 0 to Names.Count - 1 do
+  begin
+    Name := Lowercase(Names[I]);
+    if (Pos('python\python3', Name) = 1) and (Name <> 'python\python3.dll') and (ExtractFileExt(Name) = '.dll') then
+      Result := '.cpython-' + Copy(Name, 14, Length(Name) - 17) + '.pyc';
+  end;
+end;
+
+{ Uninstall: the files on setup's own list, what Python cached for them, and folders
+  that are empty then. Nothing else, wherever it lies. }
+procedure RemoveInstalledFiles();
+var
   Names: TStringList;
   I: Integer;
+  Name, Cache: String;
 begin
-  if LoadStringFromFile(AppPath('.updated-files'), Saved) then
+  Names := TStringList.Create;
+  if ReadCheckedFile(AppPath('.installed-files'), Names) then
   begin
-    Names := TStringList.Create;
-    Names.Text := Utf8Decode(Saved);
+    Cache := CacheEnding(Names);
     for I := 0 to Names.Count - 1 do
-      { models itself also holds downloads. }
-      if (Trim(Names[I]) <> '') and (Names[I] <> 'models') then
-        if FileExists(AppPath(Names[I])) then
-          DeleteFile(AppPath(Names[I]))
-        else
-          DelTree(AppPath(Names[I]), True, True, True);
-    Names.Free;
-    DeleteFile(AppPath('.updated-files'));
+    begin
+      Name := Names[I];
+      if PlainName(Name) and PlainFolder(ParentFolder(Name)) then
+      begin
+        DeleteFile(AppPath(Name));
+        if (Cache <> '') and (CompareText(ExtractFileExt(Name), '.py') = 0) and
+           not IsLink(AppPath(ExtractFilePath(Name) + '__pycache__')) then
+        begin
+          DeleteFile(AppPath(ExtractFilePath(Name) + '__pycache__\' + ChangeFileExt(ExtractFileName(Name), '') + Cache));
+          RemoveDir(AppPath(ExtractFilePath(Name) + '__pycache__'));
+        end;
+        RemoveEmptyFolders(ParentFolder(Name));
+      end;
+    end;
   end;
+  Names.Free;
+  DeleteFile(AppPath('.installed-files'));
   DelTree(AppPath('.new-version'), True, True, True);
   DelTree(AppPath('.old-version'), True, True, True);
-  DeleteFile(AppPath('.update-restart'));
-  RemoveDir(AppPath('models'));
+  ReleaseUpdateLock();
   RemoveDir(ExpandConstant('{app}'));
 end;
 
@@ -2415,8 +3013,7 @@ procedure StartInstalledHelper();
 var
   ResultCode: Integer;
 begin
-  if IsolatedInstall() or (not FileExists(AppPath('.update-restart'))) or
-     (not FileExists(AppPath('uoink_supervisor.py'))) then
+  if IsolatedInstall() then
     Exit;
   if Exec(AppPath('python\pythonw.exe'), '"' + AppPath('uoink_supervisor.py') + '" --quiet',
     ExpandConstant('{app}'), SW_HIDE, ewNoWait, ResultCode) then
@@ -2425,48 +3022,135 @@ begin
     Log('Update: could not start the installed helper again');
 end;
 
+{ The version of the helper that answers now. Empty when none does. }
+function HelperVersion(): String;
+var
+  Request: Variant;
+begin
+  Result := '';
+  try
+    Request := CreateOleObject('WinHttp.WinHttpRequest.5.1');
+    Request.SetTimeouts(1000, 1000, 2000, 3000);
+    Request.Open('GET', 'http://127.0.0.1:5179/health', False);
+    Request.Send('');
+    Result := Request.ResponseText;
+    if Pos('"version": "', Result) = 0 then
+      Result := ''
+    else
+    begin
+      Result := Copy(Result, Pos('"version": "', Result) + 12, 40);
+      Result := Copy(Result, 1, Pos('"', Result) - 1);
+    end;
+  except
+    Result := '';
+  end;
+end;
+
+{ True once the installed version answers. }
+function HelperAnswers(Seconds: Integer): Boolean;
+var
+  Installed: AnsiString;
+  I: Integer;
+begin
+  Result := IsolatedInstall();
+  if Result or not LoadStringFromFile(AppPath('VERSION'), Installed) then
+    Exit;
+  for I := 1 to Seconds do
+    if not Result then
+    begin
+      Result := HelperVersion() = Trim(String(Installed));
+      { An old supervisor can have been in the way the first time. }
+      if (I = 20) and not Result then
+        StartInstalledHelper();
+      if not Result then
+        Sleep(1000);
+      StillAlive(0);
+    end;
+  if Result then
+    Log('Update: Uoink answers')
+  else
+    Log('Update: Uoink does not answer');
+end;
+
+{ The files are in place. Is the new version running? }
+procedure CompleteUpdate();
+begin
+  if not UpdatingInstall then
+  begin
+    AppRoot := ExpandConstant('{app}\');
+    WriteCheckedFile(AppPath('.installed-files'), PayloadNames);
+    Exit;
+  end;
+  if RestartWanted and WizardSilent then
+    if not HelperAnswers(120) then
+    begin
+      ExitCode := 10;
+      UpdateFailure := 'Uoink was updated, but it has not started yet. Open Uoink from the Start menu. ' +
+        'If it does not open, run setup again.';
+    end;
+  DeleteFile(AppPath(FINISHED));
+end;
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := ExitCode;
+end;
+
 { Inno's own MsgBox closes by itself here, before anyone can read it: it is a
   window of setup's, and setup is already quitting. }
 function WindowsMessageBox(Owner: Integer; Text, Caption: String; Flags: Integer): Integer;
 external 'MessageBoxW@user32.dll stdcall';
 
-{ Runs on every way out of setup, after Inno has removed a stopped copy. }
+{ Runs on every way out of setup, after Inno has removed a stopped copy. A setup that
+  does not hold the lock changes nothing: another one is at work here. }
 procedure DeinitializeSetup();
 var
   Failure: String;
-  Prepared, Restored: Boolean;
+  State: Integer;
+  Prepared, Updated, Answers: Boolean;
 begin
   Prepared := UpdateLock <> nil;
-  Restored := True;
-  if Prepared and not SwapFinished then
+  State := RESTORED;
+  Answers := True;
+  Updated := False;
+  if Prepared and not SetupFinished then
   begin
-    Restored := UndoSwap();
-    if Restored then
+    Updated := FileExists(AppPath(FINISHED));
+    State := RecoverUpdate();
+    if State < FILES_STUCK then
     begin
+      if RestartWanted then
+      begin
+        StartInstalledHelper();
+        Answers := HelperAnswers(60);
+      end;
+      DeleteFile(AppPath(UNDOING));
+      DeleteFile(AppPath(FINISHED));
       DelTree(AppPath('.new-version'), True, True, True);
-      RemoveOldVersions();
     end;
   end;
   ReleaseUpdateLock();
-  if Restored and not SetupFinished then
-    StartInstalledHelper();
-  if Restored then
-    DeleteFile(AppPath('.update-restart'));
-  if SetupFinished then
-    Exit;
 
   Failure := UpdateFailure;
-  if SwapFinished then
+  if SetupFinished then
+  begin
+    if ExitCode = 0 then
+      Exit;
+  end
+  else if State >= FILES_STUCK then
+    Failure := RecoveryMessage(State)
+  else if Updated then
     Failure := 'Uoink was updated, but setup stopped before its last steps. Run setup again to finish them.'
-  else if not Restored then
-    Failure := 'Setup stopped and could not put every file of your current version back. ' +
-      'Restart Windows, then run setup again. Your library is not affected.'
   else if Prepared and CopyStarted then
   begin
     if Failure = '' then
       Failure := 'Setup stopped before the new files were in place. If you did not cancel it, the disk may be full ' +
         'or a security program may have blocked a file. Check both, then run the update again.';
     Failure := 'Uoink was not updated. Your current version is still installed.' + #13#10#13#10 + Failure;
+    if State = FILES_MISSING then
+      Failure := Failure + #13#10#13#10 + 'Some of its files are missing, so it may not work until the update runs.'
+    else if not Answers then
+      Failure := Failure + #13#10#13#10 + 'It has not started yet. Open Uoink from the Start menu.';
   end
   else if not WizardSilent then
     Failure := '';  { the setup window already showed it }
@@ -2700,7 +3384,7 @@ begin
     RemoveAgentPath();
   end;
   if CurUninstallStep = usPostUninstall then
-    RemoveUpdatedFiles();
+    RemoveInstalledFiles();
 end;
 
 procedure VerifyInstalledHelper();
@@ -2810,6 +3494,7 @@ begin
         RaiseException('isolated-install-marker-write-failed: could not write isolated-install.json');
     end;
     VerifyInstalledHelper();
+    CompleteUpdate();
     RegisterHelperRecovery();
     AddAgentPath();
   end;

@@ -18,7 +18,11 @@ import time
 import urllib.request
 
 APP = Path(os.environ.get('LOCALAPPDATA', '.')) / 'Uoink'
-OUR_FILES = ('.new-version', '.old-version', '.update-journal', '.update-lock')
+OUR_FILES = ('.new-version', '.old-version', '.update-journal', '.update-undo', '.update-finished', '.update-lock', '.update-stopping')
+NOT_INSTALLED = ('upgrade_prep.ps1', 'payload.txt')
+# What people keep in the install folder. The last name gets one that only the new version has.
+PERSONAL = {'python/Lib/site-packages/mytool/tool.py': b'my package', 'assets/my clips/clip.txt': b'my clip',
+            'models/whisper-bundled/mine.bin': b'my model', 'topics.json': b'{"edited": "in Settings"}'}
 LOAD_LIBRARY = '''import ctypes, sys, time
 load = ctypes.WinDLL('kernel32').LoadLibraryExW
 load.restype = ctypes.c_void_p
@@ -134,7 +138,8 @@ def main():
     new_files = {}
     for line in inventory.read_text(encoding='utf-8').splitlines():
         value, name = line.split('  ', 1)
-        new_files[name] = value
+        if name not in (*NOT_INSTALLED, *PERSONAL) and not name.startswith('installer-assets/'):
+            new_files[name] = value
 
     check(not APP.exists(), 'Uoink is not installed yet')
     check(setup(old_setup, '/VERYSILENT', 'install-published') == 0, 'the published version installed')
@@ -147,6 +152,11 @@ def main():
     user_model = APP / 'models/downloaded-by-user/model.bin'
     user_model.parent.mkdir(parents=True)
     user_model.write_bytes(b'model')
+    taken = next(name for name in new_files if not (APP / name).exists())
+    personal = {**PERSONAL, taken: b'my own file'}
+    for name, content in personal.items():
+        (APP / name).parent.mkdir(parents=True, exist_ok=True)
+        (APP / name).write_bytes(content)
     before = program_files(new_files)
 
     app = ConnectedApp()
@@ -174,23 +184,42 @@ def main():
     check(program_files(new_files) == before, 'every file of the installed version is unchanged')
     check(not [name for name in OUR_FILES if (APP / name).exists()], 'no update files are left')
     now = health(120, old)
-    check(now and now['pid'] != first['pid'], 'the installed helper was started again')
-    check(app.connected(old), 'the AI app is connected again')
+    check(now and now['pid'] == first['pid'], 'nothing was stopped')
+    check(app.connected(old, 5), 'the AI app is still connected')
+
+    # Someone ends setup in the seconds after it stopped Uoink.
+    process, log = start_setup(new_setup, '/VERYSILENT', 'ended-swap')
+    deadline = time.monotonic() + 600
+    while (APP / 'python/python.exe').exists():
+        if process.poll() is not None or time.monotonic() > deadline:
+            raise SystemExit('FAILED: the swap never started\n' + log.read_text('utf-8-sig', 'replace')[-3000:])
+        time.sleep(0.005)
+    subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True)
+    process.wait()
+    check((APP / '.update-journal').exists(), 'setup was ended during the swap')
+    check(health(3, old) is None, 'and Uoink is off')
 
     # What Update now runs, with the AI app connected and a library loaded elsewhere.
-    library = next((APP / 'python/Lib/site-packages/PIL').glob('_imaging.cp*.pyd'))
+    # The last step may have left the library in the backup.
+    library = next(path for folder in ('python', '.old-version')
+                   for path in (APP / folder).glob('**/PIL/_imaging.cp*.pyd'))
     holder = hold(LOAD_LIBRARY, library)
     check(setup(new_setup, '/SILENT', 'update') == 0, 'the update finished')
     check(holder.poll() is None, 'the other program kept running')
     installed = program_files(new_files)
-    # Setup leaves these two out on purpose.
-    wrong = [name for name in new_files if installed[name] != new_files[name]
-             and name != 'upgrade_prep.ps1' and not name.startswith('installer-assets/')]
+    wrong = [name for name in new_files if installed[name] != new_files[name]]
     check(not wrong, f'all {len(new_files)} files are the new ones {wrong[:5]}')
     check(health(120, new), 'the new helper answers')
     check(app.connected(new), 'the AI app is connected to the new version')
     check((APP / 'token.txt').read_bytes() == token and user_model.is_file(), 'the token and a downloaded model are kept')
     holder.kill()
+
+    kept = {'kept-files/1/' + taken if name == taken else name: content for name, content in personal.items()}
+
+    def lost():
+        return [name for name, content in kept.items() if not (APP / name).is_file() or (APP / name).read_bytes() != content]
+
+    check(not lost(), f'files that setup did not install are kept {lost()}')
 
     # A second run removes what the other program still had loaded.
     check(setup(new_setup, '/SILENT', 'second-run') == 0, 'running setup again finished')
@@ -200,12 +229,13 @@ def main():
     app.stop()
     code = subprocess.run(f'"{APP / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', timeout=600).returncode
     deadline = time.monotonic() + 60
-    while (APP / 'python').exists() and time.monotonic() < deadline:
+    while (APP / 'unins000.exe').exists() and time.monotonic() < deadline:
         time.sleep(1)
     check(code == 0, 'uninstall finished')
     left = [name for name in new_files if (APP / name).exists()]
     check(not left, f'uninstall removed every program file {left[:5]}')
     check((APP / 'index.db').is_file() and user_model.is_file(), 'uninstall kept the library')
+    check(not lost(), f'uninstall kept every file that setup did not install {lost()}')
 
 
 if __name__ == '__main__':

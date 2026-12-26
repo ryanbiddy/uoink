@@ -1,4 +1,5 @@
-param([string]$Script, [string]$InstallDir, [string]$Scenario, [string]$EventsPath, [string]$RestartMarker = '', [switch]$SweepOnly)
+param([string]$Script, [string]$InstallDir, [string]$Scenario, [string]$EventsPath, [string]$RestartMarker = '', [switch]$SweepOnly,
+      [string]$StopLock = '', [string]$Record = '', [string]$UpdateId = '')
 $ErrorActionPreference = 'Stop'
 $global:recoveryFixtureKilled = $false
 $global:recoveryFixtureTime = [DateTime]'2026-01-01T00:00:00'
@@ -16,6 +17,7 @@ function Get-CimInstance {
         throw 'Unexpected process query'
     }
     Record-Event 'process-query'
+    if ($SweepOnly -and $global:recoveryFixtureKilled -and $Scenario -ne 'still-bound') { return @() }
     return @(
         [pscustomobject]@{ExecutablePath=(Join-Path $InstallDir 'python\pythonw.exe'); ProcessId=123},
         [pscustomobject]@{ExecutablePath=(Join-Path ($InstallDir + '-foreign') 'python\pythonw.exe'); ProcessId=456}
@@ -71,5 +73,6 @@ $source = [IO.File]::ReadAllText($Script)
 foreach ($replacement in ($replacements | Sort-Object Start -Descending)) {
     $source = $source.Substring(0, $replacement.Start) + $replacement.Text + $source.Substring($replacement.End)
 }
-& ([ScriptBlock]::Create($source)) -InstallDir $InstallDir -RestartMarker $RestartMarker -SweepOnly:$SweepOnly
+& ([ScriptBlock]::Create($source)) -InstallDir $InstallDir -RestartMarker $RestartMarker -SweepOnly:$SweepOnly `
+    -StopLock $StopLock -Record $Record -UpdateId $UpdateId
 exit $LASTEXITCODE

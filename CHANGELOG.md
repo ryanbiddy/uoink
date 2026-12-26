@@ -13,19 +13,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - A Windows update finishes while an AI app is connected to Uoink. Setup copies the new
-  version next to the installed one, then switches folders by renaming them, which Windows
-  allows while a program is using the files. It used to stop at the first file in use and
-  leave a mix of two versions. Uoink keeps running during the copy and stops for a few
-  seconds at the end.
-- If an update cannot finish, the version you had stays in place, its helper starts again,
-  and setup says what to close. That covers a file no one may move, a full disk, a cancelled
-  setup and a computer that turns off halfway. The next run of setup undoes a switch that
-  was cut off.
+  version next to the installed one, then switches files by renaming them, which Windows
+  allows while a program runs from them. It used to stop at the first file in use and
+  leave a mix of two versions. Uoink keeps running during the copy and is off for under
+  a minute at the end.
+- If another program has one of Uoink's files open, setup says which program to close before
+  it stops anything. If an update stops later, the version you had comes back and starts
+  again. That covers a full disk, a cancelled setup and a computer that turns off halfway:
+  the next run of setup repairs what was cut off.
+- Updating and uninstalling on Windows no longer delete files that setup did not put there.
+  Topic folders edited in Settings and Python packages you added to Uoink's own Python stay.
+  If a new version needs the name of a file of yours, yours moves to `kept-files` in Uoink's
+  folder. This starts with the first update to this version.
 
 ### Changed
 
 - A Windows update needs free disk space for a second copy of the program (about 2.5 GB) while
-  it runs. Python packages you added to Uoink's own Python are not carried over.
+  it runs.
 - **Transcribe again** says why it can't replace a transcript when the note differs from the one
   Uoink recorded, which includes the comments Uoink adds after a save. It now stops before
   downloading the audio, and says that nothing was changed. It used to report

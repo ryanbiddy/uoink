@@ -1057,6 +1057,10 @@ foreach ($searchModule in @('local_search.py', 'search_service.py')) {
     }
 }
 
+# Setup checks its copy against this list, and uninstall removes only what is on it.
+& $embedPython -B (Join-Path $InstallerDir 'write_payload.py') $StagingDir
+if ($LASTEXITCODE -ne 0) { throw 'Could not list the staged files' }
+
 # Inno records source mtimes in setup data. Worktree checkout times made two
 # byte-identical staged trees produce different installer wrappers. Normalize
 # every compiler input under staging to one source-bound timestamp.
