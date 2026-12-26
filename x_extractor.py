@@ -159,7 +159,7 @@ def video_args(url) -> list[str]:
     return ["--playlist-items", "1"] if isinstance(url, str) and is_x_status_url(url) else []
 
 
-def first_video(metadata):
+def first_video(metadata, *, light=False):
     """The first video of an X post yt-dlp answered as a playlist, still under
     the post's id and title, with a line in ``x_video_notice`` when X lists
     more. Any other answer comes back as it is.
@@ -179,7 +179,8 @@ def first_video(metadata):
         gif = any("/tweet_video/" in str(f.get("url")) for e in entries
                   for f in e.get("formats") or [] if isinstance(f, dict))
         video["x_video_notice"] = (f"X lists {count} videos{' and GIFs' if gif else ''} with this post. "
-                                   "Uoink saved the first one.")
+                                   + ("This light save covers the first one." if light
+                                      else "Uoink saved the first one."))
     return video
 
 

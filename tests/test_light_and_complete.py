@@ -192,6 +192,20 @@ def test_full_adds_to_light(video_fixture):
     assert "showep00001_yoink_comments.info.json" in files
 
 
+def test_full_does_not_keep_words_read_from_several_x_videos(video_fixture, monkeypatch):
+    # 3.22.0 read an X post's videos as one with no length: the words can be the second video's.
+    env, folder, save = video_fixture
+    assert save("agent_light")["transcript"]
+    side = json.loads((folder / "episode.json").read_text(encoding="utf-8"))
+    (folder / "episode.json").write_text(json.dumps(dict(side, duration_seconds=0.0)), encoding="utf-8")
+    fetch = server._fetch_metadata
+    monkeypatch.setattr(server, "_fetch_metadata", lambda *a, **kw: dict(fetch(*a, **kw), x_video_notice="2 videos"))
+    env.behaviour["subs"] = "none"
+    full = save("full")
+    assert full["transcript"] == [] and full["duration_seconds"] > 0
+    assert "x_video_notice" not in json.loads((folder / "metadata.json").read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize("refetch", ["fails", "works"])
 def test_full_after_light_keeps_comments_until_refetched(video_fixture, refetch):
     env, folder, save = video_fixture

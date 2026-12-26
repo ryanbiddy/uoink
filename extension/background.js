@@ -863,8 +863,9 @@ async function handleAfterSaveButton(id, buttonIndex) {
   if (url) await chrome.tabs.create({ url, active: true });
 }
 
-async function notifyClipboardRetry(text) {
-  const id = await notify("Clipboard copy blocked", "Your uoink is ready. Click Try again to copy it.", {
+async function notifyClipboardRetry(text, note) {
+  const message = ["Your uoink is ready. Click Try again to copy it.", note].filter(Boolean).join(" ");
+  const id = await notify("Clipboard copy blocked", message, {
     buttons: [{ title: "Try again" }],
   });
   if (id) _clipboardRetryPayloads.set(id, text);
@@ -1627,9 +1628,9 @@ async function runExtractJob(job) {
   await rememberClipboardBudget(data, clipboardText);
   const copied = await copyToClipboard(clipboardText);
   if (!copied) {
-    await notifyClipboardRetry(clipboardText);
+    await notifyClipboardRetry(clipboardText, data.video_notice);
     await publishPopupResult(job, {
-      ok: true, message: "Couldn't copy. Use the Try again notification.",
+      ok: true, message: ["Couldn't copy. Use the Try again notification.", data.video_notice].filter(Boolean).join(" "),
     });
     return;
   }

@@ -193,6 +193,7 @@ def videos(helper):  # noqa: F811
 
 
 NOTICE = "X lists 2 videos with this post. Uoink saved the first one."
+LIGHT = "X lists 2 videos with this post. This light save covers the first one."
 
 
 def test_the_first_of_two_videos_is_saved_whole_and_the_answer_says_so(two_videos, helper, capsys):  # noqa: F811
@@ -206,7 +207,7 @@ def test_the_first_of_two_videos_is_saved_whole_and_the_answer_says_so(two_video
     assert result["x_text"]["video_id"].startswith("x_")
 
 
-@pytest.mark.parametrize("words", [["capture", TWO_URL, "--full", "--text"], ["capture", TWO_URL + "/video/2", "--text"]])
+@pytest.mark.parametrize("words", [["capture", TWO_URL, "--full", "--text"], ["capture", TWO_URL + "/video/2", "--full", "--text"]])
 def test_the_terminal_says_it(two_videos, helper, capsys, words):  # noqa: F811
     assert cli.main(words) == 0
     assert NOTICE in capsys.readouterr().out
@@ -217,7 +218,8 @@ def test_the_terminal_says_it(two_videos, helper, capsys, words):  # noqa: F811
 def test_an_agent_is_told_and_saving_again_adds_no_item(two_videos, helper, detail):  # noqa: F811
     for _again in range(2):
         result = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": detail})
-        assert result["ok"] is True and result["partial"] is False and result["video_notice"] == NOTICE
+        assert result["ok"] is True and result["partial"] is False
+        assert result["video_notice"] == (NOTICE if detail == "full" else LIGHT)
         assert videos(helper) == {TWO}
     assert two_videos["saves"][0][1:] == (TWO, 65.44)
 

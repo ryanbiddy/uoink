@@ -7681,7 +7681,7 @@ def _fetch_metadata(url: str, *,
         timeout=COMMENTS_TIMEOUT_SEC,
     )
     from x_extractor import first_video
-    return first_video(json.loads(cp.stdout))
+    return first_video(json.loads(cp.stdout), light=light)
 
 
 def _download_thumbnail(metadata: dict, output_folder: Path, *,
@@ -9629,7 +9629,7 @@ def _schedule_publication_retry(folder: Path, sidecar: dict, corpus_path: Path, 
         "sidecar": sidecar,
         "metadata_id": metadata.get("id"),
         "metadata": {key: value for key, value in metadata.items()
-                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles")
+                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles", "x_video_notice")
                      and not (sidecar.get("long_video_mode") == "agent_light" and key == "comments")},
         "sidecar_sha256": (None if missing_sidecar else
                            hashlib.sha256(sidecar_path.read_bytes()).hexdigest()),
@@ -10198,6 +10198,12 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             previous_content = read_checked_json(DESKTOP_ROOT, Path(existing["sidecar_path"]))
             if highlights and previous_content.get("pending_transcript_review"):
                 raise ExtractionPhaseError("transcript", "Finish reviewing this transcript before adding highlights.")
+            if metadata.get("x_video_notice") and not previous_content.get("duration_seconds"):
+                # Through 3.22.0 an X post's videos were read as one, with no
+                # length. These words can be another video's: get them again.
+                for key in ("transcript", "transcript_source", "asr_fallback", "held_transcript_lines",
+                            "caption_kind", "captions_skipped_reason"):
+                    previous_content.pop(key, None)
     # A new capture has only its ownership claim. Refreshes keep previous
     # artifacts until generation and the file swap have succeeded.
     refreshing = any(p.name != ".capture-source.json" for p in output_folder.iterdir())
@@ -10453,7 +10459,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         try:
             cached_metadata = {
                 key: value for key, value in metadata.items()
-                if key not in ("formats", "requested_formats", "automatic_captions", "subtitles")
+                if key not in ("formats", "requested_formats", "automatic_captions", "subtitles", "x_video_notice")
                 and not (light and key in ("comments", "thumbnails", "requested_downloads"))
             }
             _atomic_write_text(asset_folder / "metadata.json",
