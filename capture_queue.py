@@ -226,6 +226,55 @@ def saved_match(root, url, *, video=False, db=None):
     return None
 
 
+def x_post_ids(row):
+    """The ids of every video of the X post this saved video belongs to, when
+    the post has several."""
+    ids = library_lookup._object((row or {}).get("metadata_json")).get("x_post_videos")
+    return [str(item_id) for item_id in ids] if isinstance(ids, list) else []
+
+
+def _x_siblings(idx, row):
+    """This saved video and the other saved videos of its X post, in X's order."""
+    ids = x_post_ids(row)
+    rows = [idx.get_yoink(item_id) for item_id in ids if item_id != row["video_id"]]
+    rows = [other for other in rows if other and not other.get("deleted_at")]
+    return sorted([row, *rows], key=lambda other: ids.index(other["video_id"]) if other["video_id"] in ids else 0)
+
+
+def x_post_rows(server, url):
+    """The saved videos of the X post at ``url``."""
+    match = saved_match(server.DATA_ROOT, url, video=True)
+    row = server._get_index().get_yoink(match["item_id"]) if match else None
+    return _x_siblings(server._get_index(), row) if row else []
+
+
+def repairs(idx, item, row, shelf, detail, *, retry=False):
+    """The saved items a queued save may write again, at the revision seen
+    now. A missing video of an X post is no reason to save the others again."""
+    own = dict(item)
+    if _misses_video(item, row):
+        rest = [name for name in item["missing"] if name != "video"]
+        own.update(missing=rest, completeness=item["completeness"] if rest else "complete")
+    out = [row] if needs_refresh(own, row, shelf, detail, retry=retry) else []
+    if x_post_ids(row):
+        out += [other for other in _x_siblings(idx, row) if other["video_id"] != row["video_id"]
+                and needs_refresh({}, other, None, detail)]
+    return {other["video_id"]: (other.get("metadata_json"), other.get("yoinked_at")) for other in out}
+
+
+def _misses_video(item, row):
+    # X videos are x_thread rows as well; only a post's words have an x_ id.
+    return bool(row) and not row["video_id"].startswith("x_") and "video" in (item.get("missing") or ())
+
+
+def _holds_several_as_one(row):
+    """Through 3.22.0 the videos of an X post became one item under the post's
+    id, with no length. A single video's item has the video's own id."""
+    meta = library_lookup._object((row or {}).get("metadata_json"))
+    return bool(row) and not meta.get("duration_seconds") and not meta.get("x_post_videos") and (
+        shelf_router.lookup_key(meta.get("url") or "") == f"x:{row['video_id']}")
+
+
 def _matches_options(server, row, options):
     """Check actual files before dedup, including after a worker restart."""
     from uoink_core.capture_options import matching_sidecar
@@ -249,7 +298,9 @@ def _caption_needs_retry(server, row):
 
 
 def needs_refresh(item, row, shelf, detail, *, retry=False):
-    return ((detail != "light" and library_lookup.is_light_capture(row))
+    return (_misses_video(item, row)
+            or (detail != "light" and _holds_several_as_one(row))
+            or (detail != "light" and library_lookup.is_light_capture(row))
             or (retry and "transcript" in item.get("missing", ()) and library_lookup.is_light_capture(row))
             or (row and library_lookup._object(row.get("metadata_json")).get("cut_off_reason") == "later_posts")
             or (bool(shelf) and item.get("completeness") in ("partial", "empty")))
@@ -336,7 +387,13 @@ def finish_row(idx, pending_id, receipt, job_id=None, *, transcript_reader=None,
         if text_id and row:
             db.execute("UPDATE yoinks SET metadata_json=json_remove(metadata_json,'$.video_failed') "
                        "WHERE video_id=? AND source_type='x_thread' AND json_valid(metadata_json)", (text_id,))
-        apply_pending_shelves(idx, db, pending_id, receipt, (text_id, item_id))
+        videos = _x_siblings(idx, row) if len(x_post_ids(row)) > 1 else []
+        if videos and "x_videos" not in receipt:  # a restart found them all saved
+            receipt["x_videos"] = {"in_post": len(x_post_ids(row)), "queued": [], "failed": [], "saved": [
+                {"video_id": video["video_id"], "title": video["title"],
+                 "url": library_lookup._object(video.get("metadata_json")).get("url")} for video in videos]}
+        apply_pending_shelves(idx, db, pending_id, receipt,
+                              (text_id, *(video["video_id"] for video in videos), item_id))
         db.execute("UPDATE pending_yoinks SET status='succeeded', succeeded_job_id=?, result_json=?, "
                    "last_error=NULL,last_error_code=NULL WHERE pending_id=? AND queue_status IN ('running','publishing')",
                    (job_id, json.dumps(receipt), pending_id))
@@ -377,7 +434,10 @@ def settle(server, idx, row):
                 if (options.special or needs_refresh(existing, saved, row["shelf"], row["detail"], retry=retry)
                         or (requires_transcript(row, server.DATA_ROOT, pending_id)
                             and not server._research_library_transcript(item_id))):
-                    repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
+                    if x_post_ids(saved) and not options.special:
+                        repair.update(repairs(idx, existing, saved, row["shelf"], row["detail"], retry=retry))
+                    else:
+                        repair[item_id] = (saved.get("metadata_json"), saved.get("yoinked_at"))
                     existing = None
         if options.special:
             if continuation or row.get("session_id"):
@@ -402,21 +462,20 @@ def settle(server, idx, row):
         elif continuation:
             existing = saved_match(server.DATA_ROOT, continuation, video=True)
             saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
-            # A post can hold several videos. The text item says when one is missing.
-            text_row = idx.get_yoink(text_id) if text_id else None
-            missing_video = library_lookup._object((text_row or {}).get("metadata_json")).get("video_failed") is True
-            if (existing and not missing_video
-                    and not needs_refresh(existing, saved, row["shelf"], row["detail"])):
-                return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
-            if saved:
-                repair[saved["video_id"]] = (saved.get("metadata_json"), saved.get("yoinked_at"))
+            if existing:
+                repair = repairs(idx, existing, saved, row["shelf"], row["detail"])
+                if not repair and not _misses_video(existing, saved):
+                    return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
             handler = object.__new__(server.Handler)
             handler.agent_light = row["detail"] == "light"
             with idx.capture_writer(pending_id, repair=repair):
                 group = getattr(local, "capture", None)
                 if group is not None:
                     group["repair"] = repair
-                _, result = server._capture_x_video(handler, {"shelf": row["shelf"]}, continuation)
+                _, result = server._capture_x_video(handler, {
+                    "shelf": row["shelf"], "interval": row["interval_seconds"],
+                    **({"long_video_mode": row["long_video_mode"]}
+                       if row["long_video_mode"] in ("chunked", "lite") else {})}, continuation)
                 if result.get("video_id"):
                     result["item_id"] = result["video_id"]
                 if text_id:
@@ -424,7 +483,7 @@ def settle(server, idx, row):
                     if not result.get("ok"):
                         result = {"ok": True, "partial": True, "item_id": text_id, "video": result,
                                   "partial_reason": "The post text saved, but the video did not."}
-                if (result.get("video") or {}).get("ok") is False:
+                elif (result.get("video") or {}).get("ok") is False:
                     result["partial"] = True  # some of the post's videos saved
         elif existing:
             return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
@@ -456,11 +515,18 @@ def settle(server, idx, row):
     receipt = {k: result[k] for k in ("ok", "already_saved", "item_id", "title", "url", "shelf", "source_type",
                                         "detail", "original_language", "highlights", "caption_language",
                                         "contact_sheet", "highlight_frames", "transcript_source", "completeness",
-                                        "missing", "caption_coverage", "shelves", "files_not_updated", "x_text", "partial",
+                                        "missing", "caption_coverage", "shelves", "files_not_updated", "x_text",
+                                        "x_videos", "partial",
                                         "partial_reason", "code", "retryable", "queued") if k in result}
+    if receipt.get("x_videos"):
+        # Which video is where, and why one failed. Paths stay out of the queue.
+        receipt["x_videos"] = {k: v if not isinstance(v, list) else [
+            {name: server._sanitize_error(str(entry[name])) if name == "error" else entry[name]
+             for name in ("video_id", "title", "url", "pending_id", "code", "error") if entry.get(name) is not None}
+            for entry in v] for k, v in receipt["x_videos"].items()}
     video = result.get("video") or {}
     if video:
-        receipt["video"] = {k: video[k] for k in ("ok", "queued", "pending_id", "reason", "code", "retryable")
+        receipt["video"] = {k: video[k] for k in ("ok", "url", "queued", "pending_id", "reason", "code", "retryable")
                             if k in video}
     video_pending = video.get("queued") and video.get("pending_id") == pending_id
     if result.get("ok") and not result.get("queued") and not result.get("partial") and not video_pending:

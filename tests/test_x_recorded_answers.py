@@ -17,6 +17,7 @@ import json
 import subprocess
 import sys
 import urllib.error
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
+import capture_queue  # noqa: E402
 import library_lookup  # noqa: E402
 import server  # noqa: E402
 import uoink_cli as cli  # noqa: E402
@@ -172,7 +174,35 @@ def two_videos(net, media, monkeypatch):  # noqa: F811
     monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url, **_k: url)
     monkeypatch.setattr(server, "_fetch_metadata", _real_fetch_metadata)
     monkeypatch.setattr(cli, "backend", lambda: server)
+    monkeypatch.setattr(server, "_run_extraction", stub_extraction(net))
+    # CI has no ffmpeg, and the queue asks the real machine.
+    monkeypatch.setattr(server._platform, "require_media", lambda: None)
+    net["saves"] = []
     return net
+
+
+def stub_extraction(net):
+    """Stands in for the download, as ``media`` does, and leaves in the index
+    what the real one leaves there: words, and the post's other videos."""
+    def save(url, _interval, folder, *, topic, metadata, long_video_mode="full", **_kw):
+        idx = server._get_index()
+        net["saves"].append(url)
+        if "before" in net:
+            net["before"](url)
+        side = {"transcript": [{"text": "Liftoff"}], "long_video_mode": long_video_mode,
+                **x_extractor.post_videos_field(metadata)}
+        existing = server._indexed_video_capture(url, metadata) or idx.get_yoink(metadata["id"])
+        idx.upsert_yoink({
+            "video_id": existing["video_id"] if existing else metadata["id"], "slug": folder.name, "topic": topic,
+            # The library files an X video as x_thread, like the post's words, which have an x_ id.
+            "title": metadata["title"], "source_type": "x_thread", "yoinked_at": server._now_iso(),
+            "metadata_json": json.dumps({"url": url, **library_lookup.video_capture_facts(side)}),
+            "corpus_path": str(folder / "clip.md"), "sidecar_path": str(folder / "clip.json")}, content="Offline video")
+        if "after" in net:
+            net["after"](url)
+        return {"ok": True, "title": metadata["title"], "folder": str(folder), "video_slug": folder.name,
+                "screenshot_count": 0}
+    return save
 
 
 def items(helper):  # noqa: F811
@@ -208,7 +238,7 @@ def test_each_video_of_a_post_is_its_own_item_beside_the_words(two_videos, helpe
 
 def test_the_terminal_names_the_second_video(two_videos, helper, capsys):  # noqa: F811
     assert cli.main(["capture", TWO_URL, "--full", "--text"]) == 0
-    assert f"Also saved: Clip [{SECOND}]" in capsys.readouterr().out
+    assert f"Also saved: {TITLE} #2 [{SECOND}]" in capsys.readouterr().out
 
 
 def test_saving_the_post_again_adds_no_item(two_videos, helper):  # noqa: F811
@@ -263,11 +293,14 @@ def test_the_link_of_the_second_video_saves_the_whole_post(two_videos, helper): 
     assert set(items(helper)) == {result["x_text"]["video_id"], FIRST, SECOND}
 
 
-def test_a_queued_second_video_saves_that_one_alone(two_videos, helper):  # noqa: F811
-    # The retry queue holds the second video's own link and hands it to /extract.
+@pytest.mark.parametrize("link", [
+    TWO_URL + "/video/2", TWO_URL.removeprefix("https://"), TWO_URL.replace("x.com", "twitter.com") + "?s=20"])
+def test_every_form_of_the_link_sent_to_the_video_route_saves_the_whole_post(two_videos, helper, link):  # noqa: F811
     handler = object.__new__(server.Handler)
-    _, reply = server._handler_reply(handler, handler._handle_extract, {"url": TWO_URL + "/video/2"})
-    assert reply["ok"] is True and set(items(helper)) == {SECOND} and "x_videos" not in reply
+    _, reply = server._handler_reply(handler, handler._handle_extract, {"url": link})
+    assert reply["ok"] is True and set(items(helper)) == {FIRST, SECOND}
+    assert [row["url"] for row in reply["x_videos"]["saved"]] == [TWO_URL, TWO_URL + "/video/2"]
+    assert not any(key.startswith("x_post") for key in reply)
 
 
 @pytest.mark.parametrize("link, number, args", [
@@ -288,7 +321,7 @@ def test_every_download_of_an_x_link_asks_for_one_video(link, number, args):
 def test_the_two_titles_differ(two_videos):
     first, second = (server._fetch_metadata(link) for link in (TWO_URL, TWO_URL + "/video/2"))
     assert (first["id"], first["duration"], first["title"]) == (FIRST, 65.44, TITLE + " #1")
-    assert first["x_post_videos"] == [FIRST, SECOND]
+    assert first["x_post_videos"] == [{"id": FIRST, "number": 1}, {"id": SECOND, "number": 2}]
     assert (second["id"], second["duration"], second["title"]) == (SECOND, 27.193, TITLE + " #2")
 
 
@@ -321,3 +354,247 @@ def test_a_new_save_repairs_the_old_item_and_touches_no_other(two_videos, tmp_pa
     else:
         with pytest.raises(FileExistsError):
             server._verify_video_capture_folder(folder, TWO_URL, metadata, video_id=FIRST)
+
+
+# ---- a post with three videos, interrupted -----------------------------------
+
+THIRD = "2135778490000000003"  # made up: X's answer for a third video, in the recorded shape
+ALL = {FIRST, SECOND, THIRD}
+
+
+@pytest.fixture
+def three_videos(two_videos, helper, monkeypatch):  # noqa: F811
+    third = dict(VIDEO, id=THIRD, title=TITLE + " #3", duration=9.0, webpage_url=TWO_URL, playlist_index=3)
+    monkeypatch.setitem(POST_ANSWER, "entries", [*POST_ANSWER["entries"], third])
+    two_videos["yt_dlp"][f"{TWO_URL}/video/3"] = dict(SECOND_ANSWER, id=THIRD, duration=9.0)
+    monkeypatch.setattr(capture_queue, "check_output", lambda _server: {"ok": True})
+    monkeypatch.setattr(server, "DATA_ROOT", helper._path.parent)  # the queue opens index.db there itself
+    return two_videos
+
+
+def videos(helper):  # noqa: F811
+    return {item for item in items(helper) if not item.startswith("x_")}
+
+
+def shelves(helper, item_id):  # noqa: F811
+    with helper.read_snapshot() as db:
+        row = db.execute("SELECT * FROM yoinks WHERE video_id=?", (item_id,)).fetchone()
+    return set(library_lookup.row_shelves(dict(row, shelf=row["topic"])))
+
+
+def queue_row(helper):  # noqa: F811
+    with helper.read_snapshot() as db:
+        (row,) = db.execute("SELECT * FROM capture_queue_rows").fetchall()
+    return dict(row, result=json.loads(row["result_json"] or "{}"))
+
+
+def due_now(helper):  # noqa: F811
+    with helper.write_transaction() as db:
+        db.execute("UPDATE pending_yoinks SET retry_after='2020-01-01T00:00:00'")
+
+
+@pytest.mark.parametrize("stop_after", [1, 2, 3])
+@pytest.mark.parametrize("asked", ["queue add", "retry queue"])
+def test_an_interrupted_queued_save_ends_with_every_video_on_every_shelf(
+        three_videos, helper, monkeypatch, stop_after, asked):  # noqa: F811
+    class Killed(BaseException):
+        """The process ends here: no handler may turn it into an answer."""
+    blocked = server._is_youtube_block
+
+    def not_caught(exc):
+        if isinstance(exc, Killed):
+            raise exc
+        return blocked(exc)
+    monkeypatch.setattr(server, "_is_youtube_block", not_caught)
+
+    def kill(_url):
+        if len(three_videos["saves"]) == stop_after:
+            raise Killed
+    if asked == "queue add":
+        assert capture_queue.add(server, [TWO_URL], "Rockets", "full", "normal")["ok"] is True
+        source_class = "x"
+    else:
+        assert tools.call_tool("uoink_x", {"url": TWO_URL})["ok"] is True
+        pending_id = helper.enqueue_pending(TWO_URL, 30, "2020-01-01T00:00:00")
+        with helper.write_transaction() as db:
+            helper.remember_pending_shelf(db, pending_id, "Rockets")
+        source_class = "video"
+    pending_id = queue_row(helper)["pending_id"]
+    with helper.write_transaction() as db:
+        helper.remember_pending_shelf(db, pending_id, "Landings")
+    three_videos["after"] = kill
+    with pytest.raises(Killed):
+        capture_queue.worker_pass(server, source_class)
+    assert len(videos(helper)) == stop_after
+    if stop_after < 3:  # the library says so before anything runs again
+        assert lookup(helper)["complete"] is False
+    del three_videos["after"]
+    capture_queue.worker_pass(server, source_class)
+    if queue_row(helper)["status"] == "failed":
+        # A retry-queue row stopped while saving is reported, and Retry finishes it.
+        assert asked == "retry queue" and "interrupted" in queue_row(helper)["last_error"]
+        assert helper.retry_pending_now(queue_row(helper)["pending_id"])
+        due_now(helper)
+        capture_queue.worker_pass(server, source_class)
+    assert videos(helper) == ALL
+    row = queue_row(helper)
+    assert row["status"] == "succeeded", row
+    assert {video["video_id"] for video in row["result"]["x_videos"]["saved"]} == ALL
+    assert row["result"]["x_videos"]["failed"] == row["result"]["x_videos"]["queued"] == []
+    # The retry queue was asked for the videos, "queue add" for the whole post.
+    for item in items(helper) if asked == "queue add" else ALL:
+        assert {"Rockets", "Landings"} <= shelves(helper, item), item
+    assert lookup(helper)["complete"] is True
+    # Nothing that was already saved is fetched twice.
+    assert sorted(three_videos["saves"]) == [TWO_URL, TWO_URL + "/video/2", TWO_URL + "/video/3"]
+
+
+@pytest.mark.parametrize("again", ["capture", "queue add"])
+def test_another_shelf_does_not_hide_a_missing_video(three_videos, helper, again):  # noqa: F811
+    third = three_videos["yt_dlp"].pop(f"{TWO_URL}/video/3")
+    three_videos["yt_dlp"][f"{TWO_URL}/video/3"] = "ERROR: [twitter] HTTP Error 503: Service Unavailable\n"
+    first = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full", "shelf": "Rockets"})
+    assert first["partial"] is True and videos(helper) == {FIRST, SECOND}
+    # Saving only the words again must not hide it either.
+    assert tools.call_tool("uoink_x", {"url": TWO_URL})["ok"] is True
+    assert all("video" in item["missing"] for item in lookup(helper)["items"])
+    three_videos["yt_dlp"][f"{TWO_URL}/video/3"] = third
+    if again == "capture":
+        assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full", "shelf": "Landings"})["partial"] is False
+    else:
+        assert capture_queue.add(server, [TWO_URL], "Landings", "full", "normal")["results"][0]["status"] == "queued"
+        capture_queue.worker_pass(server, "x")
+        assert three_videos["saves"].count(TWO_URL) == 1
+    assert videos(helper) == ALL and lookup(helper)["complete"] is True
+    assert all("Landings" in shelves(helper, item) for item in videos(helper))
+    # Whole now, so another shelf is only another shelf.
+    assert capture_queue.add(server, [TWO_URL], "Third", "full", "normal")["results"][0]["status"] == "already_saved"
+
+
+def test_one_video_that_fails_stops_no_other(three_videos, helper):  # noqa: F811
+    def broken(url):
+        if url == TWO_URL:
+            raise RuntimeError("the download stopped")
+    three_videos["before"] = broken
+    result = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})
+    assert result["ok"] is True and result["partial"] is True and result["item_id"] == SECOND, result
+    assert videos(helper) == {SECOND, THIRD}
+    assert [row["url"] for row in result["x_videos"]["failed"]] == [TWO_URL]
+    assert result["partial_reason"] == "Saved 2 of this post's 3 videos. Did not save: video 1."
+    assert lookup(helper)["complete"] is False
+
+
+def test_a_number_x_does_not_answer_for_is_listed_and_the_next_is_saved(three_videos, helper):  # noqa: F811
+    three_videos["yt_dlp"][f"{TWO_URL}/video/2"] = "ERROR: [twitter] HTTP Error 503: Service Unavailable\n"
+    result = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})
+    assert videos(helper) == {FIRST, THIRD} and result["partial"] is True
+    assert [row["url"] for row in result["x_videos"]["failed"]] == [TWO_URL + "/video/2"]
+
+
+def test_when_no_video_saves_the_words_say_so(three_videos, helper):  # noqa: F811
+    three_videos["before"] = lambda _url: (_ for _ in ()).throw(RuntimeError("the download stopped"))
+    result = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})
+    assert result["ok"] is True and result["partial"] is True and result["code"] == "video_failed"
+    assert videos(helper) == set() and lookup(helper)["items"][0]["missing"] == ["video"]
+
+
+def test_a_later_video_that_has_to_wait_queues_the_whole_post_once(
+        three_videos, helper, media, monkeypatch, capsys):  # noqa: F811
+    def ownership(url):
+        busy = "Another save is running." if "/video/" in url else None
+        return nullcontext(type(media)(**{**vars(media), "busy": busy}))
+    free = server._manual_extraction_ownership
+    monkeypatch.setattr(server, "_manual_extraction_ownership", ownership)
+    assert cli.main(["capture", TWO_URL, "--full", "--shelf", "Rockets"]) == cli.EXIT_PENDING
+    result = json.loads(capsys.readouterr().out)
+    assert result["item_id"] == FIRST and result["partial"] is True, result
+    row = queue_row(helper)  # one row, for the post
+    assert row["url"] == TWO_URL
+    assert [(v["url"], v["pending_id"]) for v in result["x_videos"]["queued"]] == [
+        (TWO_URL + "/video/2", row["pending_id"]), (TWO_URL + "/video/3", row["pending_id"])]
+    assert result["partial_reason"].endswith("Waiting in the retry queue: video 2, video 3.")
+    monkeypatch.setattr(server, "_manual_extraction_ownership", free)
+    due_now(helper)
+    capture_queue.worker_pass(server, "video")
+    assert queue_row(helper)["status"] == "succeeded"
+    assert videos(helper) == ALL and three_videos["saves"].count(TWO_URL) == 1
+    assert all("Rockets" in shelves(helper, item) for item in videos(helper))
+
+
+def test_a_queued_failure_names_the_video(three_videos, helper):  # noqa: F811
+    three_videos["yt_dlp"][f"{TWO_URL}/video/3"] = "ERROR: [twitter] HTTP Error 503: Service Unavailable\n"
+    capture_queue.add(server, [TWO_URL], None, "full", "normal")
+    capture_queue.worker_pass(server, "x")
+    row = queue_row(helper)
+    assert row["status"] in ("pending", "failed"), row
+    assert "x_videos" in row["result"], row
+    assert [video["url"] for video in row["result"]["x_videos"]["failed"]] == [TWO_URL + "/video/3"]
+    assert "Did not save: video 3." in row["last_error"]
+    assert "folder" not in json.dumps(row["result"])
+
+
+def test_a_full_save_replaces_each_light_copy_once(three_videos, helper):  # noqa: F811
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "light"})["ok"] is True
+    assert all(library_lookup.is_light_capture(helper.get_yoink(video)) for video in ALL)
+    three_videos["saves"].clear()
+    assert capture_queue.add(server, [TWO_URL], None, "full", "normal")["results"][0]["status"] == "queued"
+    capture_queue.worker_pass(server, "x")
+    assert queue_row(helper)["status"] == "succeeded", queue_row(helper)
+    assert not any(library_lookup.is_light_capture(helper.get_yoink(video)) for video in ALL)
+    assert len(three_videos["saves"]) == 3
+
+
+def test_a_shelf_lookup_still_knows_the_videos_on_other_shelves(three_videos, helper):  # noqa: F811
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full", "shelf": "Rockets"})["ok"] is True
+    server._reshelve([(SECOND, "Elsewhere")])
+    with helper.read_snapshot() as db:
+        found = library_lookup.lookup_library([TWO_URL], shelf="Rockets", data_root=server.DATA_ROOT, db=db)
+    assert SECOND not in {item["item_id"] for item in found["results"][0]["items"]}
+    assert found["results"][0]["complete"] is True
+
+
+def test_the_videos_of_one_post_are_not_duplicates(three_videos, helper):  # noqa: F811
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})["ok"] is True
+    with helper.read_snapshot() as db:
+        rows = [dict(row, item_id=row["video_id"]) for row in db.execute("SELECT * FROM yoinks")]
+    assert library_lookup._audit_duplicates(rows) == []
+
+
+def old_one_item_save(helper, handle="SpaceX"):  # noqa: F811
+    """What 3.22.0 made of the post: one item under the post's id, without a length."""
+    folder = server.DESKTOP_ROOT / "old"
+    folder.mkdir(parents=True)
+    old = f"https://x.com/{handle}/status/{TWO}"
+    (folder / "old.json").write_text(json.dumps({"video_id": TWO, "url": old}), encoding="utf-8")
+    (folder / "metadata.json").write_text(json.dumps({"id": TWO, "webpage_url": old}), encoding="utf-8")
+    (folder / "old.md").write_text("old", encoding="utf-8")
+    helper.upsert_yoink({"video_id": TWO, "slug": "old", "topic": "X", "title": TITLE, "source_type": "x_thread",
+                         "metadata_json": json.dumps({"url": old, "duration_seconds": 0.0}), "yoinked_at": "2026-12-25",
+                         "corpus_path": str(folder / "old.md"), "sidecar_path": str(folder / "old.json")}, content="old")
+
+
+def test_a_queued_save_repairs_the_old_one_item_save_once(three_videos, helper):  # noqa: F811
+    assert tools.call_tool("uoink_x", {"url": TWO_URL, "video": False})["ok"] is True
+    old_one_item_save(helper)
+    for _again in range(2):
+        assert capture_queue.add(server, [TWO_URL], None, "full", "normal")["ok"] is True
+        capture_queue.worker_pass(server, "x")
+        assert videos(helper) == {TWO, SECOND, THIRD} and lookup(helper)["complete"] is True
+    assert sorted(three_videos["saves"]) == [TWO_URL, TWO_URL + "/video/2", TWO_URL + "/video/3"]
+
+
+@pytest.mark.parametrize("handle", ["SpaceX", "i", "elonmusk"])
+def test_the_old_one_item_save_is_found_under_any_handle(two_videos, helper, handle):  # noqa: F811
+    old_one_item_save(helper, handle)
+    metadata = server._fetch_metadata(TWO_URL)
+    assert server._indexed_video_capture(TWO_URL, metadata)["video_id"] == TWO
+    second = server._fetch_metadata(TWO_URL + "/video/2")
+    assert server._indexed_video_capture(TWO_URL + "/video/2", second) is None
+    # A failed repair leaves it as it was, so the first video is still missing.
+    two_videos["before"] = lambda url: (_ for _ in ()).throw(RuntimeError("no")) if url == TWO_URL else None
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})["partial"] is True
+    assert videos(helper) == {TWO, SECOND} and lookup(helper)["complete"] is False
+    del two_videos["before"]
+    # Repaired in place, it is the first video of the two.
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})["partial"] is False
+    assert videos(helper) == {TWO, SECOND} and lookup(helper)["complete"] is True

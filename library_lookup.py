@@ -126,6 +126,7 @@ def video_capture_facts(sidecar):
         "has_supporting_content": bool(sidecar.get("description") or sidecar.get("screenshots")
                                        or sidecar.get("media_file") or sidecar.get("comments")),
         **({"x_text": sidecar["x_text"]} if sidecar.get("x_text") else {}),
+        **({"x_post_videos": sidecar["x_post_videos"]} if sidecar.get("x_post_videos") else {}),
         **({"long_video_mode": "agent_light"} if sidecar.get("long_video_mode") == "agent_light" else {}),
     }
 
@@ -317,8 +318,6 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                                resolve_sidecar_roots=lambda _: [storage_root])
         if not match["ok"]:
             return None
-        if any("video" in item["missing"] for item in match["results"][0]["items"]) and "video" in kinds:
-            return None  # one of an X post's videos is missing: save the post again
         items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds or
                  ("generic" in kinds and capture_kind(item) == "page")]
         if len(items) != 1 or items[0]["completeness"] != "complete":
@@ -439,6 +438,39 @@ def _lookup_items(rows, wanted, shelf, data_root, sidecar_roots):
     return matches
 
 
+def mark_missing_videos(matches, rows):
+    """Say so when a link's X post has a video the library doesn't hold.
+
+    Each saved video of a post with several lists all their ids
+    (``x_post_videos``). What is missing follows from the rows themselves, so
+    an interrupted save, a failed video and a later save of the post's words
+    all read the same. Only a lookup by link says this: each item is whole."""
+    plans, live, listed = {}, set(), set()
+    for row in rows:
+        live.add(row["item_id"])
+        if '"x_post_videos"' not in (row["metadata_json"] or ""):
+            continue
+        listed.add(row["item_id"])
+        meta = _object(row["metadata_json"])
+        ids = meta.get("x_post_videos")
+        if not isinstance(ids, list):
+            continue
+        for key in {shelf_router.lookup_key(link) for link in _stored_links(meta)} & matches.keys():
+            if key not in plans or (row["saved_at"] or "") >= plans[key][0]:
+                plans[key] = (row["saved_at"] or "", [str(item_id) for item_id in ids])
+    for key, (_saved_at, ids) in plans.items():
+        found = live | {item["item_id"] for item in matches[key]}
+        # Through 3.22.0 one item under the post's id held them all. A save
+        # that repairs it makes it the first video, with a list of its own.
+        if all(item_id in found or (item_id == ids[0] and key[2:] in listed) for item_id in ids):
+            continue
+        for item in matches[key]:
+            if "video" not in item["missing"]:
+                item["missing"] = [*item["missing"], "video"]
+            if item["completeness"] in ("complete", "unknown"):
+                item["completeness"] = "partial"
+
+
 _SHELF_SELECT = shelf_router.display_shelf_sql("topic") + " AS shelf"
 _ITEMS_QUERY = (f"SELECT {_SHELF_SELECT}, video_id AS item_id, title, "
                 "COALESCE(NULLIF(source_type, ''), 'video') AS source_type, "
@@ -477,7 +509,9 @@ def link_completeness(url, get_index):
             rows = conn.execute(_ITEMS_QUERY, (shelf_router.FALLBACK,)).fetchall()
     except (OSError, sqlite3.Error, RuntimeError):
         return {"completeness": "unknown", "missing": []}
-    items = _lookup_items(rows, [key], None, None, lambda _root: [])[key]
+    matches = _lookup_items(rows, [key], None, None, lambda _root: [])
+    mark_missing_videos(matches, rows)
+    items = matches[key]
     best = _best_match(items)
     if best is None:
         return {"completeness": "none", "missing": []}
@@ -549,6 +583,7 @@ def lookup_library(urls=None, *, shelf=None, complete_only=False, strict=False,
         failure = _add_connected(root, db, matches, shelf)
         if failure:
             return failure
+    mark_missing_videos(matches, rows)
     results = []
     distinct = {item["item_id"]: item["shelves"] for items in matches.values() for item in items}
     for url, key in zip(urls, keys):
@@ -671,6 +706,8 @@ def _audit_duplicates(rows):
                 and re.fullmatch(r"[A-Za-z0-9_-]{11}", identity)):
             links.append(identity)
         keys = {key for link in links if (key := shelf_router.lookup_key(link))}
+        if "x_post_videos" in _object(row.get("metadata_json")):
+            keys = {f"{key}/{identity}" for key in keys}  # one post, several different videos
         joined = {identity}
         for key in keys:
             if key in owners:

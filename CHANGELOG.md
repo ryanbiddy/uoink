@@ -15,7 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Saving an X post with two or more videos now saves each video as its own item, with its own
   length, screenshots and transcript, beside the post's words. Uoink used to make one item out of
   them, with no transcript and a length of zero. Save such a post again in full to repair the old
-  item. If one video fails, the others stay saved and the answer says which one is missing.
+  item. If one video fails or has to wait, the others stay saved, the answer says which one is
+  missing, and looking up the link says so until it is saved.
 
 ## [3.22.0] - 2026-12-25
 

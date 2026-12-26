@@ -2185,7 +2185,7 @@ def human(payload, *, index=None):
     if payload.get("partial") is True and payload.get("code") == "video_failed":
         video = payload["video"]
         cause = error_text(video) if video.get("error") else video["code"]
-        return f"{payload['partial_reason']} {label(cause)}"
+        return f"{terminal_label(payload['partial_reason'])} {label(cause)}"
     def capture_limits(value):
         evidence = value.get("x_capture") if isinstance(value, dict) else None
         if not isinstance(evidence, dict):
@@ -2315,6 +2315,8 @@ def emit(payload, text=False, *, index=None):
         if not text:
             print(error_text(payload), file=sys.stderr)
         return EXIT_PENDING if pending else EXIT_FAILURE
+    if payload.get("partial") is True and (payload.get("x_videos") or {}).get("queued"):
+        return EXIT_PENDING  # one video of an X post waits in the retry queue
     if payload.get("partial") is True and "item_id" in payload and payload.get("code") == "video_failed":
         return EXIT_PENDING if payload.get("retryable") else EXIT_PARTIAL
     return EXIT_PENDING if pending else EXIT_SUCCESS

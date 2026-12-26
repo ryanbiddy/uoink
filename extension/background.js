@@ -1890,10 +1890,10 @@ async function captureXArticleFromTab(tabId, pageUrl) {
 // An X post with two or more videos: each is saved as its own item, and the
 // helper's x_videos says how that went.
 function xVideosMessage(data) {
-  const { in_post: total, saved, queued, failed, note } = data.x_videos;
-  let message = `Saved ${saved.length} of this post's ${total} videos.`;
-  if (queued.length) message += ` ${queued.length} waiting in the queue.`;
-  if (failed.length) message += ` ${STC.describeFailure(failed[0]) || failed[0].error || "Another didn't save."}`;
+  const { saved, failed, note } = data.x_videos;
+  // partial_reason names the videos that failed or wait in the retry queue.
+  let message = data.partial_reason || `Saved this post's ${saved.length === 1 ? "video" : `${saved.length} videos`}.`;
+  if (failed.length) message += ` ${STC.describeFailure(failed[0]) || failed[0].error || ""}`.trimEnd();
   return note ? `${message} ${note}` : message;
 }
 

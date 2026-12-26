@@ -674,15 +674,17 @@ Since 2026-12-18 X answers HTTP 403 to every app that asks its public post looku
 
 X's public copy cuts long posts short. When X's lookup answers, it lists only the posts before the saved one. In Settings, Capture, `fxtwitter_enrichment_enabled` lets Uoink fetch cut-off text and Articles by post ID. A separate switch, `fxtwitter_thread_lookup`, sends every saved X post ID to FxTwitter to fetch the author's whole thread. It requires the first switch. Both default off, and upgrading leaves whole-thread lookup off. To save from X directly, open the post on X and click Uoink this post in the extension. Saving the link to a thread's last post brings the earlier ones only when X's lookup answers. An X Article link answers `x_login_wall` from `uoink_x`, `uoink_url` and `uoink_page`. Open it on X and click Uoink this article.
 
-A post with two or more videos saves each one as its own item. The answer is the first video's, and `x_videos` covers them all:
+A post with two or more videos saves each one as its own item. The answer is the first one that saved, and `x_videos` covers them all:
 
 | Field | Meaning |
 |---|---|
 | `in_post` | Number of videos X lists with the post. |
 | `saved` | Each saved video's `video_id`, `title`, `url` and `folder`. The first keeps the post's link. The others end in `/video/2` to `/video/4`, X's own numbering, which counts the post's photos too. |
-| `queued` | Videos waiting in the retry queue, with `url` and `pending_id`. |
-| `failed` | Videos that did not save, with `url`, `error` and `code`. The answer is then `partial`, and saving the link again gets them. |
+| `queued` | Videos waiting in the retry queue, with `url` and `pending_id`. One queue row holds the post's link and saves every video still missing. |
+| `failed` | Videos that did not save, with `url`, `error` and `code`. |
 | `note` | Present when X lists a video that has no number in this post, such as a GIF or the video of a quoted post. Save the quoted post to keep that one. |
+
+With a video in `failed` or `queued` the answer is `partial`, and `partial_reason` names the videos by X's number. Exit 4 means a video waits or can be retried, exit 5 that one failed for good. `has --complete` and the lookup tools then report every saved item of the link as `partial` with `missing: ["video"]`, also after an interrupted save, until all the videos are in the library. Removing one of them counts as missing it. Save the link again, or run `uoink queue add` on it, which fetches only what is missing.
 
 Any link to the post saves the whole post, including its `/video/2` link. A session keeps the first video of a post and says so in `notice`.
 
