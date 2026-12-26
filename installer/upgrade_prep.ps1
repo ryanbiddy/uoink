@@ -1,5 +1,5 @@
-# The Windows installer's PrepareToInstall hook runs this script from {tmp}
-# before copying the new helper into {app}.
+# The Windows installer runs this script from {tmp} before it puts the new helper
+# in {app}.
 #
 # The old helper must release its port so the new helper can bind it.
 # Failure to stop recovery or release the port stops setup before it
@@ -12,8 +12,9 @@
 # supervisor does not treat as a user's Quit. A stop file that was already
 # there before setup started is the user's own Quit and is left alone.
 #
-# When the new version is copied, setup moves python.exe away and runs this again
-# with -SweepOnly. It stops the uoink_mcp.py an AI app started during the copy.
+# An update runs this after copying the new version beside the old one. It then
+# moves python.exe away and runs this again with -SweepOnly, to stop a uoink_mcp.py
+# that an AI app started in between.
 # When a file cannot be moved, -HoldersOf names the programs that have it open,
 # for the message setup shows. It stops nothing.
 
@@ -68,12 +69,7 @@ function Test-UserStopFile($path) {
     } catch { return $true }
 }
 
-function Stop-InstalledPython {
-    $roots = @(
-        $InstallDir,
-        (Join-Path $env:LOCALAPPDATA 'Uoink'),
-        (Join-Path $env:LOCALAPPDATA 'Yoink')
-    )
+function Stop-InstalledPython($roots) {
     try {
         $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop
     } catch {
@@ -158,7 +154,8 @@ if ($HoldersOf) {
 
 if ($SweepOnly) {
     Write-PrepLog 'python.exe moved away -- stopping any Uoink python started since'
-    Stop-InstalledPython
+    # Windows still reports the path they were started from.
+    Stop-InstalledPython @(Join-Path $InstallDir 'python')
     exit 0
 }
 
@@ -185,14 +182,16 @@ Write-PrepLog '==== upgrade prep start ===='
 Write-PrepLog ("LOCALAPPDATA={0}" -f $env:LOCALAPPDATA)
 $portStart = Test-Port5179Bound
 Write-PrepLog ("port 5179 bound at start? {0}" -f $portStart)
-# Written before anything is stopped: setup also reads it to start the old
-# helper again when the update fails.
+# Written before the helper stops: setup also reads it to start the old helper
+# again when the update fails, or on its next run if it was ended.
 if ($portStart -and $RestartMarker) {
     try {
         [System.IO.File]::WriteAllText($RestartMarker, 'restart')
         Write-PrepLog 'helper was running before the upgrade -- setup will start it again'
     } catch {
         Write-PrepLog ("could not write the restart marker: {0}" -f $_.Exception.Message)
+        # A first install has no folder yet and starts its helper anyway.
+        if (Test-Path -LiteralPath $InstallDir) { exit 1 }
     }
 }
 
@@ -248,7 +247,11 @@ if (-not $freed) {
 } else {
     Write-PrepLog 'port is free -- still stopping Yoink/Uoink python processes to unlock GUI DLLs'
 }
-Stop-InstalledPython
+Stop-InstalledPython @(
+    $InstallDir,
+    (Join-Path $env:LOCALAPPDATA 'Uoink'),
+    (Join-Path $env:LOCALAPPDATA 'Yoink')
+)
 $freedAfterKill = Wait-PortFree 2
 Write-PrepLog ("port 5179 free after Stop-Process wait? {0}" -f $freedAfterKill)
 if (-not $freedAfterKill) {

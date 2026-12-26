@@ -15,7 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Windows update finishes while an AI app is connected to Uoink. Setup copies the new
   version next to the installed one, then switches folders by renaming them, which Windows
   allows while a program is using the files. It used to stop at the first file in use and
-  leave a mix of two versions.
+  leave a mix of two versions. Uoink keeps running during the copy and stops for a few
+  seconds at the end.
 - If an update cannot finish, the version you had stays in place, its helper starts again,
   and setup says what to close. That covers a file no one may move, a full disk, a cancelled
   setup and a computer that turns off halfway. The next run of setup undoes a switch that

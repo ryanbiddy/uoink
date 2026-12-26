@@ -19,6 +19,8 @@ function Get-CimInstance {
     return @(
         [pscustomobject]@{ExecutablePath=(Join-Path $InstallDir 'python\pythonw.exe'); ProcessId=123},
         [pscustomobject]@{ExecutablePath=(Join-Path ($InstallDir + '-foreign') 'python\pythonw.exe'); ProcessId=456}
+        # Someone's own project in the data folder. Only the full stop below may match it.
+        if ($SweepOnly) { [pscustomobject]@{ExecutablePath=(Join-Path $InstallDir 'mine\.venv\Scripts\python.exe'); ProcessId=789} }
     )
 }
 function Stop-Process {

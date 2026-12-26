@@ -114,10 +114,10 @@ jobs:
           retention-days: 14
 
       # These two install and update Uoink for real. The runner is thrown away afterwards.
-      - name: Update the published version while an AI app is connected
+      - name: Update a published version while an AI app is connected
         env:
-          PUBLISHED: https://github.com/ryanbiddy/uoink/releases/download/v3.22.0/Uoink-Setup-3.22.0.exe
-          PUBLISHED_SHA256: 42ba2e534a519af2f358c95e519beecb6f647db918567f31306b321b5bb7cf59
+          PUBLISHED: https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/Uoink-Setup-3.21.0.exe
+          PUBLISHED_SHA256: 42addee58c147c9ce24f6ad994ea9dec7079ba2b8e9a19aafa181e752d1bd6af
         run: |
           $old = Join-Path $env:RUNNER_TEMP 'published-setup.exe'
           curl.exe --fail --silent --show-error --location --retry 3 --output $old $env:PUBLISHED

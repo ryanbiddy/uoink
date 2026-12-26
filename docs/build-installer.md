@@ -32,10 +32,9 @@ they change the workflow, `build.ps1`, files under `installer/`,
 The Windows runner verifies the [Inno Setup 6.7.3 download](https://github.com/jrsoftware/issrc/releases/tag/is-6_7_3)
 by SHA-256 and passes that compiler to `build.ps1 -IsccPath`. The build checks
 cached downloads again and compares the staged Python packages with the lock.
-Then `scripts/check_windows_update.py` updates the published version on the
+Then `scripts/check_windows_update.py` updates the published 3.21.0 on the
 runner while an AI app is connected, and `tests/test_update_swap.py` stops an
-update at each awkward moment. After a release, point that step at the new
-published installer.
+update at each awkward moment.
 The job has read access to the repository and needs no signing credentials.
 It never creates or updates a release.
 

@@ -2,7 +2,7 @@
 
 Compiles the real installer/uoink.iss over a payload of tiny files and runs the
 resulting setup in isolated mode, in a temporary folder. The compiled copy has
-its own AppId and writes no shortcuts or uninstall entry. It never contacts port
+its own AppId, writes no shortcuts and its uninstall entry is removed at the end. It never contacts port
 5179 and never stops a process. The end-to-end cases need Windows and the Inno
 Setup compiler (UOINK_TEST_ISCC, or the default install folder).
 """
@@ -26,6 +26,7 @@ FILES = ISS.split('\n[Files]', 1)[1].split('\n[Icons]', 1)[0]
 LOCAL = () if os.environ.get('CI') else (r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
                                          r'C:\Program Files\Inno Setup 6\ISCC.exe')
 ISCC = next((p for p in (os.environ.get('UOINK_TEST_ISCC'), *LOCAL) if p and Path(p).is_file()), None)
+CSC = Path(os.environ.get('WINDIR', ''), 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
 real_setup = pytest.mark.skipif(os.name != 'nt' or not ISCC, reason='needs Windows and Inno Setup 6')
 LOADED = 'python/Lib/site-packages/PIL/_imaging.pyd'
 
@@ -57,13 +58,20 @@ def test_every_file_goes_through_the_staging_folder_and_the_swap_runs_last():
 BIG = 'models/embed-bundled/big.bin'
 
 
-def compile_setup(work, version, *, big=False):
+APP_ID = str(uuid.uuid4()).upper()
+
+
+def compile_setup(work, version, *, big=False, broken=False):
     """The real script, with a stub payload. Every stub names its version."""
-    build = work / f'build-{version}-{big}'
+    build = work / f'build-{version}-{big}-{broken}'
     staging = build / 'installer/staging'
     (staging / 'python').mkdir(parents=True)
+    # Setup runs these: a program that ends at once and reports success. Two compiles differ.
+    if not (work / 'ok.exe').exists():
+        (work / 'ok.cs').write_text('class P { static int Main() { return 0; } }')
+        subprocess.run([CSC, '/nologo', f'/out:{work / "ok.exe"}', str(work / 'ok.cs')], check=True, capture_output=True, timeout=60)
     for name in ('python.exe', 'pythonw.exe'):
-        (staging / 'python' / name).write_text(f'{version} {name}')
+        (staging / 'python' / name).write_bytes(b'' if broken else (work / 'ok.exe').read_bytes() + version.encode())
     for source, _ in sources():
         names = [source] if '*' not in source else [source.replace('*', 'one.txt'), source.replace('*', 'sub\\two.txt')]
         for name in names:
@@ -85,9 +93,8 @@ def compile_setup(work, version, *, big=False):
     text = re.sub(r'(?m)^(Wizard(Small)?Image\w*|SetupIconFile|SignTool|SignedUninstaller\w*|SignToolRetryCount)=.*\n', '', text)
     text = re.sub(r'(?s)\n\[Icons\].*?(?=\n\[Run\])', '\n', text)
     text = text.replace('Compression=lzma2/max', 'Compression=none').replace('SolidCompression=yes', 'SolidCompression=no')
-    text = text.replace('[Setup]\n', '[Setup]\nCreateUninstallRegKey=no\n', 1)
     text = re.sub(r'#define AppVersion .*', f'#define AppVersion "{version}"', text)
-    text = text.replace('8F3E1B27-9C6A-4E5D-A2B8-7D4C1E0F93A5', str(uuid.uuid4()).upper())
+    text = text.replace('8F3E1B27-9C6A-4E5D-A2B8-7D4C1E0F93A5', APP_ID)
     script = build / 'installer/uoink.iss'
     script.write_text(text, encoding='utf-8')
     result = subprocess.run([ISCC, '/Q', str(script)], capture_output=True, text=True, timeout=120)
@@ -98,8 +105,15 @@ def compile_setup(work, version, *, big=False):
 @pytest.fixture(scope='module')
 def setups(tmp_path_factory):
     work = tmp_path_factory.mktemp('setups')
-    return {'1.0.0': compile_setup(work, '1.0.0'), '2.0.0': compile_setup(work, '2.0.0'),
-            'slow 2.0.0': compile_setup(work, '2.0.0', big=True)}
+    yield {'1.0.0': compile_setup(work, '1.0.0'), '2.0.0': compile_setup(work, '2.0.0'),
+            'slow 2.0.0': compile_setup(work, '2.0.0', big=True),
+            'broken 2.0.0': compile_setup(work, '2.0.0', broken=True)}
+    import winreg
+    key = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{' + APP_ID + '}_is1'
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+    except FileNotFoundError:
+        pass
 
 
 class Install:
@@ -108,13 +122,16 @@ class Install:
         (tmp_path / 'profile').mkdir(parents=True)
         self.runs = 0
 
-    def start(self, version, mode='/VERYSILENT'):
+    def command(self, version, mode):
         self.runs += 1
         self.log = self.root / f'setup-{self.runs}.log'
-        return subprocess.Popen(
+        return (
             f'"{self.setups[version]}" {mode} /SUPPRESSMSGBOXES /NORESTART /ISOLATED=1 /DIR="{self.app}" '
             f'/PROFILE="{self.root / "profile"}" /PORT=18099 /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS '
             f'/TASKS="" /LOG="{self.log}"')
+
+    def start(self, version, mode='/VERYSILENT'):
+        return subprocess.Popen(self.command(version, mode))
 
     def run(self, version, mode='/VERYSILENT'):
         return self.start(version, mode).wait(timeout=120)
@@ -122,15 +139,18 @@ class Install:
     def log_text(self):
         return self.log.read_text(encoding='utf-8-sig', errors='replace')
 
-    def tree(self):
-        """Every program file and its bytes. Uninstaller and data files are not the version."""
+    def tree(self, *skip):
+        """Every program file and its bytes. Uninstaller and data files are not the version.
+
+        Inno keeps the next uninstaller as is-*.tmp beside the old one until setup succeeds."""
         return {path.relative_to(self.app).as_posix(): path.read_bytes()
                 for path in self.app.rglob('*') if path.is_file()
-                and not path.name.startswith('unins') and path.name not in ('isolated-install.json', 'index.db', '.updated-files', '.update-lock')}
+                and path.relative_to(self.app).parts[0] not in skip
+                and not re.fullmatch(r'unins.*|is-\w+\.tmp', path.name) and path.name not in ('isolated-install.json', 'index.db', '.updated-files', '.update-lock')}
 
     def previous(self):
         """The tree while a copy is running beside it."""
-        return {k: v for k, v in self.tree().items() if not k.startswith('.new-version/')}
+        return self.tree('.new-version')
 
     def leftovers(self):
         return sorted(path.name for path in self.app.iterdir()
@@ -186,7 +206,7 @@ def test_update_completes_while_a_program_has_our_library_loaded(installed, clea
     holder = hold(LOAD, installed.app / LOADED)
     try:
         assert installed.run('2.0.0') == 0, installed.log_text()[-2000:]
-        assert {k: v for k, v in installed.tree().items() if not k.startswith('.old-version/')} == clean_2
+        assert installed.tree('.old-version') == clean_2
         assert holder.poll() is None
         assert installed.leftovers() == ['.old-version']
     finally:
@@ -243,6 +263,93 @@ def test_file_that_cannot_move_leaves_the_old_version_and_names_the_program(inst
     assert re.search(r'Close .*[Pp]ython.*, then run the update again\.', log)
 
 
+class PrivateDesktop:
+    """Runs a program where its windows never show on the screen of whoever runs the tests."""
+
+    def __init__(self):
+        from ctypes import wintypes as w
+        self.w, self.user, self.kernel = w, ctypes.WinDLL('user32'), ctypes.WinDLL('kernel32')
+        self.name = f'uoink-test-{os.getpid()}'
+        self.user.CreateDesktopW.restype = w.HANDLE
+        self.user.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPVOID, w.DWORD, w.DWORD, w.LPVOID]
+        self.handle = self.user.CreateDesktopW(self.name, None, None, 0, 0x10000000, None)
+        assert self.handle, 'no private desktop'
+
+    def start(self, command):
+        w = self.w
+
+        class StartupInfo(ctypes.Structure):
+            _fields_ = [('cb', w.DWORD), ('reserved', w.LPWSTR), ('desktop', w.LPWSTR), ('title', w.LPWSTR),
+                        ('numbers', w.DWORD * 8), ('words', w.WORD * 2), ('handles', w.HANDLE * 4)]
+
+        class ProcessInfo(ctypes.Structure):
+            _fields_ = [('process', w.HANDLE), ('thread', w.HANDLE), ('pid', w.DWORD), ('tid', w.DWORD)]
+
+        info, self.info = StartupInfo(desktop=self.name), ProcessInfo()
+        info.cb = ctypes.sizeof(info)
+        assert self.kernel.CreateProcessW(None, ctypes.create_unicode_buffer(command), None, None, False, 0,
+                                          None, None, ctypes.byref(info), ctypes.byref(self.info))
+
+    def exit_code(self, milliseconds):
+        """None while it runs."""
+        self.kernel.WaitForSingleObject.argtypes = [self.w.HANDLE, self.w.DWORD]
+        if self.kernel.WaitForSingleObject(self.info.process, milliseconds):
+            return None
+        code = self.w.DWORD()
+        self.kernel.GetExitCodeProcess(self.w.HANDLE(self.info.process), ctypes.byref(code))
+        return code.value
+
+    def boxes(self):
+        """{window: its text} for each message box."""
+        w, found = self.w, {}
+        callback = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        text = ctypes.create_unicode_buffer(2000)
+
+        def child(window, box):
+            self.user.GetWindowTextW(w.HWND(window), text, 2000)
+            self.words.append(text.value)
+            return True
+
+        def top(window, _):
+            self.user.GetClassNameW(w.HWND(window), text, 2000)
+            if text.value == '#32770' and self.user.IsWindowVisible(w.HWND(window)):
+                self.words = []
+                self.user.EnumChildWindows(w.HWND(window), callback(child), 0)
+                found[window] = '\n'.join(self.words)
+            return True
+
+        self.user.EnumDesktopWindows(w.HANDLE(self.handle), callback(top), 0)
+        return found
+
+    def close_box(self, window):
+        self.user.PostMessageW(self.w.HWND(window), 0x10, self.w.WPARAM(0), self.w.LPARAM(0))
+
+
+@real_setup
+@pytest.mark.parametrize('held,message', [
+    ('uoink_core/one.txt', 'Uoink was not updated. Your current version is still installed.'),  # after the copy
+    ('.update-lock', 'Another Uoink setup is already updating this folder'),  # before it
+])
+def test_update_now_keeps_the_message_open_until_someone_reads_it(installed, held, message):
+    # Update now runs /SILENT. Inno's own message box closed itself in 0.1 s here.
+    desktop = PrivateDesktop()
+    (installed.app / held).touch()
+    holder = hold('import sys; f = open(sys.argv[1])', installed.app / held)
+    try:
+        desktop.start(installed.command('2.0.0', '/SILENT'))
+        deadline = time.monotonic() + 90
+        while not (boxes := desktop.boxes()):
+            assert time.monotonic() < deadline and desktop.exit_code(100) is None, installed.log_text()[-1500:]
+        assert desktop.exit_code(3000) is None
+        assert desktop.boxes() == boxes
+        (window, words), = boxes.items()
+        assert message in words
+        desktop.close_box(window)
+        assert desktop.exit_code(30000)
+    finally:
+        close(holder)
+
+
 def wait_for(process, condition):
     deadline = time.monotonic() + 60
     while not condition():
@@ -293,30 +400,51 @@ def kill_setup(process, log):
             time.sleep(0.1)
 
 
-@real_setup
-@pytest.mark.parametrize('steps', [1, 9, 60, 10**6])
-def test_update_cut_off_during_the_swap_is_undone_exactly(installed, clean_2, steps):
-    """The state a power cut leaves after the first N renames."""
-    before = installed.tree()
+def staged_swap(installed):
+    """A checked copy of 2.0.0 in the staging folder, and the renames that swap it in."""
     new = Install(installed.root / 'other', installed.setups)
     assert new.run('2.0.0') == 0
     staged = installed.app / '.new-version'
     shutil.copytree(new.app, staged, ignore=shutil.ignore_patterns('unins*', 'isolated-*'))
     names = ['python', *(n for n in os.listdir(staged) if n not in ('python', 'models')),
              *('models\\' + n for n in os.listdir(staged / 'models'))]
-    journal = [('python\\' + n, '.old-version\\1\\.started\\' + n) for n in ('python.exe', 'pythonw.exe')]
-    journal += [(n, '.old-version\\1\\' + n) for n in names]
-    journal += [('.new-version\\' + n, n) for n in reversed(names)]
-    journal = journal[:steps]
-    for source, dest in journal:
-        if (installed.app / source).exists():
-            (installed.app / dest).parent.mkdir(parents=True, exist_ok=True)
-            os.rename(installed.app / source, installed.app / dest)
-    (installed.app / '.update-journal').write_text(''.join(f'{a}|{b}\n' for a, b in journal))
-    assert installed.tree() != before
+    return [*(('python\\' + n, '.old-version\\1\\.started\\' + n) for n in ('python.exe', 'pythonw.exe')),
+            *((n, '.old-version\\1\\' + n) for n in names),
+            *(('.new-version\\' + n, n) for n in reversed(names))]
+
+
+def rename(source, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(source, dest)
+
+
+@real_setup
+@pytest.mark.parametrize('done,undone,recorded,torn', [
+    (1, 0, 0, ''), (9, 0, 0, ''), (60, 0, 0, ''), (10**6, 0, 0, ''),
+    (1, 0, 0, 'python\\pyth'),      # stopped while writing the next line
+    (60, 0, 0, 'server.py|.old-ver'),
+    (0, 0, 0, 'python\\python.exe|.old'),
+    (10**6, 100, 100, ''),          # stopped during an undo, between two renames
+    (10**6, 100, 99, ''),           # or before the undone rename was recorded
+    (10**6, 100, 99, '<'),
+])
+def test_update_cut_off_during_the_swap_is_undone_exactly(installed, clean_2, done, undone, recorded, torn):
+    """The files a power cut leaves after N renames, and after part of an earlier undo."""
+    before, app = installed.tree(), installed.app
+    steps = staged_swap(installed)[:done]
+    assert undone < len(steps) or not undone
+    for source, dest in steps:
+        rename(app / source, app / dest)
+    for source, dest in steps[::-1][:undone]:
+        rename(app / dest, app / source)
+        if source.startswith('.new-version'):  # Inno's rollback removes these
+            shutil.rmtree(app / source) if (app / source).is_dir() else (app / source).unlink()
+    (app / '.update-journal').write_bytes(
+        ''.join(f'{a}|{b}\r\n' for a, b in steps).encode() + b'<\r\n' * recorded + torn.encode())
     # An open file in the staging folder stops this run right after the repair.
-    (staged / 'held.txt').write_text('')
-    holder = hold('import sys; f = open(sys.argv[1])', staged / 'held.txt')
+    (app / '.new-version').mkdir(exist_ok=True)
+    (app / '.new-version/held.txt').write_text('')
+    holder = hold('import sys; f = open(sys.argv[1])', app / '.new-version/held.txt')
     try:
         assert installed.run('2.0.0') != 0
         assert 'the previous version is back in place' in installed.log_text()
@@ -325,7 +453,69 @@ def test_update_cut_off_during_the_swap_is_undone_exactly(installed, clean_2, st
         close(holder)
     assert installed.run('2.0.0') == 0, installed.log_text()[-2000:]
     assert installed.tree() == clean_2 and installed.leftovers() == []
-    assert (installed.app / 'index.db').read_text() == 'library'
+    assert (app / 'index.db').read_text() == 'library'
+
+
+@real_setup
+def test_an_undo_that_is_stopped_twice_loses_nothing(installed):
+    before, app = installed.tree(), installed.app
+    steps = staged_swap(installed)
+    for source, dest in steps:
+        rename(app / source, app / dest)
+    (app / '.update-journal').write_bytes(''.join(f'{a}|{b}\r\n' for a, b in steps).encode())
+    # python goes back near the end, so this stops the undo after most of it.
+    holder = hold('import sys; f = open(sys.argv[1])', app / 'python/one.txt')
+    try:
+        for _ in range(2):
+            assert installed.run('2.0.0') != 0
+            assert 'could not undo it yet' in installed.log_text()
+            shutil.rmtree(app / '.new-version', ignore_errors=True)
+    finally:
+        close(holder)
+    (app / '.new-version').mkdir(exist_ok=True)
+    (app / '.new-version/held.txt').write_text('')
+    holder = hold('import sys; f = open(sys.argv[1])', app / '.new-version/held.txt')
+    try:
+        assert installed.run('2.0.0') != 0
+        assert installed.previous() == before
+    finally:
+        close(holder)
+
+
+@real_setup
+def test_files_someone_keeps_in_a_program_folder_survive(installed, clean_2):
+    mine = installed.app / 'assets/my clips/clip.txt'
+    mine.parent.mkdir()
+    mine.write_text('mine')
+    assert installed.run('2.0.0') == 0
+    assert installed.tree() == {**clean_2, 'assets/my clips/clip.txt': b'mine'}
+    assert installed.leftovers() == []
+
+
+@real_setup
+def test_python_that_cannot_start_stops_the_update(installed):
+    before = installed.tree()
+    assert installed.run('broken 2.0.0') == 5
+    assert installed.tree() == before and installed.leftovers() == []
+    assert "The new version's Python did not start." in installed.log_text()
+
+
+@real_setup
+def test_uninstall_after_an_update_removes_new_files_and_keeps_data(installed):
+    assert installed.run('2.0.0') == 0
+    # As if 2.0.0 had brought a new module: only an update's own list names it.
+    (installed.app / 'new_module.py').write_text('new')
+    with (installed.app / '.updated-files').open('a') as names:
+        names.write('new_module.py\nmodels\n')
+    download = installed.app / 'models/whisper/model.bin'
+    download.parent.mkdir()
+    download.write_text('downloaded')
+    subprocess.run(f'"{installed.app / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', timeout=120, check=True)
+    deadline = time.monotonic() + 30
+    while (installed.app / 'unins000.exe').exists() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert {p.relative_to(installed.app).as_posix() for p in installed.app.rglob('*') if p.is_file()} == {
+        'index.db', 'models/whisper/model.bin'}
 
 
 @real_setup

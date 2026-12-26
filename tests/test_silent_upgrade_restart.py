@@ -62,7 +62,7 @@ def prepare(*, previous_install, marker_written, isolated=False):
         return True, 0
 
     def fileexists(path):
-        if 'uoink-helper-restart.txt' in path:
+        if path == 'APP\\.update-restart':
             return marker_written
         if path.endswith(('\\uoink_supervisor.py', '\\server.py')):
             return previous_install
@@ -74,7 +74,8 @@ def prepare(*, previous_install, marker_written, isolated=False):
         isolatedcloseswitchesvalid=lambda: True, isolatedvalidatedeclaredinputs=lambda: True,
         log=logs.append, inttostr=str, extracttemporaryfile=lambda name: None,
         fileexists=fileexists, deletefile=lambda p: True, sw_hide='hidden',
-        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '',
+        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '', updatinginstall=False,
+        apppath=lambda name: 'APP\\' + name, stopprevioushelper=lambda: installer.call('StopPreviousHelper'),
     )
     installer = InstallerCallbacks(ISS, externals, execute)
     assert installer.call('PrepareToInstallFiles') == ''
@@ -89,7 +90,18 @@ def prepare(*, previous_install, marker_written, isolated=False):
 def test_prepare_decides_the_silent_start(previous_install, marker_written, wanted):
     logs, params = prepare(previous_install=previous_install, marker_written=marker_written)
     assert ('PrepareToInstall: a silent install starts the helper after setup' in logs) is wanted
-    assert params and '-RestartMarker "TMP\\uoink-helper-restart.txt"' in params[0]
+    assert params and '-RestartMarker "APP\\.update-restart"' in params[0]
+
+
+def test_update_keeps_the_helper_running_until_the_new_version_is_copied():
+    stopped = []
+    installer = InstallerCallbacks(ISS, dict(
+        expandconstant=lambda s: s, isolatedvalidatetargetdir=lambda *a: True, isolatedinstall=lambda: False,
+        prepareupdate=lambda: '', updatinginstall=True, stopprevioushelper=lambda: stopped.append(1) or ''), None)
+    assert installer.call('PrepareToInstallFiles') == ''
+    assert stopped == []
+    swap = ISS.split('procedure SwapInNewVersion();', 1)[1].split('\nend;', 1)[0]
+    assert swap.index('verify_install.ps1') < swap.index('StopPreviousHelper()') < swap.index('MoveItem(')
 
 
 def test_isolated_prepare_never_runs_prep_or_wants_a_start():

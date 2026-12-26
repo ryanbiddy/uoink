@@ -244,7 +244,7 @@ def test_inno_uninstall_mode_is_persisted_before_stop():
     assert "ordinary setup refuses an isolated target before preparation" in ISS
     assert "IsolatedValidateTargetDir(AppDir)" in prepare
     code_start = prepare.index("if not IsolatedValidateTargetDir(AppDir)")
-    assert code_start < prepare.index("ExtractTemporaryFile('upgrade_prep.ps1')")
+    assert code_start < prepare.index("StopPreviousHelper()")
 
 
 def test_inno_marker_match_is_exact_and_write_failure_aborts():

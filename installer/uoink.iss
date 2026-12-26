@@ -520,7 +520,7 @@ var
   UpdateFailure: String;
   UpdateLock: TFileStream;
   UpdateLockPath: String;
-  SwapSteps: TStringList;
+  JournalFailed: Boolean;
   BlockedPath: String;
   MoveRetriesLeft: Integer;
 
@@ -1847,14 +1847,14 @@ end;
    soon as it stops, so that is common. An update works like this instead:
 
    1. [Files] copies the new version to {app}\.new-version. The installed
-      version is untouched and still works if anything stops the copy.
-   2. After the last file, SwapInNewVersion renames each installed program file
-      or folder into {app}\.old-version and its new one into place. Windows
-      allows a rename while a program runs from the file or has it loaded.
-      python.exe goes first, then setup stops what still runs from it.
-   3. {app}\.update-journal lists the renames. Undoing them in reverse restores
-      the old version exactly. Deleting the journal is the commit. If it exists
-      when setup starts, an update was cut off during the swap and is undone.
+      version is untouched and keeps running, whatever stops the copy.
+   2. After the last file, SwapInNewVersion stops the helper, renames each
+      installed program file or folder into {app}\.old-version and renames its new
+      one into place. Windows allows a rename while a program runs from the file
+      or has it loaded. python.exe goes first, then setup stops what still runs.
+   3. {app}\.update-journal records each rename before it happens. Undoing them in
+      reverse restores the old version. Deleting the journal is the commit. If it
+      exists when setup starts, an update was cut off during the swap and is undone.
 
    {app} is also the data folder. Only names found in .new-version ever move. *)
 function AppPath(const Name: String): String;
@@ -1896,9 +1896,57 @@ begin
   end;
 end;
 
-function SaveSwapSteps(): Boolean;
+function FlushFileBuffers(Handle: Integer): Integer;
+external 'FlushFileBuffers@kernel32.dll stdcall';
+
+{ The journal only ever grows, so stopping setup or losing power can damage its
+  last line at most. "Source|Dest" is a rename about to happen, "<" takes back
+  the last one that still counts, and a line ending in "*" was cut off. }
+function AddToJournal(const Line: String): Boolean;
+var
+  Handle: Integer;
 begin
-  Result := SaveStringToFile(AppPath('.update-journal'), Utf8Encode(SwapSteps.Text), False);
+  Result := SaveStringToFile(AppPath('.update-journal'), Utf8Encode(Line) + #13#10, True);
+  if not Result then
+  begin
+    JournalFailed := True;
+    Exit;
+  end;
+  { On disk before the rename: GENERIC_WRITE, shared, open existing. }
+  Handle := IsolatedWinCreateFile(AppPath('.update-journal'), $40000000, 7, 0, 3, 0, 0);
+  if Handle <> -1 then
+  begin
+    FlushFileBuffers(Handle);
+    IsolatedWinCloseHandle(Handle);
+  end;
+end;
+
+{ The renames to undo, oldest first. }
+function ReadJournal(Steps: TStringList): Boolean;
+var
+  Saved: AnsiString;
+  Lines: TStringList;
+  I: Integer;
+begin
+  Result := LoadStringFromFile(AppPath('.update-journal'), Saved);
+  if not Result then
+    Exit;
+  if (Length(Saved) > 0) and (Saved[Length(Saved)] <> #10) then
+  begin
+    Result := AddToJournal('*');
+    Saved := Saved + '*';
+  end;
+  Lines := TStringList.Create;
+  Lines.Text := Utf8Decode(Saved);
+  for I := 0 to Lines.Count - 1 do
+    if Lines[I] = '<' then
+    begin
+      if Steps.Count > 0 then
+        Steps.Delete(Steps.Count - 1);
+    end
+    else if (Pos('|', Lines[I]) > 1) and (Lines[I][Length(Lines[I])] <> '*') then
+      Steps.Add(Lines[I]);
+  Lines.Free;
 end;
 
 { Rename, waiting while a program has the file open without sharing. One update
@@ -1919,14 +1967,12 @@ end;
   the install folder. }
 function SwapStep(const Source, Dest: String; Tries: Integer): Boolean;
 begin
-  Result := False;
-  SwapSteps.Add(Source + '|' + Dest);
-  if SaveSwapSteps() then
-    Result := RenameWithRetry(AppPath(Source), AppPath(Dest), Tries);
-  if not Result then
+  Result := AddToJournal(Source + '|' + Dest);
+  if Result then
   begin
-    SwapSteps.Delete(SwapSteps.Count - 1);
-    SaveSwapSteps();
+    Result := RenameWithRetry(AppPath(Source), AppPath(Dest), Tries);
+    if not Result then
+      AddToJournal('<');
   end;
 end;
 
@@ -1945,6 +1991,11 @@ begin
     if not DirExists(AppPath(Dest)) then
       if SwapStep(Source, Dest, 4) then
         Exit;
+    if JournalFailed then
+    begin
+      Result := False;
+      Exit;
+    end;
     ForceDirectories(AppPath(Dest));
     Names := ListFolder(AppPath(Source));
     try
@@ -1959,7 +2010,7 @@ begin
   else if FileExists(AppPath(Source)) then
   begin
     Result := SwapStep(Source, Dest, MoveRetriesLeft);
-    if not Result then
+    if not (Result or JournalFailed) then
     begin
       BlockedPath := AppPath(Source);
       Log('Update: could not move ' + BlockedPath);
@@ -1967,10 +2018,10 @@ begin
   end;
 end;
 
-{ Restore the version from before the swap. Safe to run again after a stop. }
+{ Restore the version from before the swap. Each undone rename leaves the journal
+  at once, so a second run after a stop never takes a restored file for a new one. }
 function UndoSwap(): Boolean;
 var
-  Saved: AnsiString;
   Steps: TStringList;
   I, Bar: Integer;
   Source, Dest, Folder: String;
@@ -1978,31 +2029,31 @@ begin
   Result := True;
   if not FileExists(AppPath('.update-journal')) then
     Exit;
-  Result := LoadStringFromFile(AppPath('.update-journal'), Saved);
-  if not Result then
-    Exit;
   MoveRetriesLeft := 60;
   Steps := TStringList.Create;
   try
-    Steps.Text := Utf8Decode(Saved);
+    Result := ReadJournal(Steps);
     for I := Steps.Count - 1 downto 0 do
-    begin
-      Bar := Pos('|', Steps[I]);
-      Source := AppPath(Copy(Steps[I], 1, Bar - 1));
-      Dest := AppPath(Copy(Steps[I], Bar + 1, Length(Steps[I])));
-      { No Dest: this step never ran, or an earlier undo already did it. }
-      if Result and (Bar > 1) and PathExists(Dest) then
+      if Result then
       begin
-        RemoveDir(Source);
-        ForceDirectories(ExtractFileDir(Source));
-        Result := (not PathExists(Source)) and RenameWithRetry(Dest, Source, MoveRetriesLeft);
-        if not Result then
-          Log('Update: could not put back ' + Source);
-        Folder := ExtractFileDir(Dest);
-        while Result and (Length(Folder) > Length(AppPath(''))) and RemoveDir(Folder) do
-          Folder := ExtractFileDir(Folder);
+        Bar := Pos('|', Steps[I]);
+        Source := AppPath(Copy(Steps[I], 1, Bar - 1));
+        Dest := AppPath(Copy(Steps[I], Bar + 1, Length(Steps[I])));
+        { No Dest: this rename never ran, or its undo was not recorded. }
+        if PathExists(Dest) then
+        begin
+          RemoveDir(Source);
+          ForceDirectories(ExtractFileDir(Source));
+          Result := (not PathExists(Source)) and RenameWithRetry(Dest, Source, MoveRetriesLeft);
+          if not Result then
+            Log('Update: could not put back ' + Source);
+          Folder := ExtractFileDir(Dest);
+          while Result and (Length(Folder) > Length(AppPath(''))) and RemoveDir(Folder) do
+            Folder := ExtractFileDir(Folder);
+        end;
+        if Result then
+          Result := AddToJournal('<');
       end;
-    end;
   finally
     Steps.Free;
   end;
@@ -2010,6 +2061,49 @@ begin
     Result := DeleteFile(AppPath('.update-journal'));
   if Result then
     Log('Update: the previous version is back in place');
+end;
+
+{ Someone can keep files of their own in a program folder. Copying over it never
+  removed them, so move them across. python and the bundled models are replaced whole. }
+procedure KeepAddedFiles(const OldFolder, Folder: String);
+var
+  Names: TStringList;
+  I: Integer;
+  Source, Dest: String;
+begin
+  Names := ListFolder(AppPath(OldFolder));
+  for I := 0 to Names.Count - 1 do
+  begin
+    Source := OldFolder + '\' + Names[I];
+    Dest := Names[I];
+    if Folder <> '' then
+      Dest := Folder + '\' + Names[I];
+    if (Dest = 'python') or (Dest = 'models') or (Dest = '.started') or (Names[I] = '__pycache__') then
+      Continue;
+    if DirExists(AppPath(Source)) then
+      KeepAddedFiles(Source, Dest)
+    else if not PathExists(AppPath(Dest)) then
+    begin
+      ForceDirectories(ExtractFileDir(AppPath(Dest)));
+      if RenameFile(AppPath(Source), AppPath(Dest)) then
+        Log('Update: kept ' + Dest);
+    end;
+  end;
+  Names.Free;
+end;
+
+{ False while a program still uses a file in it. }
+function RemoveOldVersions(): Boolean;
+var
+  Names: TStringList;
+  I: Integer;
+begin
+  Names := ListFolder(AppPath('.old-version'));
+  for I := 0 to Names.Count - 1 do
+    KeepAddedFiles('.old-version\' + Names[I], '');
+  Names.Free;
+  DelTree(AppPath('.old-version'), True, True, True);
+  Result := not DirExists(AppPath('.old-version'));
 end;
 
 { Runs upgrade_prep.ps1 in one of its small extra modes. }
@@ -2099,10 +2193,85 @@ begin
     Exit;
   end;
   DelTree(AppPath('.new-version'), True, True, True);
-  DelTree(AppPath('.old-version'), True, True, True);
+  RemoveOldVersions();
   if DirExists(AppPath('.new-version')) then
     Result := 'A program is using files from an earlier update in ' + AppPath('.new-version') +
       '. Restart Windows, then run setup again.';
+end;
+
+(* Stop the old helper before copying files so the new helper can bind its
+   port. Keep setup markers across upgrades. The helper uses the old splash
+   marker to recognize an established install.
+
+   Note: this block + the ones below use Pascal's other comment delimiter
+   instead of the house brace style because Inno's Pascal Script does NOT
+   nest comments, and the bodies below need to reference literal Inno
+   constants whose names embed brace characters. *)
+function StopPreviousHelper(): String;
+var
+  ScriptPath: string;
+  RestartMarker: string;
+  FreshInstall: Boolean;
+  ResultCode: Integer;
+  Executed: Boolean;
+  AppDir: String;
+begin
+  Result := '';
+  AppDir := ExpandConstant('{app}');
+  (* No helper files yet: a fresh install. The silent start treats it like
+     the default-checked finish page box. *)
+  FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
+  (* In {app}, not {tmp}: setup may be ended before it can start the helper again. *)
+  RestartMarker := AppPath('.update-restart');
+
+  (* dontcopy file -- ExtractTemporaryFile pulls it into {tmp} the first
+     time we call it. ScriptPath then resolves to that {tmp} location. *)
+  try
+    ExtractTemporaryFile('upgrade_prep.ps1');
+  except
+    Log('PrepareToInstall: ExtractTemporaryFile(upgrade_prep.ps1) failed');
+    Result := 'Uoink setup could not prepare the upgrade. Close Uoink and run setup again.';
+    Exit;
+  end;
+
+  ScriptPath := ExpandConstant('{tmp}\upgrade_prep.ps1');
+  if FileExists(ScriptPath) then
+  begin
+    ResultCode := -1;
+    Executed := Exec(
+      'powershell.exe',
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -RestartMarker "' + RestartMarker + '"',
+      ExpandConstant('{tmp}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode);
+    Log('PrepareToInstall: upgrade_prep.ps1 exited with code ' + IntToStr(ResultCode));
+    if (not Executed) or (ResultCode <> 0) then
+    begin
+      Result := 'Uoink setup could not stop the previous helper. Close Uoink or restart Windows, then run setup again. Details are in your Temp folder as uoink-upgrade-prep.log.';
+      Exit;
+    end;
+  end else
+  begin
+    Result := 'Uoink setup is missing its upgrade preparation script. Download setup again.';
+    Exit;
+  end;
+
+  (* The script writes the marker only when the old helper was answering
+     before the script stopped it. *)
+  HelperStartWanted := FreshInstall or FileExists(RestartMarker);
+  if HelperStartWanted then
+    Log('PrepareToInstall: a silent install starts the helper after setup');
+end;
+
+function NewPythonStarts(const Name: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(AppPath('.new-version\python\' + Name), '-B -c "import ssl, sqlite3"',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  if not Result then
+    Log('Update: the new ' + Name + ' did not start');
 end;
 
 { Leaving with Abort makes Inno remove
@@ -2123,12 +2292,24 @@ begin
     Log('Update: the new version is not complete (' + IntToStr(ResultCode) + ')');
     Abort;
   end;
+  { A security program can remove or block a new python.exe. }
+  if not (NewPythonStarts('python.exe') and NewPythonStarts('pythonw.exe')) then
+  begin
+    UpdateFailure := 'The new version''s Python did not start. If a security program blocked it, allow Uoink, ' +
+      'then run the update again.';
+    Abort;
+  end;
+  if not IsolatedInstall() then
+  begin
+    UpdateFailure := StopPreviousHelper();
+    if UpdateFailure <> '' then
+      Abort;
+  end;
 
   I := 1;
   while DirExists(AppPath('.old-version\' + IntToStr(I))) do
     I := I + 1;
   OldDir := '.old-version\' + IntToStr(I) + '\';
-  SwapSteps := TStringList.Create;
   MoveRetriesLeft := 60;
   Names := ListFolder(AppPath('.new-version'));
   try
@@ -2150,6 +2331,7 @@ begin
       Names.Insert(0, 'python');
     end;
     { The uninstaller only knows the .new-version paths of an update. }
+    JournalFailed := False;
     if not LoadStringFromFile(AppPath('.updated-files'), Saved) then
       Saved := '';
     Moved := SaveStringToFile(AppPath('.updated-files'), MergedNames(Saved, Names), False);
@@ -2190,7 +2372,7 @@ begin
   end;
   Log('Update: the new version is in place');
   DelTree(AppPath('.new-version'), True, True, True);
-  if not DelTree(AppPath('.old-version'), True, True, True) then
+  if not RemoveOldVersions() then
     Log('Update: a program still uses files of the old version. The next update removes them.');
 end;
 
@@ -2213,13 +2395,18 @@ begin
     Names := TStringList.Create;
     Names.Text := Utf8Decode(Saved);
     for I := 0 to Names.Count - 1 do
-      if Trim(Names[I]) <> '' then
-        DelTree(AppPath(Names[I]), True, True, True);
+      { models itself also holds downloads. }
+      if (Trim(Names[I]) <> '') and (Names[I] <> 'models') then
+        if FileExists(AppPath(Names[I])) then
+          DeleteFile(AppPath(Names[I]))
+        else
+          DelTree(AppPath(Names[I]), True, True, True);
     Names.Free;
     DeleteFile(AppPath('.updated-files'));
   end;
   DelTree(AppPath('.new-version'), True, True, True);
   DelTree(AppPath('.old-version'), True, True, True);
+  DeleteFile(AppPath('.update-restart'));
   RemoveDir(AppPath('models'));
   RemoveDir(ExpandConstant('{app}'));
 end;
@@ -2228,7 +2415,7 @@ procedure StartInstalledHelper();
 var
   ResultCode: Integer;
 begin
-  if IsolatedInstall() or (not FileExists(ExpandConstant('{tmp}\uoink-helper-restart.txt'))) or
+  if IsolatedInstall() or (not FileExists(AppPath('.update-restart'))) or
      (not FileExists(AppPath('uoink_supervisor.py'))) then
     Exit;
   if Exec(AppPath('python\pythonw.exe'), '"' + AppPath('uoink_supervisor.py') + '" --quiet',
@@ -2238,32 +2425,42 @@ begin
     Log('Update: could not start the installed helper again');
 end;
 
+{ Inno's own MsgBox closes by itself here, before anyone can read it: it is a
+  window of setup's, and setup is already quitting. }
+function WindowsMessageBox(Owner: Integer; Text, Caption: String; Flags: Integer): Integer;
+external 'MessageBoxW@user32.dll stdcall';
+
 { Runs on every way out of setup, after Inno has removed a stopped copy. }
 procedure DeinitializeSetup();
 var
   Failure: String;
-  Prepared: Boolean;
+  Prepared, Restored: Boolean;
 begin
   Prepared := UpdateLock <> nil;
+  Restored := True;
   if Prepared and not SwapFinished then
   begin
-    if not UndoSwap() then
-      UpdateFailure := 'Setup could not put every file of your current version back. ' +
-        'Restart Windows and run setup again. Your library is not affected.'
-    else
+    Restored := UndoSwap();
+    if Restored then
     begin
       DelTree(AppPath('.new-version'), True, True, True);
-      DelTree(AppPath('.old-version'), True, True, True);
+      RemoveOldVersions();
     end;
   end;
   ReleaseUpdateLock();
+  if Restored and not SetupFinished then
+    StartInstalledHelper();
+  if Restored then
+    DeleteFile(AppPath('.update-restart'));
   if SetupFinished then
     Exit;
-  StartInstalledHelper();
 
   Failure := UpdateFailure;
   if SwapFinished then
     Failure := 'Uoink was updated, but setup stopped before its last steps. Run setup again to finish them.'
+  else if not Restored then
+    Failure := 'Setup stopped and could not put every file of your current version back. ' +
+      'Restart Windows, then run setup again. Your library is not affected.'
   else if Prepared and CopyStarted then
   begin
     if Failure = '' then
@@ -2277,27 +2474,14 @@ begin
     Exit;
   Log(Failure);
   { Update now runs setup with /SILENT /SUPPRESSMSGBOXES while someone watches,
-    so this must not be the suppressible kind of box. winget and npx use
-    /VERYSILENT and read the exit code. }
-  if not IsolatedCmdSwitchPresent('VERYSILENT') then
-    MsgBox(Failure, mbError, MB_OK);
+    so this must show even then. npx and winget read the exit code: npx uses
+    /VERYSILENT, winget that or /SP- /SILENT. }
+  if not (IsolatedCmdSwitchPresent('VERYSILENT') or IsolatedCmdSwitchPresent('SP-')) then
+    WindowsMessageBox(0, Failure, '{#AppName} Setup', $50010);  { OK, error icon, in front }
 end;
 
-(* Stop the old helper before copying files so the new helper can bind its
-   port. Keep setup markers across upgrades. The helper uses the old splash
-   marker to recognize an established install.
-
-   Note: this block + the ones below use Pascal's other comment delimiter
-   instead of the house brace style because Inno's Pascal Script does NOT
-   nest comments, and the bodies below need to reference literal Inno
-   constants whose names embed brace characters. *)
 function PrepareToInstallFiles(): String;
 var
-  ScriptPath: string;
-  RestartMarker: string;
-  FreshInstall: Boolean;
-  ResultCode: Integer;
-  Executed: Boolean;
   AppDir: String;
 begin
   Result := '';
@@ -2337,53 +2521,11 @@ begin
     Result := PrepareUpdate();
     Exit;
   end;
-  (* Before anything is stopped: this repairs an update that was cut off. *)
+  (* This also repairs an update that was cut off. *)
   Result := PrepareUpdate();
-  if Result <> '' then
-    Exit;
-  (* No helper files yet: a fresh install. The silent start treats it like
-     the default-checked finish page box. *)
-  FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
-  RestartMarker := ExpandConstant('{tmp}\uoink-helper-restart.txt');
-
-  (* dontcopy file -- ExtractTemporaryFile pulls it into {tmp} the first
-     time we call it. ScriptPath then resolves to that {tmp} location. *)
-  try
-    ExtractTemporaryFile('upgrade_prep.ps1');
-  except
-    Log('PrepareToInstall: ExtractTemporaryFile(upgrade_prep.ps1) failed');
-    Result := 'Uoink setup could not prepare the upgrade. Close Uoink and run setup again.';
-    Exit;
-  end;
-
-  ScriptPath := ExpandConstant('{tmp}\upgrade_prep.ps1');
-  if FileExists(ScriptPath) then
-  begin
-    ResultCode := -1;
-    Executed := Exec(
-      'powershell.exe',
-      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -RestartMarker "' + RestartMarker + '"',
-      ExpandConstant('{tmp}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode);
-    Log('PrepareToInstall: upgrade_prep.ps1 exited with code ' + IntToStr(ResultCode));
-    if (not Executed) or (ResultCode <> 0) then
-    begin
-      Result := 'Uoink setup could not stop the previous helper. Close Uoink or restart Windows, then run setup again. Details are in your Temp folder as uoink-upgrade-prep.log.';
-      Exit;
-    end;
-  end else
-  begin
-    Result := 'Uoink setup is missing its upgrade preparation script. Download setup again.';
-    Exit;
-  end;
-
-  (* The script writes the marker only when the old helper was answering
-     before the script stopped it. *)
-  HelperStartWanted := FreshInstall or FileExists(RestartMarker);
-  if HelperStartWanted then
-    Log('PrepareToInstall: a silent install starts the helper after setup');
+  (* An update leaves the helper running during the copy. SwapInNewVersion stops it. *)
+  if (Result = '') and not UpdatingInstall then
+    Result := StopPreviousHelper();
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

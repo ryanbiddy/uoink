@@ -40,10 +40,15 @@ def check(condition, message):
     say('ok:', message)
 
 
-def setup(path, mode, label):
+def start_setup(path, mode, label):
     log = Path(os.environ['RUNNER_TEMP']) / f'{label}.log'
+    return subprocess.Popen(f'"{path}" {mode} /SUPPRESSMSGBOXES /NORESTART /LOG="{log}"'), log
+
+
+def setup(path, mode, label):
     started = time.monotonic()
-    code = subprocess.run(f'"{path}" {mode} /SUPPRESSMSGBOXES /NORESTART /LOG="{log}"', timeout=1200).returncode
+    process, log = start_setup(path, mode, label)
+    code = process.wait(timeout=1200)
     say(f'{label}: exit {code} after {time.monotonic() - started:.0f} s')
     for line in log.read_text('utf-8-sig', 'replace').splitlines():
         if any(word in line for word in ('Update:', 'PrepareToInstall:', 'was not updated', 'Close ', 'verification', 'Rolling')):
@@ -51,14 +56,18 @@ def setup(path, mode, label):
     return code
 
 
-def health(seconds):
+def health(seconds, version):
+    """The helper's answer, once it is this version."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen('http://127.0.0.1:5179/health', timeout=2) as answer:
-                return json.load(answer)
+                found = json.load(answer)
+                if found.get('version') == version:
+                    return found
         except (OSError, ValueError):
-            time.sleep(1)
+            pass
+        time.sleep(1)
     return None
 
 
@@ -82,30 +91,33 @@ class ConnectedApp(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.process, self.going, self.answers = None, True, []
+        self.process, self.going, self.answered = None, True, None
 
     def run(self):
         hello = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
             'protocolVersion': '2025-06-18', 'capabilities': {}, 'clientInfo': {'name': 'check', 'version': '1'}}}
         while self.going:
             try:
-                self.process = subprocess.Popen([str(APP / 'python/python.exe'), str(APP / 'uoink_mcp.py')],
-                                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self.process.stdin.write(json.dumps(hello).encode() + b'\n')
-                self.process.stdin.flush()
-                line = self.process.stdout.readline()
+                process = self.process = subprocess.Popen([str(APP / 'python/python.exe'), str(APP / 'uoink_mcp.py')],
+                                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                process.stdin.write(json.dumps(hello).encode() + b'\n')
+                process.stdin.flush()
+                line = process.stdout.readline()
                 if line:
-                    self.answers.append((time.monotonic(), json.loads(line)['result']['serverInfo']))
-                self.process.wait()
+                    self.answered = process, json.loads(line)['result']['serverInfo']['version']
+                process.wait()
             except OSError:
                 pass
             time.sleep(0.5)
 
-    def answered_since(self, moment, seconds=60):
+    def connected(self, version, seconds=60):
+        """The process that is running now is the one that gave this version."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            if self.answers and self.answers[-1][0] > moment and self.process.poll() is None:
-                return True
+            if self.answered:
+                process, answer = self.answered
+                if process is self.process and process.poll() is None and answer == version:
+                    return True
             time.sleep(0.5)
         return False
 
@@ -118,6 +130,7 @@ def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.name != 'nt':
         raise SystemExit('Only for a disposable GitHub Windows runner: this replaces the installed Uoink.')
     old_setup, new_setup, inventory = map(Path, sys.argv[1:])
+    new = Path(__file__).resolve().parents[1].joinpath('VERSION').read_text().strip()
     new_files = {}
     for line in inventory.read_text(encoding='utf-8').splitlines():
         value, name = line.split('  ', 1)
@@ -125,7 +138,10 @@ def main():
 
     check(not APP.exists(), 'Uoink is not installed yet')
     check(setup(old_setup, '/VERYSILENT', 'install-published') == 0, 'the published version installed')
-    check(health(120), 'its helper answers')
+    old = (APP / 'VERSION').read_text().strip()
+    check(old != new, f'the update is from {old} to {new}')
+    first = health(120, old)
+    check(first, 'its helper answers')
     check((APP / 'token.txt').is_file() and (APP / 'index.db').is_file(), 'the library exists')
     token = (APP / 'token.txt').read_bytes()
     user_model = APP / 'models/downloaded-by-user/model.bin'
@@ -135,38 +151,51 @@ def main():
 
     app = ConnectedApp()
     app.start()
-    check(app.answered_since(0), 'an AI app is connected')
+    check(app.connected(old), 'an AI app is connected')
+
+    # Someone ends setup, or the computer turns off, during the long copy.
+    process, _ = start_setup(new_setup, '/VERYSILENT', 'ended-update')
+    deadline = time.monotonic() + 300
+    while not (APP / '.new-version/server.py').exists():
+        if process.poll() is not None or time.monotonic() > deadline:
+            raise SystemExit('FAILED: the copy never started')
+        time.sleep(0.05)
+    subprocess.run(['taskkill', '/F', '/T', '/PID', str(process.pid)], capture_output=True)
+    process.wait()
+    check(program_files(new_files) == before, 'ending setup during the copy changes no installed file')
+    now = health(5, old)
+    check(now and now['pid'] == first['pid'], 'the same helper never stopped')
+    check(app.connected(old, 5), 'the AI app is still connected')
 
     # A program that keeps one file open without sharing it stops the update.
     holder = hold(OPEN_FILE, APP / 'server.py')
-    moment = time.monotonic()
     check(setup(new_setup, '/VERYSILENT', 'blocked-update') != 0, 'a blocked update reports failure')
     holder.kill()
     check(program_files(new_files) == before, 'every file of the installed version is unchanged')
     check(not [name for name in OUR_FILES if (APP / name).exists()], 'no update files are left')
-    check(health(120), 'the installed helper answers again')
-    check(app.answered_since(moment), 'the AI app is connected again')
+    now = health(120, old)
+    check(now and now['pid'] != first['pid'], 'the installed helper was started again')
+    check(app.connected(old), 'the AI app is connected again')
 
     # What Update now runs, with the AI app connected and a library loaded elsewhere.
     library = next((APP / 'python/Lib/site-packages/PIL').glob('_imaging.cp*.pyd'))
     holder = hold(LOAD_LIBRARY, library)
     check(setup(new_setup, '/SILENT', 'update') == 0, 'the update finished')
-    moment = time.monotonic()
     check(holder.poll() is None, 'the other program kept running')
     installed = program_files(new_files)
     # Setup leaves these two out on purpose.
     wrong = [name for name in new_files if installed[name] != new_files[name]
              and name != 'upgrade_prep.ps1' and not name.startswith('installer-assets/')]
     check(not wrong, f'all {len(new_files)} files are the new ones {wrong[:5]}')
-    check(health(120), 'the new helper answers')
-    check(app.answered_since(moment), 'the AI app is connected to the new version')
+    check(health(120, new), 'the new helper answers')
+    check(app.connected(new), 'the AI app is connected to the new version')
     check((APP / 'token.txt').read_bytes() == token and user_model.is_file(), 'the token and a downloaded model are kept')
     holder.kill()
 
     # A second run removes what the other program still had loaded.
     check(setup(new_setup, '/SILENT', 'second-run') == 0, 'running setup again finished')
     check(not [name for name in OUR_FILES if (APP / name).exists()], 'no update files are left')
-    check(health(120), 'the helper answers')
+    check(health(120, new), 'the helper answers')
 
     app.stop()
     code = subprocess.run(f'"{APP / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', timeout=600).returncode
