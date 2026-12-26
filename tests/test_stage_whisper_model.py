@@ -174,11 +174,11 @@ def test_windows_build_stages_and_installs_the_model():
     assert "throw 'Bundled Whisper model staging failed" in build
     assert "'third-party-notices\\faster-whisper-base-NOTICE.md'" in build
     iss = (ROOT / "installer/uoink.iss").read_text(encoding="utf-8")
-    assert ('Source: "staging\\models\\whisper-bundled\\*"; DestDir: "{app}\\models\\whisper-bundled"; '
+    assert ('Source: "staging\\models\\whisper-bundled\\*"; DestDir: "{code:ProgramDir}\\models\\whisper-bundled"; '
             'Flags: recursesubdirs ignoreversion createallsubdirs') in iss
     assert 'Source: "staging\\third-party-notices\\faster-whisper-base-NOTICE.md"' in iss
-    install_delete = iss.split("\n[InstallDelete]\n", 1)[1].split("\n[", 1)[0]
-    assert 'Type: filesandordirs; Name: "{app}\\models\\whisper-bundled"' in install_delete
+    # An update takes the files of the previous revision away: test_update_swap.py.
+    assert "'models\\whisper-bundled\\'" in iss.split("function BundledModelFile", 1)[1].split("\nend;", 1)[0]
     verify = (ROOT / "installer/verify_install.ps1").read_text(encoding="utf-8")
     assert "'models\\whisper-bundled\\base\\model.bin'" in verify
 

@@ -19,7 +19,8 @@ def test_unsigned_workflow():
     assert workflow["on"]["push"] == {"tags": ["v*"]}
     assert set(workflow["on"]["pull_request"]["paths"]) == {
         ".github/workflows/windows-installer.yml", "build.ps1", "installer/**",
-        "requirements-installer-lock.txt",
+        "requirements-installer-lock.txt", "scripts/check_windows_update.py",
+        "tests/test_update_swap.py",
     }
     job = workflow["jobs"]["build"]
     assert "permissions" not in job

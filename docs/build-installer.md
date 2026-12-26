@@ -26,12 +26,19 @@ To wipe everything and rebuild from scratch:
 
 Open **Actions > Windows installer > Run workflow** and select the branch.
 Pushing a `v*` tag also starts a build. Pull requests to `main` run it when
-they change the workflow, `build.ps1`, files under `installer/` or
-`requirements-installer-lock.txt`.
+they change the workflow, `build.ps1`, files under `installer/`,
+`requirements-installer-lock.txt` or the two update checks below.
 
 The Windows runner verifies the [Inno Setup 6.7.3 download](https://github.com/jrsoftware/issrc/releases/tag/is-6_7_3)
 by SHA-256 and passes that compiler to `build.ps1 -IsccPath`. The build checks
 cached downloads again and compares the staged Python packages with the lock.
+Then `scripts/check_windows_update.py` updates the published 3.21.0 on the
+runner while an AI app is connected, and `tests/test_update_swap.py` stops an
+update at each awkward moment.
+
+`installer/write_payload.py` lists every staged file with its size in
+`payload.txt`. Setup checks its copy against that list and saves the names as
+`.installed-files`, so an uninstall removes those files and no others.
 The job has read access to the repository and needs no signing credentials.
 It never creates or updates a release.
 

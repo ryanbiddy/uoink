@@ -42,7 +42,9 @@ def callbacks(*, removal_ok=True, preview_ok=True, isolated=False, prep_ok=True,
         suppressiblemsgbox=lambda *a: events.append('error'), log=lambda *a: None,
         removeagentpath=lambda: events.append('remove-path'), abort=abort,
         sw_hide='hidden', ewwaituntilterminated='wait', mbinformation=0, mb_ok=0, idok=0,
-        usuninstall='confirmed', inttostr=str, extracttemporaryfile=extract,
+        usuninstall='confirmed', uspostuninstall='files-gone', apppath=lambda name: name,
+        removeinstalledfiles=lambda: events.append('remove-installed-files'),
+        repairforuninstall=lambda: events.append('repair') or True, updatinginstall=False, inttostr=str, extracttemporaryfile=extract,
         fileexists=lambda p: script_present if 'upgrade_prep.ps1' in p else True,
         deletefile=lambda p: events.append('delete-sentinel') or True,
     )
@@ -53,15 +55,22 @@ def callbacks(*, removal_ok=True, preview_ok=True, isolated=False, prep_ok=True,
 def test_startup_removal_only_after_uninstall_confirmation(confirmed):
     installer, events = callbacks()
     assert installer.call('InitializeUninstall') is True
-    assert events == ['probe']
+    assert events == ['probe', 'repair']
     # Closing or declining the confirmation never dispatches usUninstall.
     if confirmed:
         installer.call('CurUninstallStepChanged', curuninstallstep='confirmed')
-        assert events == ['probe', 'unregister', 'remove-path']
+        assert events == ['probe', 'repair', 'unregister', 'remove-path']
     for step in ['mutex-check', 'post-uninstall', 'done']:
         before = list(events)
         installer.call('CurUninstallStepChanged', curuninstallstep=step)
         assert events == before
+
+
+def test_files_on_setups_own_list_go_after_the_rest_of_the_uninstall():
+    # The uninstaller itself only knows the staging paths an update copied to.
+    installer, events = callbacks()
+    installer.call('CurUninstallStepChanged', curuninstallstep='files-gone')
+    assert events == ['remove-installed-files']
 
 
 def test_failed_removal_aborts_confirmed_uninstall_before_path_or_files():
@@ -69,7 +78,7 @@ def test_failed_removal_aborts_confirmed_uninstall_before_path_or_files():
     assert installer.call('InitializeUninstall') is True
     with pytest.raises(Aborted):
         installer.call('CurUninstallStepChanged', curuninstallstep='confirmed')
-    assert events == ['probe', 'unregister', 'error', 'abort']
+    assert events == ['probe', 'repair', 'unregister', 'error', 'abort']
 
 
 def test_failed_preflight_never_removes_startup():
@@ -88,7 +97,7 @@ def test_isolated_confirmed_uninstall_skips_ordinary_startup():
     ({'prep_code': 1}, False), ({'script_present': False}, False), ({'extract_ok': False}, False)])
 def test_upgrade_preparation_failure_blocks_file_replacement(options, allowed):
     installer, events = callbacks(**options)
-    result = installer.call('PrepareToInstall', needsrestart=False)
+    result = installer.call('StopPreviousHelper')
     assert (result == '') is allowed
     assert 'delete-sentinel' not in events
     if not allowed:

@@ -128,12 +128,12 @@ def test_windows_build_stages_installs_and_checks_the_model():
     for text in (build, (ROOT / "installer/verify_install.ps1").read_text(encoding="utf-8")):
         assert "'local_embed.py'" in text
     iss = (ROOT / "installer/uoink.iss").read_text(encoding="utf-8")
-    assert 'Source: "staging\\local_embed.py"; DestDir: "{app}"' in iss
-    assert ('Source: "staging\\models\\embed-bundled\\*"; DestDir: "{app}\\models\\embed-bundled"; '
+    assert 'Source: "staging\\local_embed.py"; DestDir: "{code:ProgramDir}"' in iss
+    assert ('Source: "staging\\models\\embed-bundled\\*"; DestDir: "{code:ProgramDir}\\models\\embed-bundled"; '
             'Flags: recursesubdirs ignoreversion createallsubdirs') in iss
     assert 'Source: "staging\\third-party-notices\\potion-base-8m-NOTICE.md"' in iss
-    install_delete = iss.split("\n[InstallDelete]\n", 1)[1].split("\n[", 1)[0]
-    assert 'Type: filesandordirs; Name: "{app}\\models\\embed-bundled"' in install_delete
+    # An update takes the files of the previous revision away: test_update_swap.py.
+    assert "'models\\embed-bundled\\'" in iss.split("function BundledModelFile", 1)[1].split("\nend;", 1)[0]
     verify = (ROOT / "installer/verify_install.ps1").read_text(encoding="utf-8")
     assert "'models\\embed-bundled\\potion-base-8m\\model.safetensors'" in verify
 
@@ -164,7 +164,7 @@ def test_local_embed_checks_the_same_hashes_the_build_pins():
 def test_shelf_router_and_the_new_migration_ship_everywhere():
     assert "'shelf_router.py'" in (ROOT / "build.ps1").read_text(encoding="utf-8")
     assert "'shelf_router.py'" in (ROOT / "installer/verify_install.ps1").read_text(encoding="utf-8")
-    assert 'Source: "staging\shelf_router.py"; DestDir: "{app}"' in (
+    assert 'Source: "staging\shelf_router.py"; DestDir: "{code:ProgramDir}"' in (
         ROOT / "installer/uoink.iss").read_text(encoding="utf-8")
     assert "shelf_router.py" in json.loads((ROOT / "scripts/mac/payload.json").read_text(encoding="utf-8"))["paths"]
     launcher = (ROOT / "scripts/install_receipt/launcher.py").read_text(encoding="utf-8")

@@ -62,7 +62,7 @@ def prepare(*, previous_install, marker_written, isolated=False):
         return True, 0
 
     def fileexists(path):
-        if 'uoink-helper-restart.txt' in path:
+        if path == 'TMP\\uoink-helper-restart.txt':
             return marker_written
         if path.endswith(('\\uoink_supervisor.py', '\\server.py')):
             return previous_install
@@ -74,10 +74,11 @@ def prepare(*, previous_install, marker_written, isolated=False):
         isolatedcloseswitchesvalid=lambda: True, isolatedvalidatedeclaredinputs=lambda: True,
         log=logs.append, inttostr=str, extracttemporaryfile=lambda name: None,
         fileexists=fileexists, deletefile=lambda p: True, sw_hide='hidden',
-        ewwaituntilterminated='wait', isolatederrortext='',
+        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '', updatinginstall=False,
+        apppath=lambda name: 'APP\\' + name, stopprevioushelper=lambda: installer.call('StopPreviousHelper'),
     )
     installer = InstallerCallbacks(ISS, externals, execute)
-    assert installer.call('PrepareToInstall', needsrestart=False) == ''
+    assert installer.call('PrepareToInstallFiles') == ''
     return logs, params_seen
 
 
@@ -90,6 +91,38 @@ def test_prepare_decides_the_silent_start(previous_install, marker_written, want
     logs, params = prepare(previous_install=previous_install, marker_written=marker_written)
     assert ('PrepareToInstall: a silent install starts the helper after setup' in logs) is wanted
     assert params and '-RestartMarker "TMP\\uoink-helper-restart.txt"' in params[0]
+
+
+def test_update_keeps_the_helper_running_until_the_new_version_is_copied():
+    stopped = []
+    installer = InstallerCallbacks(ISS, dict(
+        expandconstant=lambda s: s, isolatedvalidatetargetdir=lambda *a: True, isolatedinstall=lambda: False,
+        prepareupdate=lambda: '', updatinginstall=True, stopprevioushelper=lambda: stopped.append(1) or ''), None)
+    assert installer.call('PrepareToInstallFiles') == ''
+    assert stopped == []
+    # Everything that can say no comes before the record, and the record before the stop.
+    swap = ISS.split('procedure TrySwap();', 1)[1].split('\nend;', 1)[0]
+    order = ["NewPythonStarts('python.exe')", 'PlanSwap(', 'NobodyInTheWay(', 'WriteCheckedFile(AppPath(JOURNAL)', 'MoveFiles(',
+             'MoveFileEx(AppPath(JOURNAL), AppPath(FINISHED)']
+    assert sorted(order, key=swap.index) == order
+    moves = ISS.split('function MoveFiles(', 1)[1].split('\nend;', 1)[0]
+    order = ['ReleaseUninstallLogs();', 'StopPreviousHelper();', 'StopInstalledPython();', 'MoveNewFile(']
+    assert sorted(order, key=moves.index) == order
+
+
+@pytest.mark.parametrize('running', [True, False])
+def test_update_restarts_the_helper_only_if_it_ran(running):
+    params_seen = []
+    installer = InstallerCallbacks(ISS, dict(
+        expandconstant=lambda s: s, updatinginstall=True, restart='.update-restart', helperstartwanted=None, apppath=lambda name: name,
+        stoppermission=lambda: ' -StopLock "L" -Record "R" -UpdateId 7', fileexists=lambda p: running or p != '.update-restart',
+        extracttemporaryfile=lambda name: None, log=lambda text: params_seen.append(text), inttostr=str,
+        sw_hide='hidden', ewwaituntilterminated='wait'),
+        lambda exe, params, *rest: params_seen.append(params) or (True, 0))
+    assert installer.call('StopPreviousHelper') == ''
+    assert '-StopLock "L" -Record "R" -UpdateId 7' in params_seen[0]
+    assert '-RestartMarker ".update-restart"' in params_seen[0]
+    assert ('PrepareToInstall: a silent install starts the helper after setup' in params_seen) is running
 
 
 def test_isolated_prepare_never_runs_prep_or_wants_a_start():
@@ -163,6 +196,8 @@ def test_prep_marks_restart_and_relabels_its_own_stop(tmp_path, scenario, prior_
     app = tmp_path / 'Install with spaces'
     app.mkdir()
     (app / 'uoink_supervisor.py').touch()
+    (app / 'python').mkdir()
+    (app / 'python/python.exe').touch()
     data = tmp_path / 'appdata' / 'Uoink'
     data.mkdir(parents=True)
     stop_path = data / 'helper-stop.json'

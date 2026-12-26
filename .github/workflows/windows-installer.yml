@@ -11,6 +11,8 @@ on:
       - build.ps1
       - installer/**
       - requirements-installer-lock.txt
+      - scripts/check_windows_update.py
+      - tests/test_update_swap.py
 
 permissions:
   contents: read
@@ -110,6 +112,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+      # These two install and update Uoink for real. The runner is thrown away afterwards.
+      - name: Update a published version while an AI app is connected
+        env:
+          PUBLISHED: https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/Uoink-Setup-3.21.0.exe
+          PUBLISHED_SHA256: 42addee58c147c9ce24f6ad994ea9dec7079ba2b8e9a19aafa181e752d1bd6af
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'published-setup.exe'
+          curl.exe --fail --silent --show-error --location --retry 3 --output $old $env:PUBLISHED
+          if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne $env:PUBLISHED_SHA256) {
+            throw 'Published installer failed SHA-256 verification'
+          }
+          $version = (Get-Content VERSION -Raw).Trim()
+          python scripts/check_windows_update.py $old "build/Uoink-Setup-$version.exe" build/artifact/staged-files.sha256
+          if ($LASTEXITCODE -ne 0) { throw 'The update check failed' }
+
+      - name: Stop an update at every awkward moment
+        env:
+          UOINK_TEST_ISCC: ${{ runner.temp }}\inno\ISCC.exe
+        run: |
+          python -m pip install --quiet pytest==9.2.0
+          python -m pytest --noconftest -p no:cacheprovider -q -rs tests/test_update_swap.py
+          if ($LASTEXITCODE -ne 0) { throw 'The update swap tests failed' }
 
       - name: Report remaining disk space
         if: always()
