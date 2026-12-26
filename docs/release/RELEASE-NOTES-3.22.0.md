@@ -52,6 +52,10 @@ Two fixes are in the browser button: unticking a screenshot now removes the one 
 - **A Windows update can stop half way.** This happens when another program is using Uoink's files, such as an AI app connected to Uoink. If Uoink doesn't come back after an update, close those apps and run the 3.22.0 installer again.
 - **The Windows installer isn't signed,** so Windows warns you the first time. [Check your download](#check-your-download) before you open it.
 - **Some X quote posts stay short.** You can turn on FxTwitter, an outside service, to fetch posts X cuts short. For some posts that quote another post, Uoink doesn't use FxTwitter's text and keeps the shorter text from X. The save says so. Both FxTwitter switches are off unless you turned them on.
+- **An X post with two or more videos saves badly.** You get the post's words, but the videos become one item with no length and no transcript.
+- **An X post with a GIF saves its words only.**
+- **X Article links don't save from a pasted link.** Open the Article in your browser and use the Uoink button there.
+- **Transcribe again can fail on an X video that has comments.** Your old transcript stays. 3.21.0 does the same.
 - **Video files kept from X have no sound.** This only applies if you turned on `keep_media`, which is off by default, for example to hand clips to Zing. In 3.22.0 those X clips are silent. The post's words and the transcript still save.
 - **X links don't work in the setup box.** Start with a YouTube link there, then paste X links in the dashboard.
 - **The Mac app is a preview.** It has had less testing than the Windows app.
@@ -73,7 +77,7 @@ Compare it with the line for that file. If they differ, don't open the file.
 
 | File | Who it is for | Size | SHA-256 |
 | --- | --- | --- | --- |
-| `Uoink-Setup-3.22.0.exe` | Windows 10 or 11 | __EXE_SIZE__ B | `__EXE_SHA__` |
-| `Uoink-3.22.0-macos-arm64.dmg` | Mac with Apple silicon | __DMG_SIZE__ B | `__DMG_SHA__` |
-| `uoink-3.22.0.mcpb` | Optional: adds Uoink to Claude Desktop on Windows | __MCPB_SIZE__ B | `__MCPB_SHA__` |
-| `uoink-3.22.0-macos.mcpb` | Optional: adds Uoink to Claude Desktop on a Mac | __MACMCPB_SIZE__ B | `__MACMCPB_SHA__` |
+| `Uoink-Setup-3.22.0.exe` | Windows 10 or 11 | 578,076,764 B | `42ba2e534a519af2f358c95e519beecb6f647db918567f31306b321b5bb7cf59` |
+| `Uoink-3.22.0-macos-arm64.dmg` | Mac with Apple silicon | 543,422,132 B | `8dae581edb82a9ee0cabc12d29db04a3ac54be5c8e2bced603d76dc4cade821a` |
+| `uoink-3.22.0.mcpb` | Optional: adds Uoink to Claude Desktop on Windows | 129,683 B | `6148c8a86aac2567215355e74f6284f992cab009809a1a5dad43451897907867` |
+| `uoink-3.22.0-macos.mcpb` | Optional: adds Uoink to Claude Desktop on a Mac | 127,197 B | `52403f42b513cecc2130e0e2a943be03ed2ef764af433e553f68e54c133615a4` |
