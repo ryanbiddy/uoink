@@ -1,14 +1,14 @@
 # Package manager manifests
 
 The Homebrew cask and WinGet manifests use the installers from
-[Uoink 3.21.0](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0).
+[Uoink 3.22.0](https://github.com/ryanbiddy/uoink/releases/tag/v3.22.0).
 Compare both installer hashes with the release’s
-[SHA256SUMS.txt](https://github.com/ryanbiddy/uoink/releases/download/v3.21.0/SHA256SUMS.txt)
+[SHA256SUMS.txt](https://github.com/ryanbiddy/uoink/releases/download/v3.22.0/SHA256SUMS.txt)
 before updating either package.
 
 ## winget (Windows)
 
-The [3.21.0 manifests](winget/manifests/r/ReplayRyan/Uoink/3.21.0/) include
+The [3.22.0 manifests](winget/manifests/r/ReplayRyan/Uoink/3.22.0/) include
 the version, installer and en-US locale files. WinGet validated all three locally.
 Microsoft reviews submissions separately.
 
@@ -17,11 +17,11 @@ the browser button setup.
 
 ### Submit a version
 
-1. Run `winget validate --manifest winget/manifests/r/ReplayRyan/Uoink/3.21.0`
+1. Run `winget validate --manifest winget/manifests/r/ReplayRyan/Uoink/3.22.0`
    from this directory. Test the silent install in Windows Sandbox.
 2. Copy the version directory into a fork of
    [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs)
-   at `manifests/r/ReplayRyan/Uoink/3.21.0/`.
+   at `manifests/r/ReplayRyan/Uoink/3.22.0/`.
 3. Open one pull request for this version. The contributor must handle any
    license agreement that Microsoft requests.
 
