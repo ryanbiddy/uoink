@@ -7,8 +7,9 @@
 <p align="center"><b>Save what you watch. Your AI cites it to the minute.</b></p>
 
 <p align="center">
-  Search saved videos, podcasts, posts and web pages on your computer.<br>
-  Open a line in the transcript or ask Claude, Cursor or Codex to find it for you.
+  A free desktop app that saves YouTube and podcast transcripts on your computer as Markdown files.<br>
+  Search a few words to find the timestamp, or ask Claude, Cursor or Codex to find it for you.<br>
+  Full YouTube saves can include screenshots. It saves X posts, Reddit threads and web pages too.
 </p>
 
 <p align="center">
@@ -50,7 +51,7 @@ Installed from the Mac DMG? In the Uoink menu bar, choose **Install the uoink co
 
 ## Try it on a video you know
 
-1. **Save the link.** Click Uoink under the video, press `Alt+U` or paste the link into Library. Uoink saves captions when available. For a full capture, you can turn on local transcription for videos without captions.
+1. **Save the link.** Click Uoink under the video, press `Alt+U` or paste the link into Library. Uoink saves captions when available. If a video has none, a full save transcribes the audio on your computer, as long as YouTube lets it download. You can turn that off in Settings.
 2. **Find a few words.** Try a phrase someone said. Click the time to read the surrounding lines. Click the time in the transcript to play the original.
 3. **Use the source.** Save the quote as a note, open **Write from this** to draft a post or ask a connected AI to compare two talks and link to the moments where they disagree.
 
@@ -87,8 +88,8 @@ Good to know: the Windows installer is unsigned, so SmartScreen asks first (choo
 | Source | What Uoink keeps |
 |---|---|
 | **YouTube** | A timed transcript, top comments and channel details when available. Full captures can include screenshots. |
-| **Podcasts** | Feeds you follow and Apple Podcasts episode links, with new episodes transcribed on your computer if you turn that on |
-| **X posts and videos** | Post text, video transcript, author credit and thread context. Long posts and X Articles save in full from the open tab |
+| **Podcasts** | A transcript made on your computer, from an Apple Podcasts episode link or a show's back catalog. Following a feed only lists episodes until you choose **Turn On Standing Capture** for it, which starts with up to 25 recent ones |
+| **X posts and videos** | By default, one public post per link: its text, author and link, and a transcript if it has one video with speech. A post with two or more videos gets no transcript, and a GIF post saves its words only. The save says when X cut the text short or the rest of a thread wasn't checked. For a long post, open it in Chrome and save it from the extension's popup, which can read the full text. Save an X Article with **Uoink this article**. Needs 3.22.0; earlier versions stop with "X returned HTTP 403" |
 | **Reddit** | The thread and its top comments |
 | **Hacker News** | The story and its comment thread |
 | **Web pages** | Readable article text, including pages that need a sign-in when you save from the open tab |
@@ -129,7 +130,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 Already added Uoink from the Chrome Web Store? Keep that copy. Install or update the desktop app, open it and skip step 3. You can also paste a video link straight into the desktop app.
 
-1. **Download the installer.** Download `Uoink-Setup-3.21.0.exe` from the [v3.21.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0). For Windows 10 or 11. The installer is unsigned. Before opening it, check the SHA-256 against the release page. If the values differ or Windows reports malware, stop. If SmartScreen says “Windows protected your PC”, choose **More info -> Run anyway** only if you trust the source and the file matches.
+1. **Download the installer.** Download `Uoink-Setup-3.22.0.exe` from the [v3.22.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.22.0). For Windows 10 or 11. The installer is unsigned. Before opening it, check the SHA-256 against the release page. If the values differ or Windows reports malware, stop. If SmartScreen says “Windows protected your PC”, choose **More info -> Run anyway** only if you trust the source and the file matches.
 2. **Run it.** Defaults install to `%LOCALAPPDATA%\Uoink\` (no admin required). The finish page can launch the helper immediately, and an autostart entry runs it on each login.
 <!-- store-install:start -->
 3. **[Add to Chrome](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi).** Open the store page and click **Add to Chrome**, then pin **Uoink** from Chrome's Extensions menu. Keep the Uoink helper app running.
@@ -142,7 +143,7 @@ On the one-time setup splash, click **Open extensions page** to open your browse
 </details>
 <!-- store-install:end -->
 
-**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.21.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. If you want the browser button and don’t already have the Chrome extension, load it from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
+**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.22.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. If you want the browser button and don’t already have the Chrome extension, load it from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
 
 The Chrome Web Store and the desktop app update separately. If Chrome offers an older desktop installer, use the release linked above. The desktop setup screen uses [store-config.json](extension/store-config.json) to decide whether to show **Add to Chrome**. Release maintainers can [check the submitted package](docs/store/SUBMIT-NOW.md).
 
@@ -182,8 +183,9 @@ sent history. UOINK_USAGE_SHARING=0 forces it off.
 See the [usage payload and counting design](docs/usage-sharing.md).
 
 Capture fetches the source you ask for. Podcast watches poll feeds you enable;
-Auto-ingest can also download new episodes. Long X posts and Articles that X
-cuts short use FxTwitter only if you turn that switch on (off by default).
+Auto-ingest can also download new episodes. An X post is read from X's own embed
+service (`publish.x.com`). Long X posts and Articles that X cuts short use
+FxTwitter only if you turn that switch on (off by default).
 Transcription can download models with
 your consent, and **Check now** (or the daily update check, off by default) contacts GitHub
 for release information.

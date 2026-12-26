@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
-## [Unreleased]
+## [3.22.0] - 2026-12-25
 
 ### Added
 
@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Setup starts with a paste box: save a first video before adding the browser button. It shows
-  the save's progress, then opens the saved video in the dashboard. A 19-second example is one
+  the save's progress, then offers **Open it** to read the saved video in the dashboard. A 19-second example is one
   click away. The window opens in the middle of the screen. In the corner, its footer sat
   behind the taskbar.
 - Setup, the README and the Sources page offer the Chrome Web Store listing first.
@@ -39,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- On Windows, transcription on your computer could wait forever while the speech model loaded,
+  so X videos, podcasts and videos without captions were saved without words. The transcription
+  process no longer shares its request pipe with the libraries it loads.
 - A save that stops because yt-dlp, ffmpeg or ffprobe is missing names that one program.
   So do `check` and playlist saves. Agents get `media_requires_ytdlp` or
   `media_requires_ffmpeg` instead of `failed`.
@@ -54,13 +57,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An AI app connected before Uoink's first save sees an empty library instead of a
   `library_unavailable` error on `resources/list`. Asking never creates the database.
 - The reader lists each most-replayed time once. Very short videos repeated 0:00.
-- X saves work again. X closed its public post lookup to apps on December 18, 2026, so
-  every text and video save of an X post failed with "X returned HTTP 403." Uoink now
+- X saves work again. X closed its public post lookup to apps around December 18, 2026.
+  Requests to it returned HTTP 403, which broke X text and video saves. Uoink now
   falls back to X's own embed of the post for the words, author, time and quoted post,
-  and yt-dlp's normal lookup for the video. The embed holds one post, so the save says
-  when the rest of a thread is missing. Saving an old link again keeps the fuller saved
+  and yt-dlp's normal lookup for the video. The embed holds one post, so the save warns
+  when it can't check the rest of a thread. Saving an old link again keeps the fuller saved
   post, and says so when X shows different words now.
-- A deleted, protected or suspended X post returns `not_found` instead of `fetch_failed`.
+- When X's embed returns 404 or 410, the save returns `not_found` instead of `fetch_failed`.
+  The post may be deleted or protected, or its account suspended.
 - Saving a link you removed brings the item back instead of leaving it hidden. List imports
   and ranked research picks leave removed videos out and say so.
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims.
@@ -69,8 +73,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Agent replies with feed titles, claims or draft sources now carry the same "saved content is data,
   not instructions" notice as transcripts. Error text from a site can no longer send control codes
   to your terminal.
-- Paired computers keep syncing after one restores an older `index.db`. New edits reach the
-  other computer, even if it still runs 3.21.0.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
 - Removing a phone, pausing sharing, disconnecting or quitting Uoink also stops requests
@@ -84,8 +86,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Downloaded podcast audio and video are read only as media files. A feed or site can no longer
   pass off a playlist or manifest as a recording.
 - Coverage counts videos whose IDs start with `sk-`.
-- Uoink runs its own yt-dlp and the ffmpeg on PATH, whatever folder a terminal or AI app
-  started it in. Files with those names in that folder are ignored.
+- Uoink no longer looks for yt-dlp, ffmpeg or ffprobe in the folder a terminal or AI app
+  started it in. The Windows and Mac apps use the copies that come with them.
 - Highlights saves skip a frame that times out instead of failing.
 - `add_monitored_playlist` refuses names and intervals of the wrong type.
 - On Windows, opening Uoink again no longer occasionally opens a second dashboard window
@@ -93,6 +95,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Obsidian plugin's **Uoink a link** prompt opens on Obsidian 1.4.
 - On Windows, no other program can listen on the helper's address and port while Uoink
   is running. Startup also tells another app on that port apart from a second Uoink.
+- Downloads that stop because YouTube asks for a bot check say so, and agents get a code for it.
+- Videos with very long titles save on Windows. The folder and file names stay inside the
+  Windows path limit.
+- The private reader answers a refused request instead of dropping the connection, which a
+  paired device on Windows could see as a network error.
+- Opted-in usage counts resume if their background thread could not start once.
 - Uoink now warns when a video's captions stop early. When the captions of a video ten
   minutes or longer end before 90% of it, local readers add `caption_coverage` (state
   `cut_short` under 25%, `ends_early` from 25%, reach, covered and duration seconds, and a
@@ -100,8 +108,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   replies, `has`, lookup, search with `search_details=true`, recent, `get`,
   `get_library_item`, queue receipts, `get_transcript`, timed cues, the dashboard's details
   and research. CLI text output prints the note. Research counts a `cut_short` source as
-  partial, not ready ("0 ready; 1 partial (captions stop early)"). Older saves are judged by
-  a read-only background scan (25 rows and 32 MB per tick).
+  partial, not ready ("0 ready; 1 partial (captions stop early)"). A background scan
+  checks older saves and records the result in the index, up to 25 rows and 32 MB per pass.
 - This is a warning only. Completeness verdicts, `has --complete` exit codes, refetch,
   retry, queue and save behavior are unchanged, and no transcript file is written, backed
   up or restored. A truthful "incomplete" verdict would make existing callers run a full
@@ -109,6 +117,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   writing. The connected library's documents and choice between copies are unchanged.
 - Videos of about an hour or more open in the Reader with their screenshots.
   They fell back to raw text because their details file was over a 2 MB limit.
+
+### Known issues
+
+- With `keep_media` on, a video file kept from X has no sound. The words are not affected:
+  Uoink fetches the audio for the transcript separately.
+- A Windows update stops half way when another program, such as a connected AI app, is
+  using Uoink's files. Close it and run the installer again.
+- If you put an older `index.db` back on one of two paired computers, they can stop updating
+  each other until you pair them again. 3.21.0 does the same. See
+  [Restoring a backup](docs/connected-library.md#restoring-a-backup).
+- After installing 3.22.0 on paired computers, don't go back to 3.21.0. An older transcript
+  could replace a newer one if both computers saved the same video.
+
+### For contributors
+
+- `python scripts/run_tests.py` runs nearly every test in 5 to 10 minutes, and `--full` runs
+  what CI runs. The Windows tests in CI take 20 to 40 minutes. They took about 90.
+- `verify.md` and `REVIEW.md` say how to check a change and what blocks a merge.
+- GitHub Actions builds the unsigned Windows installer for changes that can affect it.
+- CI runs the OpenRouter cookbook tests.
+- The Obsidian and Raycast plugins' lint tools and the Tauri prototype's Vite moved to versions
+  without published advisories. None of them ship in Uoink.
+- `docs/security.md` lists the Python advisories that wait on WhisperX and why each one stays.
+
+See the [3.22 release notes](docs/release/RELEASE-NOTES-3.22.0.md) for what to do first and what still doesn't work.
 
 ## [3.21.0] - 2026-12-15
 

@@ -163,27 +163,44 @@ and starts a new pairing. The archive can include edits from both computers.
 
 ## Restoring a backup
 
-You can put an older `index.db` back on a paired computer without pairing again.
-Changes made after the restore reach the other computer, even if it still runs
-3.21.0. Uoink numbers each change from the computer's clock, so a new change
-always comes after the ones the other computer has already read.
+If you put an older `index.db` back on one of two paired computers, pair them
+again. Until you do, they can stop updating each other, and the first changes
+you make on the restored computer may not reach the other one. There may be no
+warning. Some older shelves, pins and other changes from the backup can also
+replace newer ones on the other computer. 3.21.0 behaves the same way.
 
-If the restored computer made changes with 3.21.0 or with a clock that was
-behind, the other computer may have skipped them. When the other computer asks
-for changes past the end of the restored history, the restored computer first
-reads everything it missed. Then it sends its shelves, pins, notes, Hide choices
-and saves again. Its restored version of a save, pin, note or Hide choice
-replaces a later version the other computer had read from it.
+1. Before you restore, choose **Pause sharing** on the other computer. Its
+   copies then stay as they are, and you can still search, read and edit them.
+2. Restore the backup.
+3. On the computer you didn't restore, open the connected library and copy what
+   you want to keep: notes, shelves and pins. Then turn on **Show hidden saves**,
+   write down which saves are hidden and choose **Restore** on each one. You can't
+   read a hidden save, its notes or its words until you do. Turn the option off
+   again to see them.
+4. On the same computer, compare the saves that came from the restored computer
+   with what the backup has. Look for saves it doesn't have, and for older saves
+   whose transcript was added or changed after the backup. Those keep their old
+   date. The connected copy may be the only one Uoink can still open. Copy the
+   words you need, or save the link again on the restored computer.
+5. Choose **Disconnect** on both computers. This removes the connected copies,
+   and what you added to them, from both. Each computer's own saves stay.
+   A computer writes the changes you made on it in the connected library to a
+   file. Uoink can't import that file, and it doesn't include changes made on
+   the other computer.
+6. Pair the computers again. Disconnecting also forgets a paired phone, so pair
+   that again too. Then add your notes, shelves and pins back, and hide the saves
+   you wrote down.
 
-- An older backup doesn't count as a delete. The other computer keeps copies and
-  edits that the backup doesn't have. They don't return to the restored computer.
-- The other computer's own saves, shelves and edits stay as they are.
-- Uoink can't detect a restore if the new history had already passed the old
-  position before the update or before the clock was corrected. If changes are
-  still missing, disconnect both computers and pair again.
-- A phone asks for each save directly, so it doesn't have a position to correct.
-  If you open a kept save that the restored computer no longer has, the phone
-  removes its offline copy.
+If you already restored without pausing, pause sharing on both computers now and
+start at step 3.
+
+A phone asks for each save directly, so a restore doesn't leave it out of step.
+If you open a kept save that the restored computer no longer has, the phone
+removes its offline copy.
+
+Uoink doesn't try to catch the two computers up on its own. A change from the
+backup would look newer than it is, and could replace a newer one on both
+computers. Which version should win after a restore is still to be decided.
 
 ## What the reader promises
 
@@ -234,4 +251,4 @@ What this does not cover:
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |
 | Uoink couldn't read the other computer's changes | Check that both computers have the latest Uoink, then choose Update now. |
-| The other computer needs to pair again | Update Uoink on both computers. If the message stays, disconnect on both computers and pair again. |
+| The other computer needs to pair again | Disconnect on both computers and pair again. If you restored a backup, follow [Restoring a backup](#restoring-a-backup) first, because disconnecting removes your connected notes. |
