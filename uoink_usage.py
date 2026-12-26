@@ -158,8 +158,7 @@ def set_enabled(enabled):
             state.clear()
             now = time.time()
             state.update(install_id=str(uuid.uuid4()), report_id=str(uuid.uuid4()), since=now, enabled_at=now,
-                         enabled_tick=_tick(),
-                         last_attempt=last_attempt, counts={}, history=[])
+                         enabled_tick=_tick(), last_attempt=last_attempt, counts={}, history=[])
         elif not enabled:
             last_attempt = state.get("last_attempt", 0)
             state.clear()
@@ -223,6 +222,7 @@ def _drain():
 def count(group, label="count", outcome="ok"):
     """Never wait for disk, network, or a busy writer. Failures stay at DEBUG."""
     global _worker
+    tick = _tick()  # First, so sharing turned on from here on counts as later.
     try:
         if _root is None or forced_off():
             return
@@ -239,7 +239,7 @@ def count(group, label="count", outcome="ok"):
                     _worker = worker
             finally:
                 _worker_lock.release()
-        _queue.put_nowait((_path(), group, label, "ok" if outcome == "ok" else "failed", time.time(), _tick()))
+        _queue.put_nowait((_path(), group, label, "ok" if outcome == "ok" else "failed", time.time(), tick))
     except Exception:
         log.debug("Usage count skipped")
 
