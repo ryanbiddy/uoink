@@ -1,6 +1,7 @@
 """Interrupted joins, pauses and disconnects keep one peer, one key history and the owner's edits."""
 import http.client
 import json
+import threading
 from urllib.parse import urlsplit
 
 import pytest
@@ -88,18 +89,32 @@ def test_pause_during_a_reader_request_is_transient_and_writes_nothing(linked):
     with pytest.raises(LinkError):
         b.manage("join", {"confirm": True, "link": a.manage("invite", {"kind": "computer"})["link"]})
     pending = a.manage("invite", {"kind": "phone"})["link"]
+    # A request over HTTP whose handler thread is already running when the owner pauses.
+    arrived, paused, answers = threading.Event(), threading.Event(), []
+    receive = a.receive
+
+    def late(*args):
+        arrived.set()
+        paused.wait(30)
+        return receive(*args)
+
+    a.receive = late
+    request = threading.Thread(daemon=True, target=lambda: answers.append(
+        proxy.request(A, "/api/search", {}, phone)))
+    request.start()
+    assert arrived.wait(5)
     a.manage("pause", {})
     before = a._statefile.read_bytes()
-    # A handler thread that was already running when the owner paused.
-    assert _code(lambda: a.receive("search", {}, phone)) == "paused"
-    assert _code(lambda: a.receive("changes", {"cursor": 0}, lost[0]["token"])) == "paused"
-    assert _code(lambda: a.receive("claim", {"kind": "phone"}, urlsplit(pending).fragment)) == "paused"
-    assert _code(lambda: a.receive("search", {}, "Z" * 43)) == "not_paired"
+    assert _code(lambda: receive("search", {}, phone)) == "paused"
+    assert _code(lambda: receive("changes", {"cursor": 0}, lost[0]["token"])) == "paused"
+    assert _code(lambda: receive("claim", {"kind": "phone"}, urlsplit(pending).fragment)) == "paused"
+    assert _code(lambda: receive("search", {}, "Z" * 43)) == "not_paired"
     assert a._statefile.read_bytes() == before and a.status()["pending_computer"]
-    a._listen()  # Over HTTP the same answer is a retryable 503, not a lost pairing.
-    status, data = proxy.request(A, "/api/search", {}, phone)
+    paused.set()
+    request.join(5)
+    status, data = answers[0]  # Over HTTP the same answer is a retryable 503, not a lost pairing.
     assert (status, data["code"]) == (503, "paused")
-    a.close()
+    assert a._statefile.read_bytes() == before
     assert a.manage("resume", {})["enabled"]
     assert proxy.request(A, "/api/search", {}, phone)[0] == 200
 
