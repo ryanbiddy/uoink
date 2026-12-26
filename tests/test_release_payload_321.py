@@ -27,7 +27,7 @@ LAUNCHER = (ROOT / "scripts" / "install_receipt" / "launcher.py").read_text(enco
 POWERSHELL = shutil.which("powershell.exe") or shutil.which("powershell")
 needs_powershell = pytest.mark.skipif(POWERSHELL is None, reason="verify_install.ps1 runs in Windows PowerShell")
 IGNORE = shutil.ignore_patterns("__pycache__", "node_modules")
-VERSION = "3.21.0"
+VERSION = "3.22.0"
 
 CORE_MODULES = sorted(p.stem for p in (ROOT / "uoink_core").glob("*.py") if p.name != "__init__.py")
 DASHBOARD_FILES = sorted(p.name for p in (ROOT / "assets" / "dashboard").iterdir() if p.is_file())

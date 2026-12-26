@@ -1,6 +1,6 @@
 // This origin belongs exclusively to the private reader. Only the three
 // static resources go into the shell cache. No tokens, queries or documents.
-const version = "uoink-reader-3.21.0";
+const version = "uoink-reader-3.22.0";
 const shell = ["/", "/phone.css", "/phone.js"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(version).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()));
