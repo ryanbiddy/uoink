@@ -13,9 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - An X post with two or more videos now saves its first video whole, with its real length,
-  screenshots and a transcript if it has speech. The save says "This post has 2 videos. Uoink saved
-  the first one." It used to make one item with no length and no transcript. Saving such a post
-  again in full, not through the queue, repairs the old item.
+  screenshots and a transcript if it has speech, and the save says how many X lists with the post.
+  It used to make one item with no length and no transcript. Capture such a post again in full to
+  repair the old item.
+
+### Changed
+
+- **Transcribe again** says why it can't replace a transcript when the note differs from the one
+  Uoink recorded, which includes the comments Uoink adds after a save. It now stops before
+  downloading the audio, and says that nothing was changed. It used to report
+  `revision_unavailable` after transcribing.
 
 ## [3.22.0] - 2026-12-25
 

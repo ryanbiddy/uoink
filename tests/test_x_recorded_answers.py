@@ -144,31 +144,21 @@ POST_ANSWER = dict(SAME, _type="playlist", id=TWO, title=TITLE, webpage_url=TWO_
                        dict(VIDEO, id=FIRST, duration=65.44, webpage_url=TWO_URL, playlist_index=1, n_entries=2),
                        dict(VIDEO, id=SECOND, title=TITLE + " #2", duration=27.193, webpage_url=TWO_URL,
                             playlist_index=2, n_entries=2)])
-# yt-dlp --no-playlist --dump-single-json <post>/video/2: one video, also titled "#1".
-SECOND_ANSWER = dict(VIDEO, _type="video", id=SECOND, duration=27.193, webpage_url=TWO_URL + "/video/2",
-                     original_url=TWO_URL + "/video/2")
-NO_THIRD = f"ERROR: [twitter] {TWO}: Video #3 is unavailable\n"
 _real_fetch_metadata = server._fetch_metadata
 
 
 @pytest.fixture
 def two_videos(net, media, monkeypatch):  # noqa: F811
     """The recorded post through the real metadata step. ``media`` stands in
-    for the download. ``state["yt_dlp"]`` maps a link to what yt-dlp answers."""
+    for the download."""
     net["syndication"][TWO] = lookup_closed()
     net["embed"][TWO] = dict(TWO_EMBED)
     net["short"]["https://t.co/zOn1p9yTOx"] = f"https://twitter.com/SpaceX/status/{TWO}/video/1"
-    net["yt_dlp"] = {f"{TWO_URL}/video/2": SECOND_ANSWER, f"{TWO_URL}/video/3": NO_THIRD}
     net["asked"] = []
 
     def run(cmd, **_kwargs):
-        link = cmd[-1]
-        net["asked"].append(link)
-        # Without --no-playlist yt-dlp answers any link to this post with the playlist.
-        answer = net["yt_dlp"].get(link) if "--no-playlist" in cmd else POST_ANSWER
-        if isinstance(answer, str):
-            raise subprocess.CalledProcessError(1, cmd, output="", stderr=answer)
-        return subprocess.CompletedProcess(cmd, 0, json.dumps(answer), "")
+        net["asked"].append(cmd[-1])
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(POST_ANSWER), "")
     monkeypatch.setattr(server, "_run_subprocess", run)
     monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url, **_k: url)
     monkeypatch.setattr(server, "_fetch_metadata", _real_fetch_metadata)
@@ -202,16 +192,17 @@ def videos(helper):  # noqa: F811
     return {row_id for row_id in helper.all_video_ids() if not row_id.startswith("x_")}
 
 
-NOTICE = "This post has 2 videos. Uoink saved the first one."
+NOTICE = "X lists 2 videos with this post. Uoink saved the first one."
 
 
 def test_the_first_of_two_videos_is_saved_whole_and_the_answer_says_so(two_videos, helper, capsys):  # noqa: F811
     assert cli.main(["capture", TWO_URL, "--full"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["ok"] is True and result["video_notice"] == NOTICE, result
-    # 3.22.0 saved one item under the post's id, with no length.
-    assert two_videos["saves"] == [(TWO_URL, FIRST, 65.44)]
-    assert videos(helper) == {FIRST}
+    # As in 3.22.0 the item has the post's id, now with a length.
+    assert two_videos["saves"] == [(TWO_URL, TWO, 65.44)]
+    assert videos(helper) == {TWO} and result["title"] == TITLE
+    assert two_videos["asked"] == [TWO_URL]  # one look at X, as before
     assert result["x_text"]["video_id"].startswith("x_")
 
 
@@ -219,16 +210,16 @@ def test_the_first_of_two_videos_is_saved_whole_and_the_answer_says_so(two_video
 def test_the_terminal_says_it(two_videos, helper, capsys, words):  # noqa: F811
     assert cli.main(words) == 0
     assert NOTICE in capsys.readouterr().out
-    assert videos(helper) == {FIRST}
+    assert videos(helper) == {TWO}
 
 
 @pytest.mark.parametrize("detail", ["full", "light"])
 def test_an_agent_is_told_and_saving_again_adds_no_item(two_videos, helper, detail):  # noqa: F811
     for _again in range(2):
         result = tools.call_tool("uoink_url", {"url": TWO_URL, "detail": detail})
-        assert result["ok"] is True and result["partial"] is False
-        assert videos(helper) == {FIRST}
-    assert two_videos["saves"][0][1:] == (FIRST, 65.44)
+        assert result["ok"] is True and result["partial"] is False and result["video_notice"] == NOTICE
+        assert videos(helper) == {TWO}
+    assert two_videos["saves"][0][1:] == (TWO, 65.44)
 
 
 def test_a_queued_save_says_it_in_its_result(two_videos, helper, monkeypatch):  # noqa: F811
@@ -239,45 +230,33 @@ def test_a_queued_save_says_it_in_its_result(two_videos, helper, monkeypatch):  
     with helper.read_snapshot() as db:
         status, result = db.execute("SELECT status, result_json FROM pending_yoinks").fetchone()
     assert status == "queue:succeeded" and json.loads(result)["video_notice"] == NOTICE
-    assert videos(helper) == {FIRST}
+    assert videos(helper) == {TWO}
 
 
-UNREAD = "ERROR: [twitter] HTTP Error 503: Service Unavailable\n"
-
-
-@pytest.mark.parametrize("answers, notice", [
-    ({2: SECOND_ANSWER}, NOTICE),
-    ({2: "ERROR: [twitter] 1: Media #2 is not a video\n", 3: SECOND_ANSWER}, NOTICE),  # a photo between them
-    ({}, None),  # the other one belongs to the post this one quotes
-    ({2: UNREAD}, "X lists 2 videos with this post. Uoink saved the first one."),  # can't tell whose it is
-])
-def test_the_line_counts_only_what_is_known(two_videos, answers, notice):  # noqa: F811
-    two_videos["yt_dlp"] = {f"{TWO_URL}/video/{n}": answers.get(n, NO_THIRD) for n in (2, 3, 4)}
-    metadata = server._fetch_metadata(TWO_URL)
-    assert (metadata["id"], metadata["duration"]) == (FIRST, 65.44)
-    assert x_extractor.video_notice(metadata) == ({"video_notice": notice} if notice else {})
-
-
-def test_a_gif_is_called_a_gif(two_videos):  # noqa: F811
+def test_a_gif_is_called_a_gif():
     gif = dict(POST_ANSWER["entries"][1], formats=[{"url": "https://video.twimg.com/tweet_video/a.mp4"}])
-    answer = dict(POST_ANSWER, entries=[POST_ANSWER["entries"][0], gif])
-    metadata = x_extractor.first_video(answer, TWO_URL, lambda _link: SECOND_ANSWER)
-    assert x_extractor.video_notice(metadata)["video_notice"].startswith("This post has 2 videos and GIFs. ")
+    metadata = x_extractor.first_video(dict(POST_ANSWER, entries=[POST_ANSWER["entries"][0], gif]))
+    assert metadata["x_video_notice"].startswith("X lists 2 videos and GIFs with this post. ")
 
 
 def test_a_post_with_one_video_and_other_sites_are_left_alone():
-    def no_look(_link):
-        pytest.fail("looked again")
     one = dict(VIDEO, id=FIRST)
-    assert x_extractor.first_video(one, TWO_URL, no_look) is one
+    assert x_extractor.first_video(one) is one
+    listed_alone = x_extractor.first_video(dict(POST_ANSWER, entries=POST_ANSWER["entries"][:1]))
+    assert listed_alone["duration"] == 65.44 and "x_video_notice" not in listed_alone
     other = {"_type": "playlist", "extractor": "youtube:tab", "entries": [{"id": "a"}, {"id": "b"}]}
-    assert x_extractor.first_video(other, "https://www.youtube.com/playlist?list=a", no_look) is other
+    assert x_extractor.first_video(other) is other
+
+
+def test_a_save_that_fetches_nothing_does_not_claim_it_saved_a_video(two_videos):  # noqa: F811
+    metadata = server._fetch_metadata(TWO_URL)
+    assert x_extractor.video_notice(metadata, {"ok": True}) == {"video_notice": NOTICE}
+    assert x_extractor.video_notice(metadata, {"ok": True, "reused": True}) == {}
 
 
 @pytest.mark.parametrize("link, args", [
     (TWO_URL, ["--playlist-items", "1"]),
-    (TWO_URL + "/video/2", ["--no-playlist"]),
-    (TWO_URL + "/video/1", ["--playlist-items", "1"]),
+    ("https://x.com/i/status/" + TWO, ["--playlist-items", "1"]),
     ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", []),
 ])
 def test_every_download_of_an_x_link_asks_for_one_video(link, args):
@@ -300,18 +279,16 @@ def test_a_full_save_repairs_the_old_one_item_save_in_place(two_videos, helper, 
     assert json.loads(helper.get_yoink(TWO)["metadata_json"])["duration_seconds"] == 65.44
 
 
-@pytest.mark.parametrize("held, allowed", [
-    ({"id": TWO}, True), ({"id": FIRST}, True), ({"id": SECOND}, False), ({"id": "1900000000000020001"}, False)])
-def test_only_the_post_and_its_first_video_share_a_folder(two_videos, tmp_path, held, allowed):  # noqa: F811
-    folder = tmp_path / "clip"
-    folder.mkdir()
-    (folder / "metadata.json").write_text(json.dumps(dict(held, webpage_url=TWO_URL)), encoding="utf-8")
-    metadata = server._fetch_metadata(TWO_URL)
-    if allowed:
-        server._verify_video_capture_folder(folder, TWO_URL, metadata, video_id=FIRST)
-    else:
-        with pytest.raises(FileExistsError):
-            server._verify_video_capture_folder(folder, TWO_URL, metadata, video_id=FIRST)
+def test_a_post_that_quotes_these_videos_is_an_item_of_its_own(two_videos, helper, monkeypatch):  # noqa: F811
+    quoting = "2135790000000000001"
+    link = f"https://x.com/fixture/status/{quoting}"
+    assert tools.call_tool("uoink_url", {"url": TWO_URL, "detail": "full"})["ok"] is True
+    before = helper.get_yoink(TWO)["metadata_json"]
+    # yt-dlp lists the quoted post's videos under the quoting post's id.
+    monkeypatch.setitem(POST_ANSWER, "id", quoting)
+    metadata = server._fetch_metadata(link)
+    assert metadata["id"] == quoting and server._indexed_video_capture(link, metadata) is None
+    assert helper.get_yoink(TWO)["metadata_json"] == before
 
 
 @pytest.mark.parametrize("path, name, call, plain", [

@@ -38,7 +38,6 @@ import copy
 import json
 import math
 import re
-import subprocess
 import threading
 import time
 import urllib.error
@@ -154,65 +153,41 @@ def tweet_id_from_url(url: str) -> str | None:
     return m.group(1) if m else None
 
 
-# X shows at most four photos and videos in a post and numbers them together:
-# /status/<id>/video/3 is the third one.
-POST_MEDIA_MAX = 4
-_LATER_VIDEO_RE = re.compile(r"/video/[2-4]/?$")
-
-
 def video_args(url) -> list[str]:
-    """yt-dlp options that keep one X link to one video. Without them a post
-    with several videos is a playlist, whichever link is given."""
-    if not isinstance(url, str) or not is_x_status_url(url):
-        return []
-    later = _LATER_VIDEO_RE.search(urllib.parse.urlsplit(url).path)
-    return ["--no-playlist"] if later else ["--playlist-items", "1"]
+    """yt-dlp options that keep an X link to its first video. Without them a
+    post with several videos is a playlist, and every one is downloaded."""
+    return ["--playlist-items", "1"] if isinstance(url, str) and is_x_status_url(url) else []
 
 
-def first_video(metadata, url, look):
-    """The first video of an X post yt-dlp answered as a playlist, with a line
-    in ``x_video_notice`` when the post has more. Any other answer comes back
-    as it is.
+def first_video(metadata):
+    """The first video of an X post yt-dlp answered as a playlist, still under
+    the post's id and title, with a line in ``x_video_notice`` when X lists
+    more. Any other answer comes back as it is.
 
-    X also lists the video of a quoted post. Only the post's own videos have a
-    number, so ``look(link)`` reads .../video/2 and on until all are placed."""
+    The line says what X lists. That can include a GIF, or the video of a post
+    this one quotes: yt-dlp's answer does not say whose each one is."""
     if (not isinstance(metadata, dict) or metadata.get("_type") != "playlist"
             or not str(metadata.get("extractor") or metadata.get("extractor_key") or "").lower().startswith("twitter")):
         return metadata
-    entries = {str(e["id"]): e for e in metadata.get("entries") or [] if isinstance(e, dict) and e.get("id")}
+    entries = [e for e in metadata.get("entries") or [] if isinstance(e, dict) and e.get("id")]
     if not entries:
         return metadata
-    first, *waiting = entries
-    own, unread = [first], False
-    path = "/".join(urllib.parse.urlsplit(url).path.strip("/").split("/")[:3])
-    for number in range(2, POST_MEDIA_MAX + 1):
-        if not waiting:
-            break
-        try:
-            found = str((look(f"https://x.com/{path}/video/{number}") or {}).get("id"))
-        except (subprocess.SubprocessError, OSError, ValueError) as exc:
-            # yt-dlp's answer when this number is a photo or nothing.
-            unread = unread or not re.search(r"(?:media|video) #\d{1,2} is (?:not a video|unavailable)",
-                                             str(getattr(exc, "stderr", "") or ""), re.IGNORECASE)
-            continue
-        if found in waiting:
-            waiting.remove(found)
-            own.append(found)
-    video = dict(entries[first], x_post_playlist=True)
-    listed = list(entries) if waiting and unread else own
-    if len(listed) > 1:
-        gif = any("/tweet_video/" in str(f.get("url")) for item in listed
-                  for f in entries[item].get("formats") or [] if isinstance(f, dict))
-        what = f"{len(listed)} videos{' and GIFs' if gif else ''}"
-        video["x_video_notice"] = (f"X lists {what} with this post." if listed is not own
-                                   else f"This post has {what}.") + " Uoink saved the first one."
+    video = dict(entries[0], id=metadata.get("id") or entries[0]["id"],
+                 title=metadata.get("title") or entries[0].get("title"))
+    count = len({str(e["id"]) for e in entries})
+    if count > 1:
+        gif = any("/tweet_video/" in str(f.get("url")) for e in entries
+                  for f in e.get("formats") or [] if isinstance(f, dict))
+        video["x_video_notice"] = (f"X lists {count} videos{' and GIFs' if gif else ''} with this post. "
+                                   "Uoink saved the first one.")
     return video
 
 
-def video_notice(metadata) -> dict:
-    """What a save answers when it took the first of a post's videos."""
+def video_notice(metadata, result) -> dict:
+    """What a save answers when it took the first of a post's videos. A save
+    that found the item in the library took nothing, and says nothing."""
     note = metadata.get("x_video_notice") if isinstance(metadata, dict) else None
-    return {"video_notice": note} if note else {}
+    return {"video_notice": note} if note and not result.get("reused") else {}
 
 
 def _js_base36(val: float) -> str:

@@ -7646,7 +7646,7 @@ def _extract_generic_transcript(metadata: dict) -> list[dict]:
 
 def _fetch_metadata(url: str, *,
                     cancel_event: threading.Event | None = None,
-                    resolve_url=None, light=False, later_x_video=False) -> dict:
+                    resolve_url=None, light=False) -> dict:
     """Single yt-dlp call that returns the full metadata blob without
     downloading the video. Used to derive the folder slug, fill the corpus
     header, and seed the thumbnail URL. resolve_url is a test injection.
@@ -7658,8 +7658,7 @@ def _fetch_metadata(url: str, *,
     # probe that keeps its full path and query, is admitted like a generic URL.
     url = url.partition("#")[0]
     strict_url, strict_platform = _normalize_video_url(url)
-    # later_x_video: first_video built this .../video/N link from a strict one.
-    strict_platform_url = later_x_video or strict_url == url and strict_platform in (
+    strict_platform_url = strict_url == url and strict_platform in (
         PLATFORM_TWITTER, PLATFORM_TIKTOK, PLATFORM_INSTAGRAM)
     if not _is_youtube_ytdlp_call([*YTDLP_CMD, url]) and not strict_platform_url:
         url = (resolve_url or source_subscriptions.resolve_public_http_url)(
@@ -7671,9 +7670,6 @@ def _fetch_metadata(url: str, *,
         options.extend(["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error"])
         if _is_youtube_ytdlp_call([*YTDLP_CMD, url]):
             options.extend(["--extractor-args", "youtube:skip=hls,dash"])
-    from x_extractor import first_video
-    if later_x_video:
-        options.append("--no-playlist")
     cp = _run_subprocess(
         [*YTDLP_CMD, *options, "--dump-single-json", "--no-download", "--", url],
         cancel_event=cancel_event,
@@ -7684,10 +7680,8 @@ def _fetch_metadata(url: str, *,
         errors="replace",
         timeout=COMMENTS_TIMEOUT_SEC,
     )
-    if later_x_video:
-        return json.loads(cp.stdout)
-    return first_video(json.loads(cp.stdout), url, lambda link: _fetch_metadata(
-        link, cancel_event=cancel_event, light=light, later_x_video=True))
+    from x_extractor import first_video
+    return first_video(json.loads(cp.stdout))
 
 
 def _download_thumbnail(metadata: dict, output_folder: Path, *,
@@ -9490,7 +9484,6 @@ def _video_capture_folder(parent: Path, url: str, metadata: dict) -> Path:
 
 def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
     """Find one live, verified destination without guessing from its title."""
-    from x_extractor import tweet_id_from_url
     try:
         idx = _get_index()
         source = _video_capture_source(url)
@@ -9499,10 +9492,6 @@ def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
         # Only a miss needs the recorded-URL scan (older captures stored a
         # different ID). It parses every live row's metadata, so skip it on
         # the common path.
-        if metadata.get("x_post_playlist") and not matches:
-            # Through 3.22.0 a post with several videos was one item under its id.
-            old = idx.get_yoink(tweet_id_from_url(url) or "")
-            matches = {old["video_id"]: old} if old and old.get("deleted_at") is None else {}
         for candidate in ([] if matches else idx.list_capture_sources()):
             try:
                 saved = json.loads(candidate.get("metadata_json") or "{}")
@@ -9543,9 +9532,7 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
     entries = list(folder.iterdir())
     if not entries:
         return
-    from x_extractor import tweet_id_from_url
     source = _video_capture_source(url)
-    x_post = tweet_id_from_url(source) if metadata.get("x_post_playlist") else None
     video_id = video_id or _video_capture_id(url, metadata)
     verified = False
     for name in (".capture-source.json", f"{folder.name}.json", "yoink.json", "metadata.json"):
@@ -9570,11 +9557,6 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
         stored_urls = [stored_url for stored_url in stored_urls if stored_url]
         matches_source = any(_video_capture_source(stored_url) == source
                              for stored_url in stored_urls)
-        if x_post and stored_id and any(tweet_id_from_url(stored_url) == x_post for stored_url in stored_urls):
-            if name == "metadata.json" and str(stored_id) == x_post:
-                stored_id = expected_id  # the one item 3.22.0 made of the post; this save repairs it
-            # The post can be linked under another handle or /i/status/.
-            matches_source = matches_source or str(stored_id) == str(expected_id)
         if ((stored_urls and not matches_source)
                 or (stored_id and str(stored_id) != str(expected_id))):
             raise FileExistsError(f"capture folder belongs to another source: {folder}")
@@ -15899,6 +15881,17 @@ def repair_rolling_captions(video_id: str, *, dry_run=True) -> dict:
         raise ValueError(f"Caption repair could not finish ({reason}).") from exc
 
 
+def _note_changed_error(restore=None) -> ValueError:
+    """The note is not the one Uoink recorded at the last save. Uoink adds
+    comments and analysis later and can't yet tell those from a person's
+    edit, so it changes nothing. It gives no way out: whether a new save gets
+    new words depends on how the item was saved and on how it is saved again.
+    Each text fits the 180 characters the Library shows of a failure."""
+    return ValueError("Uoink can't tell its own later additions to this note from your edits, so it "
+                      + ("did not restore the earlier transcript." if restore is not None
+                         else "stopped before saving a transcript.") + " Nothing was changed.")
+
+
 def _replace_transcript(video_id, model, folder, item, cancel_event, progress, restore):
     """Transcribe one saved video again and replace its transcript.
 
@@ -15942,6 +15935,13 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
                               if isinstance(r, dict)).strip()
         if saved_plain != old_plain:
             raise ValueError("transcript.txt was edited after saving. Your edits were kept.")
+    # The publisher refuses a changed note. Say so now, before the audio is
+    # downloaded and transcribed for nothing. A restore downloads nothing, and
+    # first says when its backup is gone.
+    provenance = old_block.get("provenance")
+    recorded = provenance.get("corpus_revision") if isinstance(provenance, dict) else None
+    if restore is None and recorded != hashlib.sha256(corpus).hexdigest():
+        raise _note_changed_error()
     original_id = hashlib.sha256(original).hexdigest()
     backup_dir = folder / media.MEDIA_INPUTS_DIR
     if backup_dir.is_symlink() or backup_dir.resolve().parent != folder.resolve():
@@ -16067,6 +16067,8 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
             idx.publish_media_snapshot(video_id, cues=plan["cues"], media_block=block,
                                        artifacts=artifacts, ticket=ticket)
     except media.MediaError as exc:
+        if exc.details.get("reason") == "corpus_edited":  # it changed during the transcription
+            raise _note_changed_error(restore) from exc
         reason = getattr(exc, "code", None) or str(exc)
         raise ValueError(f"The new transcript could not be saved ({reason}). "
                          "The old one was kept.") from exc
@@ -30454,7 +30456,7 @@ class Handler(BaseHTTPRequestHandler):
                                           phase_callback=phase_cb,
                                           shelf_hint=shelf)
                 from x_extractor import video_notice
-                result.update(video_notice(metadata))
+                result.update(video_notice(metadata, result))
                 if video_id and result.get("ok"):
                     result.update(moments.add(_get_index(), video_id, pin))
             except BaseException as e:
@@ -30723,7 +30725,7 @@ class Handler(BaseHTTPRequestHandler):
                                               **({"source_type": body["__source_type"]}
                                                  if body.get("__source_type") else {}))
                     from x_extractor import video_notice
-                    result.update(video_notice(metadata))
+                    result.update(video_notice(metadata, result))
             except BaseException as e:
                 if isinstance(e, capture_queue.PacerWait) and e.reason in ("rate_limited", "bot_check"):
                     if pending_id:
