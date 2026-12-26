@@ -346,9 +346,10 @@ def test_library_built_by_the_320_release_upgrades_intact(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("tool", ["search_library", "search_uoinks", "search_clips", "cli_text"])
-@pytest.mark.parametrize("filtered", [False, True], ids=["keyword", "old_helper_refused_filter"])
+@pytest.mark.parametrize("filtered,helper", [(False, None), (True, "refuses"), (True, "late"), (True, "paused")],
+                         ids=["keyword", "old_helper_refused_filter", "helper_late", "semantic_paused"])
 def test_saved_search_leaves_an_open_320_library_at_44(
-        tool, filtered, tmp_path, monkeypatch, product, capsys):
+        tool, filtered, helper, tmp_path, monkeypatch, product, capsys):
     """Neither a local search nor a fallback after a refused filter should migrate the DB."""
     import uoink_cli
 
@@ -375,6 +376,8 @@ def test_saved_search_leaves_an_open_320_library_at_44(
 
     def old_search(name, args, *, timeout):
         calls.append((name, args.get("skip_sponsors")))
+        if helper == "late":
+            raise TimeoutError()
         return {"ok": False, "status": 400, "error": "unexpected field: skip_sponsors"}
 
     monkeypatch.setattr(server, "_call_http_registry_tool", old_search)
@@ -387,9 +390,12 @@ def test_saved_search_leaves_an_open_320_library_at_44(
         resident.insert_citations(VIDEO, [{"kind": "transcript_chunk", "seq": 0,
                                            "timestamp_start": 0, "timestamp_end": 9, "text": text}])
         if filtered:
-            (root / "search-settings.json").write_text('{"enabled":true,"paused":true}', encoding="utf-8")
+            (root / "search-settings.json").write_text(
+                json.dumps({"enabled": True, "paused": helper == "paused"}), encoding="utf-8")
         assert resident.schema_version() == OLD_SCHEMA
         before = dump(path)
+        settings = root / "search-settings.json"
+        choice = settings.read_bytes() if filtered else None
         if tool == "cli_text":
             args = ["search", "tidal", "--text"]
             if filtered:
@@ -411,9 +417,11 @@ def test_saved_search_leaves_an_open_320_library_at_44(
             else:
                 assert "voucher" in str(hit)
         expected = "search_library" if tool == "cli_text" else tool
-        assert calls == ([(expected, True)] if filtered else [])
+        # A paused helper would run this same keyword search, so it is not asked.
+        assert calls == ([(expected, True)] if helper in ("refuses", "late") else [])
         assert resident.schema_version() == OLD_SCHEMA
         assert dump(path) == before
+        assert (settings.read_bytes() if settings.exists() else None) == choice
     finally:
         if server._index_singleton is not None:
             server._index_singleton.close()
@@ -529,6 +537,32 @@ def test_initial_empty_search_creates_a_library(tool, tmp_path, monkeypatch, pro
     finally:
         if server._index_singleton is not None:
             server._index_singleton.close()
+
+
+@pytest.mark.parametrize("reply", ["no reply", "helper gave up", "refused"])
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("tool", ["search_library", "search_uoinks", "search_clips"])
+def test_a_late_helper_does_not_create_a_library(tool, paused, reply, tmp_path, monkeypatch, product):
+    """Only the helper knows why there is no library. Report the delay and leave the folder alone."""
+    _, _, server, runtime = product
+    monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
+    monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path / "output")
+    monkeypatch.setattr(server, "INDEX_PATH", tmp_path / "index.db")
+    monkeypatch.setattr(server, "_index_singleton", None)
+    monkeypatch.setattr(runtime.registry, "_backend", server)
+    (tmp_path / "search-settings.json").write_text(
+        json.dumps({"enabled": True, "paused": paused}), encoding="utf-8")
+    error = {"ok": False, "error": {"code": "deadline_exceeded", "retryable": True}}
+
+    def late(*args, **kwargs):
+        if reply == "no reply":
+            raise TimeoutError()
+        return {"ok": True, "result": error} if reply == "helper gave up" else error
+    monkeypatch.setattr(server, "_call_http_registry_tool", late)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    result = runtime.call_tool(tool, {"query": "tidal"}, server, running=lambda: True)
+    assert result["error"]["code"] == "deadline_exceeded"
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
 
 
 @pytest.fixture

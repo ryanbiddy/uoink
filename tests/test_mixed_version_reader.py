@@ -9,7 +9,7 @@ from uoink_core.local_search import LocalSearch
 
 @pytest.mark.parametrize("tool", ["search_library", "search_uoinks", "search_clips"])
 def test_old_helper_cannot_return_unfiltered_sponsor_results(monkeypatch, tmp_path, tool):
-    monkeypatch.setattr(LocalSearch, "enabled_at", staticmethod(lambda path: True))
+    monkeypatch.setattr(LocalSearch, "settings_at", staticmethod(lambda path: {"enabled": True}))
     reply = {"ok": True, "search_mode": "hybrid", "results": ["ad copy"]}
     backend = SimpleNamespace(DATA_ROOT=tmp_path, _call_http_registry_tool=lambda *a, **kw: {"ok":True,"result":reply})
     fresh = lambda: {"ok": True, "skip_sponsors": True, "results": ["kept"]}
@@ -42,7 +42,7 @@ def test_old_helper_cannot_bypass_the_whole_read_warning():
     ("search_clips", "results", "video_id"),
 ])
 def test_old_semantic_search_keeps_rank_and_marks_missing_facts_unknown(monkeypatch, tmp_path, tool, field, key):
-    monkeypatch.setattr(LocalSearch, "enabled_at", staticmethod(lambda path: True))
+    monkeypatch.setattr(LocalSearch, "settings_at", staticmethod(lambda path: {"enabled": True}))
     previous = {key: "legacy", "score": 0.9, "title": "Best match"}
     current = {key: "known", "score": 0.7, "completeness": "partial", "missing": ["transcript"]}
     result = {"ok": True, "search_mode": "hybrid", field: [previous, current]}
@@ -162,7 +162,7 @@ def test_current_helper_honors_explicit_full_once_and_invalid_values_stay_local(
 def test_explicit_false_preserves_old_helper_search_ranking(monkeypatch, tmp_path, name, field):
     import openapi_bridge
 
-    monkeypatch.setattr(LocalSearch, "enabled_at", staticmethod(lambda path: True))
+    monkeypatch.setattr(LocalSearch, "settings_at", staticmethod(lambda path: {"enabled": True}))
     schema = _closed_320_schema(name, "skip_sponsors")
     sent = []
 

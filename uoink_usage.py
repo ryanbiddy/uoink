@@ -292,6 +292,16 @@ def search(fn=None, *, query_arg=None):
     return wrapped
 
 
+@contextmanager
+def search_already_counted():
+    """Finish a search the helper was asked for, and counted, without counting it again."""
+    token = _search.set(True)
+    try:
+        yield
+    finally:
+        _search.reset(token)
+
+
 def capture(source, *, response=False):
     """Count a completed pipeline, including exceptions, once across nesting."""
     def decorate(fn):
