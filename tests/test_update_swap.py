@@ -128,6 +128,8 @@ def setups(tmp_path_factory):
     yield {'1.0.0': compile_setup(work, '1.0.0'), '2.0.0': compile_setup(work, '2.0.0'),
             'slow 2.0.0': compile_setup(work, '2.0.0', big=True),
             'old 1.0.0': compile_setup(work, '1.0.0', old=True),
+            'build 1.0.0': work / 'build-1.0.0-False-False-False/installer/staging',
+            'build 2.0.0': work / 'build-2.0.0-False-False-False/installer/staging',
             'broken 2.0.0': compile_setup(work, '2.0.0', broken=True)}
     import winreg
     key = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{' + APP_ID + '}_is1'
@@ -585,6 +587,51 @@ def test_old_record_that_cannot_be_removed_stops_the_next_update(installed):
         close(holder)
     assert installed.tree('.update-finished') == before
     assert installed.run('2.0.0') == 0 and installed.leftovers() == []
+
+
+@real_setup
+def test_held_list_of_files_stops_the_update_early_and_never_undoes_a_finished_one(installed, updated):
+    app = installed.app
+    before = installed.tree()
+    (app / '.installed-files.new').write_text('of an update that never began')
+    holder = hold('import sys; f = open(sys.argv[1])', app / '.installed-files')
+    try:
+        assert installed.run('2.0.0') != 0
+        assert 'Your current version is still installed.' in installed.log_text()
+        assert installed.tree() == before and installed.leftovers() == []
+        # Held only after the commit: the new version stays, and so does the record.
+        lines, steps = staged_swap(installed, log=False)
+        for source, dest in steps:
+            rename(app / source, app / dest)
+        shutil.copy2(installed.setups['clean 2.0.0'] / '.installed-files', app / '.installed-files.new')
+        write_record(app, '.update-finished', lines)
+        assert installed.run('2.0.0') != 0
+        assert installed.tree('.installed-files.new', '.update-finished') == updated
+    finally:
+        close(holder)
+    assert installed.run('2.0.0') == 0
+    assert installed.tree() == updated and installed.leftovers() == []
+
+
+@real_setup
+def test_names_in_innos_log_are_the_installed_files(installed):
+    def names():
+        out = installed.root / 'names.txt'
+        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                        str(ROOT / 'installer/upgrade_prep.ps1'), '-InstallDir', str(installed.app), '-OutFile', str(out),
+                        '-InstalledNames', '{' + APP_ID + '}'], check=True, capture_output=True, timeout=60,
+                       env={**os.environ, 'TEMP': str(installed.root)})
+        return out.read_text().splitlines()[:-1]
+
+    def listed(version):
+        return {line.split('|')[0] for line in (installed.setups[f'build {version}'] / 'payload.txt').read_text().splitlines()[:-1]}
+
+    for version in ('1.0.0', '2.0.0'):  # the second log names the staging folder
+        assert installed.run(version) == 0
+        assert set(names()) >= {'*unins000.dat'} | listed(version)
+    log = installed.app / 'unins000.dat'
+    log.write_bytes(log.read_bytes()[:-100])
+    assert names() == ['*unins000.dat']
 
 
 @real_setup

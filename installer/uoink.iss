@@ -2237,6 +2237,36 @@ begin
       end;
 end;
 
+{ The list of setup's files replaces the old one. False while a program holds it: the
+  new version works, and the record stays so that the next run of setup tries again. }
+function PublishList(): Boolean;
+var
+  I: Integer;
+begin
+  Result := not FileExists(AppPath('.installed-files.new'));
+  for I := 1 to 20 do
+    if not Result then
+    begin
+      Result := MoveFileEx(AppPath('.installed-files.new'), AppPath('.installed-files'), 9);
+      if not Result then
+        Sleep(250);
+    end;
+  if not Result then
+    Log('Update: a program holds .installed-files');
+end;
+
+{ The record of a finished update goes when nothing is left to do. Without one, the
+  new list belongs to an update that never began. }
+function DiscardFinished(): Boolean;
+begin
+  if FileExists(AppPath(FINISHED)) then
+    Result := PublishList()
+  else
+    Result := Discard('.installed-files.new');
+  if Result then
+    Result := Discard(FINISHED);
+end;
+
 { After the commit. Running it again completes what is left. }
 function FinishSwap(Lines: TStringList): Integer;
 var
@@ -2265,9 +2295,7 @@ begin
         Missing := True;
       end;
   end;
-  if FileExists(AppPath('.installed-files.new')) then
-    if not MoveFileEx(AppPath('.installed-files.new'), AppPath('.installed-files'), 9) then
-      Result := FILES_STUCK;
+  PublishList();
   if (Result = RESTORED) and Missing then
     Result := FILES_MISSING
   else if Result = RESTORED then
@@ -2552,7 +2580,7 @@ begin
     StartInstalledHelper();
   ReleaseStopLock();
   { An old record next to a new one would describe the wrong files. }
-  if not (Discard(UNDOING) and Discard(FINISHED)) then
+  if not (Discard(UNDOING) and DiscardFinished()) then
   begin
     Result := RecoveryMessage(FILES_STUCK);
     Exit;
@@ -2762,6 +2790,9 @@ var
   Name, Who: String;
 begin
   Held := TStringList.Create;
+  if FileExists(AppPath('.installed-files')) then
+    if not CanMove(AppPath('.installed-files')) then
+      Held.Add(AppPath('.installed-files'));
   for I := 4 to Lines.Count - 1 do
   begin
     StillAlive(I);
@@ -2822,6 +2853,7 @@ end;
 function MoveFiles(Lines: TStringList; const Number: String): Boolean;
 var
   I, Pass: Integer;
+  Name: String;
 begin
   Result := True;
   MoveRetriesLeft := 60;
@@ -2862,13 +2894,19 @@ begin
   end;
   { The last look before the commit. After it there is no way back. }
   for I := 4 to Lines.Count - 1 do
-    if Result and (LineKind(Lines[I]) <> '-') and StartsUoink(LineName(Lines[I])) then
-      if FileIdentity(AppPath(LineName(Lines[I]) + '.new')) <> AfterBar(Lines[I]) then
+  begin
+    StillAlive(I);
+    Name := LineName(Lines[I]);
+    if StartsUoink(Name) then
+      Name := Name + '.new';
+    if Result and (LineKind(Lines[I]) <> '-') then
+      if FileIdentity(AppPath(Name)) <> AfterBar(Lines[I]) then
       begin
         UpdateFailure := 'The new ' + LineName(Lines[I]) + ' disappeared. If a security program removed it, allow Uoink, ' +
           'then run the update again.';
         Result := False;
       end;
+  end;
 end;
 
 procedure TrySwap();
@@ -2963,7 +3001,7 @@ begin
     State := RecoverUpdate();
     if State >= FILES_STUCK then
       Failure := RecoveryMessage(State)
-    else if not (Discard(UNDOING) and Discard(FINISHED)) then
+    else if not (Discard(UNDOING) and DiscardFinished()) then
       Failure := RecoveryMessage(FILES_STUCK);
     ReleaseStopLock();
   end;
@@ -3039,11 +3077,20 @@ end;
 procedure StartInstalledHelper();
 var
   ResultCode: Integer;
+  Params: String;
+  Script: AnsiString;
 begin
   if IsolatedInstall() then
     Exit;
-  if Exec(AppPath('python\pythonw.exe'), '"' + AppPath('uoink_supervisor.py') + '" --quiet',
-    ExpandConstant('{app}'), SW_HIDE, ewNoWait, ResultCode) then
+  { An undone update can have brought back a version from before the supervisor (3.11)
+    or before --quiet (3.13), which refuses to start with it. }
+  Params := '"' + AppPath('uoink_supervisor.py') + '"';
+  if not LoadStringFromFile(AppPath('uoink_supervisor.py'), Script) then
+    Params := '"' + AppPath('server.py') + '"'
+  else if Pos('--quiet', Script) > 0 then
+    Params := Params + ' --quiet';
+  Log('Update: pythonw.exe ' + Params);
+  if Exec(AppPath('python\pythonw.exe'), Params, ExpandConstant('{app}'), SW_HIDE, ewNoWait, ResultCode) then
     Log('Update: started the installed helper again')
   else
     Log('Update: could not start the installed helper again');
@@ -3101,11 +3148,24 @@ end;
 
 { The files are in place. Is the new version running? }
 procedure CompleteUpdate();
+var
+  Copied: TStringList;
+  I: Integer;
+  Identity: String;
 begin
   if not UpdatingInstall then
   begin
     AppRoot := ExpandConstant('{app}\');
-    WriteCheckedFile(AppPath('.installed-files'), PayloadNames);
+    Copied := TStringList.Create;
+    for I := 0 to Payload.Count - 1 do
+    begin
+      { Someone can have chosen to skip a file. }
+      Identity := FileIdentity(AppPath(BeforeBar(Payload[I])));
+      if Copy(Identity, 1, Pos(',', Identity) - 1) = AfterBar(Payload[I]) then
+        Copied.Add(BeforeBar(Payload[I]));
+    end;
+    WriteCheckedFile(AppPath('.installed-files'), Copied);
+    Copied.Free;
     Exit;
   end;
   if FileExists(AppPath(RESTART)) then
@@ -3122,7 +3182,7 @@ begin
         'If it does not open, run setup again.';
     end;
   end;
-  Discard(FINISHED);
+  DiscardFinished();
 end;
 
 function GetCustomSetupExitCode(): Integer;
@@ -3161,7 +3221,7 @@ begin
           Discard(RESTART);
       end;
       Discard(UNDOING);
-      Discard(FINISHED);
+      DiscardFinished();
       DelTree(AppPath('.new-version'), True, True, True);
     end;
   end;
@@ -3448,6 +3508,14 @@ begin
   if (not VerifyOk) or (ResultCode <> 0) then
   begin
     Log('Post-install verification warning: files-only check failed with exit code ' + IntToStr(ResultCode));
+    if UpdatingInstall then
+    begin
+      { Update now hides the box below. DeinitializeSetup shows this one. }
+      ExitCode := 10;
+      UpdateFailure := 'Uoink was updated, but setup could not verify every file. If a security program removed one, ' +
+        'allow Uoink, then run setup again.';
+      Exit;
+    end;
     SuppressibleMsgBox(
       'Uoink is installed, but setup could not verify every bundled file.' +
       Chr(13) + Chr(10) + Chr(13) + Chr(10) +

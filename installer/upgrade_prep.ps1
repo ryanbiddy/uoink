@@ -200,13 +200,18 @@ public static class UoinkInstallLog {
         if (d[0] < 0xFD) { Need(1 + d[0] <= d.Length); return Encoding.Default.GetString(d, 1, d[0]); }
         return "";
     }
-    public static bool Read(string path, string appId, string root, HashSet<string> names) {
+    public static bool IsFor(string path, string appId) {
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
+            var head = new byte[192];
+            return file.Read(head, 0, 192) == 192 && Encoding.ASCII.GetString(head, 64, 128).TrimEnd('\0') == appId;
+        }
+    }
+    public static void Read(string path, string root, HashSet<string> names) {
         using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20))
         using (var reader = new BinaryReader(file)) {
             byte[] head = reader.ReadBytes(448);
             Need(head.Length == 448);
             Need(BitConverter.ToUInt32(head, 444) == Crc(head, 444));
-            if (Encoding.ASCII.GetString(head, 64, 128).TrimEnd('\0') != appId) return false;
             int records = BitConverter.ToInt32(head, 324);
             uint end = BitConverter.ToUInt32(head, 328);
             Need(end == file.Length);
@@ -233,7 +238,9 @@ public static class UoinkInstallLog {
                         var body = new byte[length];
                         Buffer.BlockCopy(data, at + 10, body, 0, length);
                         string name = First(body);
-                        if (name.StartsWith(root, StringComparison.OrdinalIgnoreCase)) last.Add(name.Substring(root.Length));
+                        // An update installed its files through the staging folder.
+                        if (name.StartsWith(root + ".new-version\\", StringComparison.OrdinalIgnoreCase)) last.Add(name.Substring(root.Length + 13));
+                        else if (name.StartsWith(root, StringComparison.OrdinalIgnoreCase)) last.Add(name.Substring(root.Length));
                     }
                     at += 10 + length;
                 }
@@ -242,7 +249,6 @@ public static class UoinkInstallLog {
             }
             Need(rest.Length == 0 && seen == records);
             names.UnionWith(last);
-            return true;
         }
     }
 }
@@ -253,11 +259,14 @@ public static class UoinkInstallLog {
     $logs = @()
     # Of several logs, only the newest is about the installed version.
     foreach ($log in Get-ChildItem -LiteralPath $InstallDir -Filter 'unins???.dat' -File | Sort-Object LastWriteTimeUtc -Descending) {
-        $found = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-        if ([UoinkInstallLog]::Read($log.FullName, $InstalledNames, $root, $found)) {
-            if (-not $logs) { $names = $found }
-            $logs += '*' + $log.Name
+        if (-not [UoinkInstallLog]::IsFor($log.FullName, $InstalledNames)) { continue }
+        if (-not $logs) {
+            # A damaged log proves nothing: then no file counts as setup's. It still moves away.
+            try { [UoinkInstallLog]::Read($log.FullName, $root, $names) } catch {
+                Write-PrepLog ("{0}: {1}" -f $log.Name, $_.Exception.Message)
+            }
         }
+        $logs += '*' + $log.Name
     }
     # "*" marks the logs themselves.
     return @($logs) + @($names | Sort-Object)
