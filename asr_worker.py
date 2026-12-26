@@ -758,13 +758,39 @@ def _run_op(op: str, args: dict, progress: Callable[[Any, Any], None],
     raise ValueError(f"unknown transcription operation: {op}")
 
 
+def _request_stream():
+    """The helper's request pipe.
+
+    On Windows, a call that inspects standard input waits while another thread
+    reads the same pipe. Loading numpy does that, so with the input thread
+    already reading, the model never loaded. Read a private copy of the pipe
+    and leave NUL as standard input for libraries and child processes.
+    Call this before anything reads sys.stdin: bytes it buffered stay behind.
+    """
+    if os.name != "nt":
+        return sys.stdin.buffer
+    import ctypes
+    import msvcrt
+    requests = os.fdopen(os.dup(0), "rb")
+    nul = os.open(os.devnull, os.O_RDONLY | os.O_BINARY)
+    os.dup2(nul, 0)
+    os.close(nul)
+    # dup2 updates the process handle only in console programs, not pythonw.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.SetStdHandle.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+    if not kernel32.SetStdHandle(0xFFFFFFF6, msvcrt.get_osfhandle(0)):  # STD_INPUT_HANDLE
+        raise ctypes.WinError(ctypes.get_last_error())
+    return requests
+
+
 def _child_main(argv: list[str]) -> int:
     jobs = queue.Queue()
     controls = queue.Queue()
+    requests = _request_stream()
 
     def read():
         try:
-            for message in _frames(sys.stdin.buffer):
+            for message in _frames(requests):
                 if message.get("op"):
                     jobs.put(message)
                 elif message.get("control") == "continue":

@@ -35,7 +35,7 @@ These were on the list and now exist. The version is the changelog entry that co
 | Compare videos within one channel | 3.21.0 | `uoink_core/channel_history.py` |
 | Light and captions-only saves for agents and the CLI | 3.20.0, 3.21.0 | `uoink_core/capture_options.py` |
 
-Fixed after 3.21.0 and not released yet:
+Fixed in 3.22.0:
 
 - The 30-day trash purge also clears the item's hook taxonomy, last-opened time and extracted claims. Rows orphaned by earlier purges stay, because they look the same as entries imported from an old `taxonomy.json`.
 - Saving a removed item again brings it back. Followed sources, playlist jobs and list imports still leave it removed.
