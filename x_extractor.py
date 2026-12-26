@@ -153,6 +153,45 @@ def tweet_id_from_url(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+# X shows at most four photos and videos in a post and numbers them together:
+# /status/<id>/video/3 is the third one. The post's own link stands for its
+# first video, so only a later number is a source of its own.
+POST_MEDIA_MAX = 4
+_LATER_VIDEO_RE = re.compile(r"/status(?:es)?/\d+/video/([2-4])/?(?:[?#].*)?$", re.IGNORECASE)
+
+
+def later_video_number(url) -> int | None:
+    """N when an X link names one later video of a post (.../video/N)."""
+    text = url.strip() if isinstance(url, str) else ""
+    match = _LATER_VIDEO_RE.search(text) if is_x_status_url(
+        text if "://" in text else "https://" + text) else None
+    return int(match[1]) if match else None
+
+
+def video_args(url) -> list[str]:
+    """yt-dlp options that keep one X link to one video. Without them a post
+    with several videos is a playlist, whichever link is given."""
+    if not isinstance(url, str) or not is_x_status_url(url):
+        return []
+    return ["--no-playlist"] if later_video_number(url) else ["--playlist-items", "1"]
+
+
+def first_video(metadata, url=None):
+    """The first video of an X post yt-dlp answered as a playlist, naming
+    every video in ``x_post_videos``. Any other answer comes back as it is,
+    except that yt-dlp numbers the title of .../video/2 "#1", like the first."""
+    number = later_video_number(url)
+    if number and isinstance(metadata, dict) and isinstance(metadata.get("title"), str):
+        return dict(metadata, title=re.sub(r" #\d+$", f" #{number}", metadata["title"]))
+    if (not isinstance(metadata, dict) or metadata.get("_type") != "playlist"
+            or not str(metadata.get("extractor") or metadata.get("extractor_key") or "").lower().startswith("twitter")):
+        return metadata
+    videos = [e for e in metadata.get("entries") or [] if isinstance(e, dict) and e.get("id")]
+    if not videos:
+        return metadata
+    return dict(videos[0], x_post_videos=[str(e["id"]) for e in videos])
+
+
 def _js_base36(val: float) -> str:
     """JS Number.prototype.toString(36) for positive finite doubles.
     Port of yt-dlp's js_number_to_string digit emitter (jsinterp.py,

@@ -317,6 +317,8 @@ def reuse_for_shelf(idx, data_root, storage_root, url, shelf, kinds, *, light=Fa
                                resolve_sidecar_roots=lambda _: [storage_root])
         if not match["ok"]:
             return None
+        if any("video" in item["missing"] for item in match["results"][0]["items"]) and "video" in kinds:
+            return None  # one of an X post's videos is missing: save the post again
         items = [item for item in match["results"][0]["items"] if capture_kind(item) in kinds or
                  ("generic" in kinds and capture_kind(item) == "page")]
         if len(items) != 1 or items[0]["completeness"] != "complete":

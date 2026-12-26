@@ -2266,11 +2266,23 @@ def human(payload, *, index=None):
         if value.get("ok") is True:
             return "\nVideo: saved" + (f" in {label(value['folder'])}" if value.get("folder") else "")
         return "\nVideo: " + label(value.get("error") or "not saved")
+    def other_videos(value):
+        # An X post with two or more videos: each one after the first.
+        if not isinstance(value, dict):
+            return ""
+        lines = [f"\nAlso saved: {label(row.get('title') or row.get('url'))} [{label(row.get('video_id') or '')}]"
+                 for row in (value.get("saved") or [])[1:]]
+        lines += [f"\nVideo: queued in the retry queue (uoink queue shows #{label(row.get('pending_id'))})"
+                  for row in value.get("queued") or []]
+        lines += [f"\nNot saved: {label(row.get('url'))}: {label(row.get('error') or 'no reason given')}"
+                  for row in value.get("failed") or []]
+        return "".join(lines) + (f"\nNote: {label(value['note'])}" if value.get("note") else "")
     if isinstance(payload.get("x_text"), dict) and payload.get("folder"):
         # An X post with a video: the video save answers, x_text is its text.
         text = payload["x_text"]
         return (f"Saved the video: {label(payload.get('title') or '')} in {label(payload['folder'])}"
-                f"\nPost text: saved [{label(text.get('video_id') or '')}]")
+                f"\nPost text: saved [{label(text.get('video_id') or '')}]"
+                + other_videos(payload.get("x_videos")))
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
                 + ("\nNote: " + coverage_note(payload) if coverage_note(payload) else "")

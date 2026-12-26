@@ -402,7 +402,11 @@ def settle(server, idx, row):
         elif continuation:
             existing = saved_match(server.DATA_ROOT, continuation, video=True)
             saved = idx.get_yoink(existing["item_id"]) if existing and existing.get("item_id") else None
-            if existing and not needs_refresh(existing, saved, row["shelf"], row["detail"]):
+            # A post can hold several videos. The text item says when one is missing.
+            text_row = idx.get_yoink(text_id) if text_id else None
+            missing_video = library_lookup._object((text_row or {}).get("metadata_json")).get("video_failed") is True
+            if (existing and not missing_video
+                    and not needs_refresh(existing, saved, row["shelf"], row["detail"])):
                 return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
             if saved:
                 repair[saved["video_id"]] = (saved.get("metadata_json"), saved.get("yoinked_at"))
@@ -420,6 +424,8 @@ def settle(server, idx, row):
                     if not result.get("ok"):
                         result = {"ok": True, "partial": True, "item_id": text_id, "video": result,
                                   "partial_reason": "The post text saved, but the video did not."}
+                if (result.get("video") or {}).get("ok") is False:
+                    result["partial"] = True  # some of the post's videos saved
         elif existing:
             return finish_row(idx, pending_id, existing, transcript_reader=server._research_library_transcript)
         else:
