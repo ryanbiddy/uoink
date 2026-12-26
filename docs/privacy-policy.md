@@ -11,7 +11,7 @@ is unclear, email us (see *Contact* below).
 
 ## The short version
 
-Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details.
+Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. It also says once when you have saved something, and once when you have saved again on another day. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details.
 
 Uoink has no account or cloud library. It runs on your own machine. It contacts a source service when you ask it to capture
 or check that source, the GitHub release API only when you click **Check now** or turn

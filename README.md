@@ -172,7 +172,7 @@ Setup, the manual Shortcut fallback and the free-plan tradeoffs are in
 Your saved corpora, screenshots, podcast audio, transcripts, library index and
 diagnostic logs stay on your computer. Uoink has no account or cloud library.
 
-Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details.
+Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. It also says once when you have saved something, and once when you have saved again on another day. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details.
 
 Sharing is off by default. In Dashboard > Settings > App > Usage sharing,
 "See what is sent" shows the next report and the last ten sent reports with
