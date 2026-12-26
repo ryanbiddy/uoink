@@ -20,7 +20,9 @@ def test_busy_start_does_not_replace_the_identity_or_token(machines, linked):
     try:
         new.boot()
         status = new.status()
-        assert status["paired"] and status["address"] == A and status["warning"] and not new.port
+        # The first reader has the profile, so this one waits. It does not open
+        # the pairing file to say what is in it, and it has no port.
+        assert status["warning"] and not status["configured"] and not new.port
         with pytest.raises(LinkError):
             new.manage("enable", {"confirm": True, "address": B})
         assert a._statefile.read_bytes() == old

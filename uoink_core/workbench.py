@@ -52,7 +52,11 @@ def boot(backend):
             _reader = _new_reader(backend)
             _reader.boot(restored=_pairing_was_missing)
         except (OSError, ValueError, sqlite3.Error, RuntimeError):
-            _reader = None  # Never keep a half-started reader. The next request retries.
+            # Never keep a half-started reader. Close it, so that it gives the
+            # profile up and the next request can try again.
+            reader, _reader = _reader, None
+            if reader is not None:
+                reader.close()
             backend.log.warning("Private library unavailable. Check its settings.")
 
 
@@ -63,8 +67,10 @@ def close():
         for stop in _jobs.values():
             stop.set()
         service, _reader = _reader, None
-    if service is not None:
-        service.close()
+        if service is not None:
+            # Under the lock, so the next request finds this reader closing and
+            # waits for it, instead of finding it still open.
+            service.close()
 
 
 def _device(backend, action, params):
