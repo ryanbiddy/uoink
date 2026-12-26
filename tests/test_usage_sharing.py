@@ -808,13 +808,17 @@ def test_readers_never_write_or_create_usage_state(store, monkeypatch):
     assert usage._path().read_bytes() == before
 
 
-def test_pending_payload_is_revalidated_before_send(store, monkeypatch):
+@pytest.mark.parametrize("damaged, clean", [
+    (["private", "saved_another_day", "saved", "saved"], ["saved", "saved_another_day"]),
+    ("saved_another_day", []), (1, []), (None, []), ({"saved": 1}, [])])
+def test_pending_payload_is_revalidated_before_send(store, monkeypatch, damaged, clean):
     enabled()
     now = age()
     with usage._transaction() as state:
         payload = usage._payload(state, now)
         payload.update(private="secret", arch="PRIVATE path", os_major="PRIVATE user", install_kind="PRIVATE")
         payload["tools"] = {"search_library": 1, "private_tool": 9}
+        payload["milestones"] = damaged
         payload["mcp_clients"] = {"codex": 2, "private-client": 9}
         payload["transports"] = {"stdio": 1, "private": 9}
         payload["captures"] = {"page": {"ok": 1, "failed": 0, "private": 8}, "private-site": {"ok": 9}}
@@ -824,6 +828,7 @@ def test_pending_payload_is_revalidated_before_send(store, monkeypatch):
     assert usage.send_due(now)
     sent = usage._post.call_args.args[1]
     assert sent["tools"] == {"search_library": 1}
+    assert sent["milestones"] == clean
     assert sent["mcp_clients"] == {"codex": 2}
     assert sent["transports"] == {"stdio": 1, "http": 0}
     assert sent["captures"] == {"page": {"ok": 1, "failed": 0}}
@@ -927,12 +932,68 @@ def test_an_earlier_date_is_not_a_return_visit(store):
     assert save_on(6) == ["saved", "saved_another_day"]
 
 
-@pytest.mark.parametrize("source", ["note", "image"])
-def test_a_note_or_image_added_on_the_dashboard_counts(store, source):
-    enabled()
-    usage.capture(source)(finished_save)()  # These routes carry no mark of their own.
+def post(path, body, monkeypatch, **replaced):
+    """One real POST through the helper's routes. Returns the status and what was counted."""
+    handler, replies = object.__new__(server.Handler), []
+    handler.path, handler.headers = path, {}
+    monkeypatch.setattr(server.Handler, "_check_host", lambda self: True, raising=False)
+    monkeypatch.setattr(server.Handler, "_require_token", lambda self: True)
+    monkeypatch.setattr(server.Handler, "_read_json_body", lambda self, **kwargs: body)
+
+    def send(self, status, payload):
+        usage.capture_result(payload)
+        replies.append(status)
+        return payload
+    monkeypatch.setattr(server.Handler, "_send_json", send)
+    for name, value in replaced.items():
+        monkeypatch.setattr(server.Handler, name, value)
+    handler.do_POST()
     usage._queue.join()
-    assert usage.disclosure()["next_payload"]["milestones"] == ["saved"]
+    payload = usage.disclosure()["next_payload"]
+    return replies, payload["captures"], payload["milestones"]
+
+
+@pytest.mark.parametrize("path", ["/extract", "/extract/any"])
+@pytest.mark.parametrize("reply, counted, reached", [
+    ({"ok": True}, {"ok": 1, "failed": 0}, ["saved"]),
+    ({"ok": False, "error": "no"}, {"ok": 0, "failed": 1}, []),
+    ({"ok": True, "queued": True}, None, [])])
+def test_a_video_from_the_browser_button_counts(store, monkeypatch, path, reply, counted, reached):
+    """The route answers through a stand-in _send_json, and the handler returns nothing."""
+    enabled()
+
+    @usage.capture("youtube", response=True)
+    def extract(self, body):
+        self._send_json(200, reply)
+    replies, captures, milestones = post(path, {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw", "interval": 30},
+                                         monkeypatch, _handle_extract=extract, _handle_extract_any=extract)
+    assert replies == [200]
+    assert captures == ({"youtube": counted} if counted else {}) and milestones == reached
+
+
+@pytest.mark.parametrize("path, source, name", [("/notes", "note", "_handle_create_note"),
+                                                ("/images", "image", "_handle_create_image")])
+def test_a_note_or_image_added_on_the_dashboard_counts(store, monkeypatch, path, source, name):
+    enabled()
+
+    @usage.capture(source, response=True)
+    def handler(self, body=None):
+        return self._send_json(200, {"ok": True, "video_id": "x"})
+    _, captures, milestones = post(path, {"text": "hello"}, monkeypatch, **{name: handler})
+    assert captures == {source: {"ok": 1, "failed": 0}} and milestones == ["saved"]
+
+
+def test_a_milestone_in_a_report_nobody_took_is_not_sent_again(store, monkeypatch):
+    enabled()
+    save_on(1)
+    monkeypatch.setenv("UOINK_USAGE_ENDPOINT", "https://usage-test.invalid/v1/ping")
+    sender = Mock(side_effect=[503, 204])
+    monkeypatch.setattr(usage, "_post", sender)
+    now = age()
+    assert not usage.send_due(now)
+    assert usage.send_due(now + 7 * usage.DAY)  # The receiver may have counted it, and has forgotten the ID.
+    assert [call.args[1]["milestones"] for call in sender.call_args_list] == [["saved"], []]
+    assert save_on(2) == ["saved_another_day"]
 
 
 def test_milestones_need_consent_that_described_them(store):

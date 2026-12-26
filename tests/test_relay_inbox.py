@@ -624,7 +624,7 @@ def test_a_phone_link_is_asked_for_but_not_right_now(poll_rig, monkeypatch):
         return "skipped"
     monkeypatch.setattr(server, "_relay_handle_link", handle)
     server._relay_poll_once()
-    assert marks == [False] and save_is_direct() is None
+    assert marks == [False] and not save_is_direct()
 
 
 @pytest.mark.parametrize("captured", [True, False])

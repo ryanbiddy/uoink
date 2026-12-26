@@ -160,12 +160,12 @@ def explicit_save(asked_at: str | None = None):
         _save_intent.asked_at = previous
 
 
-def save_is_direct() -> bool | None:
-    """True while saving what someone is asking for right now. None if the save has no mark.
+def save_is_direct() -> bool:
+    """True while saving what someone is asking for right now.
 
-    False for saves that run later: the queue, which watched playlists also
+    False if the save has no mark, and for saves that run later: the queue, which watched playlists also
     fill, and links shared from a phone."""
-    return None if getattr(_save_intent, "asked_at", None) is None else _save_intent.direct
+    return getattr(_save_intent, "asked_at", None) is not None and _save_intent.direct
 
 
 # Capture paths disagree on yoinked_at: videos write local time with no zone

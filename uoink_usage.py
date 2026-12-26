@@ -203,6 +203,10 @@ def _record(path, group, label, outcome, occurred):
         bucket[key] = min(MAX_COUNT + _counter(pending), bucket.get(key, 0) + 1)
 
 
+def _milestones(value):
+    return [m for m in MILESTONES if isinstance(value, list) and m in value]
+
+
 def _new_milestone(state, occurred):
     """The milestone this save reached for the first time, or None.
 
@@ -343,10 +347,8 @@ def capture(source, *, response=False):
                         if scope["ok"]:
                             # Feeds, watched playlists and the queue save by
                             # themselves, so they never look like a return visit.
-                            # The dashboard's note and image routes have no mark.
                             import index
-                            direct = index.save_is_direct()
-                            if direct or direct is None and label in ("note", "image"):
+                            if index.save_is_direct():
                                 count("milestones")
                     except Exception:
                         pass  # Preserve the capture result or its original exception.
@@ -408,7 +410,7 @@ def _sanitize_payload(payload):
                  transports={"stdio": 0, "http": 0},
                  tools=bucket("tools", {n for n in _tool_names() if re.fullmatch(r"[a-z0-9_]{3,64}", n)}, MAX_TOOL_KEYS),
                  captures={}, searches=_counter(payload.get("searches")),
-                 milestones=[m for m in MILESTONES if m in (payload.get("milestones") or ())])
+                 milestones=_milestones(payload.get("milestones")))
     clean["transports"].update(bucket("transports", {"stdio", "http"}, 2))
     captures = payload.get("captures")
     if isinstance(captures, dict):
@@ -530,7 +532,7 @@ def _report_counts(payload):
     values["captures"] = {s + ":" + o: _counter(n) for s, outcomes in bucket("captures").items()
                           if isinstance(outcomes, dict) for o, n in outcomes.items()}
     values["searches"] = {"count": _counter(payload.get("searches", 0))}
-    values["milestones"] = {m: 1 for m in payload.get("milestones") or ()}
+    values["milestones"] = {m: 1 for m in _milestones(payload.get("milestones"))}
     return values
 
 
