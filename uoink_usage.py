@@ -339,6 +339,9 @@ def capture(source, *, response=False):
                     if not response and not isinstance(result, dict):
                         scope["ok"] = bool(result)
                 return result
+            except BaseException:
+                scope.update(ok=False, skip=False)  # Whatever an earlier step reported.
+                raise
             finally:
                 _capture.reset(token)
                 if not scope.get("skip"):

@@ -116,9 +116,9 @@ and whole shows fill that queue, and it can finish days later. So the counts
 can be too low, and a link someone queued by hand is missed. Saves from before
 sharing was on are ignored.
 
-Like the other counts, a word waits for the first report, 24 hours or more
-after sharing was turned on. It is lost if no report gets through for seven
-days, because a later copy could be counted twice.
+Like the other counts, a word waits for the next daily report. The first one
+goes 24 hours or more after sharing was turned on. A word is lost if no report
+gets through for seven days, because a later copy could be counted twice.
 
 The day of the first save stays in `usage-counts.sqlite3` and is never sent.
 Turning sharing off deletes it. Turning sharing on again starts over, so the

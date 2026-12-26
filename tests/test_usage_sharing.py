@@ -936,14 +936,12 @@ def post(path, body, monkeypatch, **replaced):
     """One real POST through the helper's routes. Returns the status and what was counted."""
     handler, replies = object.__new__(server.Handler), []
     handler.path, handler.headers = path, {}
-    monkeypatch.setattr(server.Handler, "_check_host", lambda self: True, raising=False)
     monkeypatch.setattr(server.Handler, "_require_token", lambda self: True)
     monkeypatch.setattr(server.Handler, "_read_json_body", lambda self, **kwargs: body)
 
     def send(self, status, payload):
         usage.capture_result(payload)
         replies.append(status)
-        return payload
     monkeypatch.setattr(server.Handler, "_send_json", send)
     for name, value in replaced.items():
         monkeypatch.setattr(server.Handler, name, value)
@@ -969,6 +967,20 @@ def test_a_video_from_the_browser_button_counts(store, monkeypatch, path, reply,
                                          monkeypatch, _handle_extract=extract, _handle_extract_any=extract)
     assert replies == [200]
     assert captures == ({"youtube": counted} if counted else {}) and milestones == reached
+
+
+def test_a_save_that_breaks_after_a_good_first_step_is_a_failure(store):
+    enabled()
+
+    @usage.capture("x", response=True)
+    def post_then_video():
+        usage.capture_result({"ok": True})  # The post was saved.
+        raise OSError("disk full")
+    with index.explicit_save(), pytest.raises(OSError):
+        post_then_video()
+    usage._queue.join()
+    payload = usage.disclosure()["next_payload"]
+    assert payload["captures"] == {"x": {"ok": 0, "failed": 1}} and payload["milestones"] == []
 
 
 @pytest.mark.parametrize("path, source, name", [("/notes", "note", "_handle_create_note"),
