@@ -12,10 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- An X post with two or more videos now saves its first video whole, with its real length,
-  screenshots and a transcript if it has speech, and the save says how many X lists with the post.
-  It used to make one item with no length, and no words or those of another of its videos.
-  Capture such a post again in full to repair the old item.
+- An X post with two or more videos now saves its first video whole, with screenshots, a transcript
+  if it has speech and the length X gives, and the save says how many X lists with the post. It used
+  to make one item with no length, and no words or those of another of its videos. Capture such a
+  post again in full to repair the old item. If 3.22.0 saved it light and found words, the item
+  keeps them.
 
 ### Changed
 

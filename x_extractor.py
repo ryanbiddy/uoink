@@ -161,9 +161,8 @@ def video_args(url) -> list[str]:
 
 def first_video(metadata, *, light=False):
     """The first video of an X post yt-dlp answered as a playlist, still under
-    the post's id and title. ``x_video_id`` is the id of the video itself. A
-    line in ``x_video_notice`` says when X lists more. Any other answer comes
-    back as it is.
+    the post's id and title, with a line in ``x_video_notice`` when X lists
+    more. Any other answer comes back as it is.
 
     The line says what X lists. That can include a GIF, or the video of a post
     this one quotes: yt-dlp's answer does not say whose each one is."""
@@ -174,7 +173,7 @@ def first_video(metadata, *, light=False):
     if not entries:
         return metadata
     video = dict(entries[0], id=metadata.get("id") or entries[0]["id"],
-                 title=metadata.get("title") or entries[0].get("title"), x_video_id=str(entries[0]["id"]))
+                 title=metadata.get("title") or entries[0].get("title"))
     count = len({str(e["id"]) for e in entries})
     if count > 1:
         gif = any("/tweet_video/" in str(f.get("url")) for e in entries

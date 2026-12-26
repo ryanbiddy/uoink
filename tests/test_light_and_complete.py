@@ -192,56 +192,6 @@ def test_full_adds_to_light(video_fixture):
     assert "showep00001_yoink_comments.info.json" in files
 
 
-@pytest.fixture
-def x_video(video_fixture, monkeypatch):
-    """The answer is the first video of an X post with two."""
-    fetch, first = server._fetch_metadata, {}
-
-    def answer(*args, **kwargs):
-        return dict(fetch(*args, **kwargs), **first)
-    monkeypatch.setattr(server, "_fetch_metadata", answer)
-    return *video_fixture, first
-
-
-def test_a_full_save_drops_words_an_old_save_read_from_another_x_video(x_video):
-    env, folder, save, first = x_video
-    old = save("agent_light")  # by 3.22.0: it doesn't say whose words these are
-    spoken = old["transcript"][0]["text"]
-    assert "x_video_id" not in old and spoken in (folder / "transcript.txt").read_text(encoding="utf-8")
-    first.update(x_video_id="1", x_video_notice="X lists 2 videos")
-    env.behaviour["subs"] = "none"
-    full = save("full")
-    assert full["transcript"] == [] and full["x_video_id"] == "1"
-    texts = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in folder.rglob("*")
-             if p.suffix in (".txt", ".srt", ".vtt", ".md", ".json")}
-    assert [name for name, text in texts.items() if spoken in text] == []
-    assert "x_video" not in texts["metadata.json"]
-
-
-def test_a_full_save_keeps_the_words_of_a_new_light_save_without_a_length(x_video):
-    env, folder, save, first = x_video
-    first.update(x_video_id="1", x_video_notice="X lists 2 videos", duration=None)
-    light = save("agent_light")
-    assert light["transcript"] and not light["duration_seconds"] and light["x_video_id"] == "1"
-    env.behaviour["subs"] = "none"
-    first["duration"] = 9
-    assert save("full")["transcript"] == light["transcript"]
-    assert light["transcript"][0]["text"] in (folder / "transcript.txt").read_text(encoding="utf-8")
-
-
-def test_words_a_second_light_save_finds_are_known_to_be_the_first_x_videos(x_video):
-    env, folder, save, first = x_video
-    subs = env.behaviour.get("subs")
-    env.behaviour["subs"] = "none"
-    assert save("agent_light")["transcript"] == []  # an old save without words
-    first.update(x_video_id="1", x_video_notice="X lists 2 videos")
-    env.behaviour["subs"] = subs
-    found = save("agent_light")
-    assert found["transcript"] and found["x_video_id"] == "1"
-    env.behaviour["subs"] = "none"
-    assert save("full")["transcript"] == found["transcript"]
-
-
 @pytest.mark.parametrize("refetch", ["fails", "works"])
 def test_full_after_light_keeps_comments_until_refetched(video_fixture, refetch):
     env, folder, save = video_fixture
