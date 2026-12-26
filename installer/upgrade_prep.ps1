@@ -16,7 +16,9 @@
 # with -SweepOnly once python.exe is moved away, to stop a uoink_mcp.py that an AI
 # app started in between. Setup can be ended while this script still runs, so it
 # holds -StopLock and stops nothing unless -Record still names this update.
-# -ProbeOnly, -HoldersOf and -InstalledNames only answer a question.
+# In an update, -RestartMarker is written just before the first stop and setup keeps
+# it until the helper answers again.
+# -HoldersOf and -InstalledNames only answer a question.
 
 param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Uoink'),
       [string]$RestartMarker = '',
@@ -24,7 +26,6 @@ param([string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Uoink'),
       [string]$Record = '',
       [string]$UpdateId = '',
       [switch]$SweepOnly,
-      [switch]$ProbeOnly,
       [string]$HoldersOf = '',
       [string]$InstalledNames = '',
       [string]$OutFile = '')
@@ -81,7 +82,8 @@ function Stop-InstalledPython($roots) {
         $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" -ErrorAction Stop
     } catch {
         Write-PrepLog ("Get-CimInstance failed (CIM service down?): {0}" -f $_.Exception.Message)
-        $procs = @()
+        $procs = Get-Process -Name python, pythonw -ErrorAction SilentlyContinue |
+            Select-Object @{n='ExecutablePath'; e={$_.Path}}, @{n='ProcessId'; e={$_.Id}}
     }
     foreach ($p in $procs) {
         $exe = $p.ExecutablePath
@@ -249,8 +251,13 @@ public static class UoinkInstallLog {
     $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $root = (Get-Item -LiteralPath $InstallDir).FullName.TrimEnd('\') + '\'
     $logs = @()
-    foreach ($log in Get-ChildItem -LiteralPath $InstallDir -Filter 'unins???.dat' -File) {
-        if ([UoinkInstallLog]::Read($log.FullName, $InstalledNames, $root, $names)) { $logs += '*' + $log.Name }
+    # Of several logs, only the newest is about the installed version.
+    foreach ($log in Get-ChildItem -LiteralPath $InstallDir -Filter 'unins???.dat' -File | Sort-Object LastWriteTimeUtc -Descending) {
+        $found = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        if ([UoinkInstallLog]::Read($log.FullName, $InstalledNames, $root, $found)) {
+            if (-not $logs) { $names = $found }
+            $logs += '*' + $log.Name
+        }
     }
     # "*" marks the logs themselves.
     return @($logs) + @($names | Sort-Object)
@@ -266,12 +273,6 @@ if ($InstalledNames) {
         Write-PrepLog ("could not read Inno's log: {0}" -f $_.Exception.Message)
         exit 1
     }
-}
-
-if ($ProbeOnly) {
-    # A busy helper can miss one quick look.
-    for ($i = 0; $i -lt 3; $i++) { if (Test-Port5179Bound) { exit 10 } }
-    exit 0
 }
 
 if ($HoldersOf) {
@@ -321,10 +322,27 @@ $userStopped = Test-UserStopFile $stopPath
 # Stop retrying before probing the old helper or replacing installed files.
 # Older installs have no supervisor and continue through the existing flow.
 $recoveryScript = Join-Path $InstallDir 'uoink_supervisor.py'
-if (Test-Path -LiteralPath $recoveryScript) {
+$python = Join-Path $InstallDir 'python\python.exe'
+if ($StopLock) {
+    # A busy helper can miss one quick look.
+    for ($i = 0; $i -lt 3; $i++) {
+        if (Test-Port5179Bound) {
+            try { [System.IO.File]::WriteAllText($RestartMarker, 'restart') } catch {
+                Write-PrepLog ("Upgrade stopped: could not write the restart marker: {0}" -f $_.Exception.Message)
+                exit 1
+            }
+            break
+        }
+    }
+}
+if ((Test-Path -LiteralPath $recoveryScript) -and -not (Test-Path -LiteralPath $python)) {
+    # A security program can have removed it. Ask the way --stop does.
+    Write-PrepLog 'python.exe is missing -- writing the stop file directly'
+    try { [System.IO.File]::WriteAllText($stopPath, '{"reason": "upgrade"}') } catch {}
+} elseif (Test-Path -LiteralPath $recoveryScript) {
     try {
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $InstallDir 'python\python.exe') $recoveryScript --stop
+        & $python $recoveryScript --stop
         if ($LASTEXITCODE -ne 0) { throw 'Could not pause helper recovery before upgrade.' }
     } catch {
         Write-PrepLog ('Upgrade stopped: could not pause helper recovery. ' + $_.Exception.Message)
@@ -410,7 +428,7 @@ if ((-not $userStopped) -and (Test-Path -LiteralPath $stopPath)) {
         Write-PrepLog ("could not mark helper-stop.json as an upgrade stop: {0}" -f $_.Exception.Message)
     }
 }
-if ($portStart -and $RestartMarker) {
+if ($portStart -and $RestartMarker -and -not $StopLock) {
     try {
         [System.IO.File]::WriteAllText($RestartMarker, 'restart')
         Write-PrepLog 'helper was running before the upgrade -- setup will start it again'

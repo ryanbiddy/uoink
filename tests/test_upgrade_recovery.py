@@ -21,6 +21,8 @@ def test_upgrade_prep_blocks_setup_when_stop_or_port_release_fails(tmp_path, sce
     app = tmp_path / 'Install with spaces'
     app.mkdir()
     (app / 'uoink_supervisor.py').touch()
+    (app / 'python').mkdir()
+    (app / 'python/python.exe').touch()
     appdata = tmp_path / 'appdata'
     (appdata / 'Uoink').mkdir(parents=True)
     first_run_done = appdata / 'Uoink/.first-run-done'
@@ -64,6 +66,32 @@ def test_sweep_during_the_swap_stops_only_our_python(tmp_path, scenario, record,
     assert result.returncode == exit_code, result.stdout + result.stderr
     # No stop file and no port check.
     assert (events_path.read_text().splitlines() if events else events_path.exists()) == (events or False)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell control flow')
+@pytest.mark.parametrize('scenario,python,running', [('kill-frees', True, True), ('free', True, False), ('kill-frees', False, True)])
+def test_update_notes_a_running_helper_before_the_first_stop(tmp_path, scenario, python, running):
+    app, data = tmp_path / 'app with space', tmp_path / 'local/Uoink'
+    (app / 'python').mkdir(parents=True)
+    data.mkdir(parents=True)
+    (app / 'uoink_supervisor.py').touch()
+    if python:  # a security program can have removed it
+        (app / 'python/python.exe').touch()
+    (tmp_path / 'record').write_text('uoink-update 1\nid=7\n')
+    events_path = tmp_path / 'events.txt'
+    result = subprocess.run([
+        shutil.which('powershell.exe'), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', str(ROOT / 'tests/upgrade_prep_fixture.ps1'), '-Script', str(ROOT / 'installer/upgrade_prep.ps1'),
+        '-InstallDir', str(app), '-Scenario', scenario, '-EventsPath', str(events_path),
+        '-RestartMarker', str(app / '.update-restart'),
+        '-StopLock', str(tmp_path / 'lock'), '-Record', str(tmp_path / 'record'), '-UpdateId', '7'],
+        env={**os.environ, 'LOCALAPPDATA': str(tmp_path / 'local'), 'TEMP': str(tmp_path)},
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (app / '.update-restart').exists() is running
+    events = events_path.read_text().splitlines()
+    assert events[0] == 'port-probe' and ('stop-intent' in events) is python
+    assert '"upgrade"' in (data / 'helper-stop.json').read_text()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell control flow')

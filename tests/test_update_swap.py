@@ -46,6 +46,8 @@ def sources():
 
 def test_every_file_goes_through_the_staging_folder_and_the_swap_runs_last():
     *staged, last = sources()
+    # First in the solid archive, or setup unpacks everything to reach them.
+    assert staged[:2] == [('upgrade_prep.ps1', None), ('payload.txt', None)]
     for source, dest in staged:
         assert dest is None or dest.startswith('{code:ProgramDir}') or source == 'topics.json', source
     # VERSION is already in place then, so the last line only runs the swap.
@@ -175,7 +177,8 @@ class Install:
     def uninstall(self):
         subprocess.run(f'"{self.app / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', timeout=120, check=True)
         deadline = time.monotonic() + 30
-        while (self.app / 'unins000.exe').exists() and time.monotonic() < deadline:
+        # It reports success before its last step. The lock is released after that.
+        while any((self.app / name).exists() for name in ('unins000.exe', '.update-lock')) and time.monotonic() < deadline:
             time.sleep(0.2)
         return {p.relative_to(self.app).as_posix(): p.read_text() for p in self.app.rglob('*') if p.is_file()}
 
@@ -441,15 +444,15 @@ def identity(path):
     return f'{path.stat().st_size},{time_100ns >> 32},{time_100ns & 0xffffffff}'
 
 
-ENTRIES = ('python\\python.exe', 'python\\pythonw.exe', 'uoink.cmd', 'cli\\uoink')
+ENTRIES = ('python\\python.exe', 'python\\pythonw.exe', 'uoink', 'uoink.cmd', 'cli\\uoink', 'cli\\uoink.cmd')
 
 
 def write_record(app, name, lines):
-    body = '\r\n'.join(['uoink-update 1', 'id=1', 'restart=0', 'number=1', 'files', *lines, '']).encode()
+    body = '\r\n'.join(['uoink-update 1', 'id=1', 'number=1', 'files', *lines, '']).encode()
     (app / name).write_bytes(body + b'end ' + hashlib.sha256(body).hexdigest().encode() + b'\r\n')
 
 
-def staged_swap(installed, mine=()):
+def staged_swap(installed, mine=(), log=True):
     """A checked copy of 2.0.0 in the staging folder, the record, and its renames."""
     clean = installed.setups['clean 2.0.0']
     app, staged = installed.app, installed.app / '.new-version'
@@ -463,6 +466,9 @@ def staged_swap(installed, mine=()):
     names.sort(key=lambda name: name not in ENTRIES)
     out = [name for name in names if kinds[name] != '+']
     out.insert(len(ENTRIES), gone)
+    if log:  # Inno's log leaves before anything else
+        lines.insert(0, '-unins000.dat')
+        out.insert(0, 'unins000.dat')
     return lines, [
         *((name, ('kept-files\\1\\' if name in mine else '.old-version\\1\\') + name) for name in out),
         *(('.new-version\\' + name, name + '.new' * (name in ENTRIES)) for name in names)]
@@ -507,8 +513,11 @@ def test_update_cut_off_during_the_swap_is_undone_exactly(installed, updated, do
     if undone or done % 2:
         shutil.rmtree(app / '.new-version')  # Inno's rollback does this before the undo
     write_record(app, record, lines)
+    log = next(p for p in (app / 'unins000.dat', app / '.old-version/1/unins000.dat') if p.exists()).read_bytes()
+    (app / '.update-restart').write_text('restart')
     stop_after_repair(installed)
     assert 'the previous version is back in place' in installed.log_text()
+    assert (app / 'unins000.dat').read_bytes() == log
     assert installed.previous() == before
     assert installed.run('2.0.0') == 0, installed.log_text()[-2000:]
     assert installed.tree() == {**updated, 'kept-files/1/python/Lib/only-in-2.0.0.txt': b'mine'}
@@ -548,6 +557,34 @@ def test_update_cut_off_after_the_commit_is_completed(installed, updated):
     stop_after_repair(installed)
     assert installed.previous() == updated
     assert installed.leftovers() == ['.new-version']
+
+
+@real_setup
+def test_file_that_disappears_after_the_commit_comes_back_with_the_next_run(installed, updated):
+    app = installed.app
+    lines, steps = staged_swap(installed)
+    for source, dest in steps:
+        rename(app / source, app / dest)
+    (app / 'python/python.exe.new').unlink()  # what a security program does
+    shutil.copy2(installed.setups['clean 2.0.0'] / '.installed-files', app / '.installed-files.new')
+    write_record(app, '.update-finished', lines)
+    assert installed.run('2.0.0') == 0, installed.log_text()[-2000:]
+    assert 'the new python\\python.exe is gone' in installed.log_text()
+    assert installed.tree() == updated and installed.leftovers() == []
+
+
+@real_setup
+def test_old_record_that_cannot_be_removed_stops_the_next_update(installed):
+    # Read beside a new record, it would make setup delete the wrong backup.
+    before = installed.tree()
+    write_record(installed.app, '.update-finished', [])
+    holder = hold('import sys; f = open(sys.argv[1])', installed.app / '.update-finished')
+    try:
+        assert installed.run('2.0.0') != 0
+    finally:
+        close(holder)
+    assert installed.tree('.update-finished') == before
+    assert installed.run('2.0.0') == 0 and installed.leftovers() == []
 
 
 @real_setup
@@ -631,7 +668,7 @@ def test_uninstall_of_a_first_install_keeps_files_of_a_person(installed):
 def test_uninstall_of_a_cut_off_update_removes_both_versions(installed, updated):
     app = installed.app
     add_files_of_a_person(app)
-    lines, steps = staged_swap(installed, mine=['python\\Lib\\only-in-2.0.0.txt'])
+    lines, steps = staged_swap(installed, mine=['python\\Lib\\only-in-2.0.0.txt'], log=False)
     for source, dest in steps[:-40]:
         rename(app / source, app / dest)
     write_record(app, '.update-journal', lines)

@@ -44,7 +44,7 @@ def callbacks(*, removal_ok=True, preview_ok=True, isolated=False, prep_ok=True,
         sw_hide='hidden', ewwaituntilterminated='wait', mbinformation=0, mb_ok=0, idok=0,
         usuninstall='confirmed', uspostuninstall='files-gone', apppath=lambda name: name,
         removeinstalledfiles=lambda: events.append('remove-installed-files'),
-        repairforuninstall=lambda: events.append('repair') or True, updatinginstall=False, restartwanted=False, inttostr=str, extracttemporaryfile=extract,
+        repairforuninstall=lambda: events.append('repair') or True, updatinginstall=False, inttostr=str, extracttemporaryfile=extract,
         fileexists=lambda p: script_present if 'upgrade_prep.ps1' in p else True,
         deletefile=lambda p: events.append('delete-sentinel') or True,
     )

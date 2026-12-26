@@ -74,7 +74,7 @@ def prepare(*, previous_install, marker_written, isolated=False):
         isolatedcloseswitchesvalid=lambda: True, isolatedvalidatedeclaredinputs=lambda: True,
         log=logs.append, inttostr=str, extracttemporaryfile=lambda name: None,
         fileexists=fileexists, deletefile=lambda p: True, sw_hide='hidden',
-        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '', updatinginstall=False, restartwanted=False,
+        ewwaituntilterminated='wait', isolatederrortext='', prepareupdate=lambda: '', updatinginstall=False,
         apppath=lambda name: 'APP\\' + name, stopprevioushelper=lambda: installer.call('StopPreviousHelper'),
     )
     installer = InstallerCallbacks(ISS, externals, execute)
@@ -114,13 +114,14 @@ def test_update_keeps_the_helper_running_until_the_new_version_is_copied():
 def test_update_restarts_the_helper_only_if_it_ran(running):
     params_seen = []
     installer = InstallerCallbacks(ISS, dict(
-        expandconstant=lambda s: s, updatinginstall=True, restartwanted=running, helperstartwanted=None,
-        stoppermission=lambda: ' -StopLock "L" -Record "R" -UpdateId 7', fileexists=lambda p: True,
+        expandconstant=lambda s: s, updatinginstall=True, restart='.update-restart', helperstartwanted=None, apppath=lambda name: name,
+        stoppermission=lambda: ' -StopLock "L" -Record "R" -UpdateId 7', fileexists=lambda p: running or p != '.update-restart',
         extracttemporaryfile=lambda name: None, log=lambda text: params_seen.append(text), inttostr=str,
         sw_hide='hidden', ewwaituntilterminated='wait'),
         lambda exe, params, *rest: params_seen.append(params) or (True, 0))
     assert installer.call('StopPreviousHelper') == ''
-    assert '-StopLock "L" -Record "R" -UpdateId 7' in params_seen[0] and '-RestartMarker' not in params_seen[0]
+    assert '-StopLock "L" -Record "R" -UpdateId 7' in params_seen[0]
+    assert '-RestartMarker ".update-restart"' in params_seen[0]
     assert ('PrepareToInstall: a silent install starts the helper after setup' in params_seen) is running
 
 
@@ -195,6 +196,8 @@ def test_prep_marks_restart_and_relabels_its_own_stop(tmp_path, scenario, prior_
     app = tmp_path / 'Install with spaces'
     app.mkdir()
     (app / 'uoink_supervisor.py').touch()
+    (app / 'python').mkdir()
+    (app / 'python/python.exe').touch()
     data = tmp_path / 'appdata' / 'Uoink'
     data.mkdir(parents=True)
     stop_path = data / 'helper-stop.json'

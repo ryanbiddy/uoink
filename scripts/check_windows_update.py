@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 APP = Path(os.environ.get('LOCALAPPDATA', '.')) / 'Uoink'
-OUR_FILES = ('.new-version', '.old-version', '.update-journal', '.update-undo', '.update-finished', '.update-lock', '.update-stopping')
+OUR_FILES = ('.new-version', '.old-version', '.update-journal', '.update-undo', '.update-finished', '.update-lock', '.update-stopping', '.update-restart')
 NOT_INSTALLED = ('upgrade_prep.ps1', 'payload.txt')
 # What people keep in the install folder. The last name gets one that only the new version has.
 PERSONAL = {'python/Lib/site-packages/mytool/tool.py': b'my package', 'assets/my clips/clip.txt': b'my clip',
@@ -229,7 +229,8 @@ def main():
     app.stop()
     code = subprocess.run(f'"{APP / "unins000.exe"}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART', timeout=600).returncode
     deadline = time.monotonic() + 60
-    while (APP / 'unins000.exe').exists() and time.monotonic() < deadline:
+    # It reports success before its last step. The lock is released after that.
+    while any((APP / name).exists() for name in ('unins000.exe', '.update-lock')) and time.monotonic() < deadline:
         time.sleep(1)
     check(code == 0, 'uninstall finished')
     left = [name for name in new_files if (APP / name).exists()]

@@ -130,6 +130,15 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "agentpath"; Description: "Add the uoink command to PATH for AI agents"; GroupDescription: "Agent access:"; Check: not IsolatedInstall
 
 [Files]
+; These two come first. The archive is solid: setup unpacks all that is before a file
+; to get it, which took half a minute each time when they were last.
+; v2.2.0 upgrade-prep PowerShell. Flags: dontcopy keeps it out of {app} --
+; ExtractTemporaryFile() drops it into {tmp} during PrepareToInstall, runs
+; it once, and the wizard's normal {tmp} cleanup deletes it after.
+Source: "staging\upgrade_prep.ps1"; Flags: dontcopy
+; Every file here with its size, written by write_payload.py.
+Source: "staging\payload.txt"; Flags: dontcopy
+
 ; ProgramDir is {app} for a first install. An update copies to {app}\.new-version
 ; and SwapInNewVersion moves the finished copy into place (see [Code]).
 ; Attribution index and exact supplemental notices (staged with hash checks).
@@ -328,13 +337,6 @@ Source: "staging\stop-server.ps1"; DestDir: "{code:ProgramDir}"; Flags: ignoreve
 Source: "staging\verify_install.ps1"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 Source: "staging\uoink.ico"; DestDir: "{code:ProgramDir}"; Flags: ignoreversion
 
-; v2.2.0 upgrade-prep PowerShell. Flags: dontcopy keeps it out of {app} --
-; ExtractTemporaryFile() drops it into {tmp} during PrepareToInstall, runs
-; it once, and the wizard's normal {tmp} cleanup deletes it after.
-Source: "staging\upgrade_prep.ps1"; Flags: dontcopy
-; Every file here with its size, written by write_payload.py.
-Source: "staging\payload.txt"; Flags: dontcopy
-
 ; VERSION is read by server.py at import (_read_version). build.ps1 stages it
 ; but the installer must also copy it into {app}, or the helper crashes on a
 ; clean install before binding the port.
@@ -521,7 +523,6 @@ var
   Payload, PayloadNames: TStringList;
   AppRoot: String;
   UpdateId: String;
-  RestartWanted: Boolean;       { the helper ran before an update stopped it }
   BlockedPath: String;
   MoveRetriesLeft: Integer;
   ExitCode: Integer;
@@ -1879,8 +1880,9 @@ const
   JOURNAL = '.update-journal';       { the swap has begun }
   UNDOING = '.update-undo';          { it is being undone, and may not stop anything any more }
   FINISHED = '.update-finished';     { the new version is in place }
+  RESTART = '.update-restart';       { an update stopped the helper, and it has not answered since }
   RESTORED = 0;
-  FILES_MISSING = 1;                 { neither copy of an old file exists any more }
+  FILES_MISSING = 1;                 { a file is gone, most likely removed by a security program }
   FILES_STUCK = 2;                   { run setup again when no program uses them }
   JOURNAL_DAMAGED = 3;
 
@@ -2083,6 +2085,20 @@ begin
   end;
 end;
 
+{ True when it is gone. A program can keep it for a moment. }
+function Discard(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  I := 0;
+  while FileExists(AppPath(Name)) and not DeleteFile(AppPath(Name)) and (I < 20) do
+  begin
+    Sleep(250);
+    I := I + 1;
+  end;
+  Result := not FileExists(AppPath(Name));
+end;
+
 { For a file that is not one setup knows. }
 function KeepFile(const Name, Number: String): Boolean;
 var
@@ -2096,11 +2112,12 @@ begin
     Log('Update: kept ' + AppPath(Dest));
 end;
 
-{ These can start Uoink's code. Two of them fall back to another Python. }
+{ These can start Uoink's code. The launchers fall back to another Python. }
 function StartsUoink(const Name: String): Boolean;
 begin
   Result := (CompareText(Name, 'python\python.exe') = 0) or (CompareText(Name, 'python\pythonw.exe') = 0) or
-    (CompareText(Name, 'uoink.cmd') = 0) or (CompareText(Name, 'cli\uoink') = 0);
+    (CompareText(Name, 'uoink') = 0) or (CompareText(Name, 'uoink.cmd') = 0) or
+    (CompareText(Name, 'cli\uoink') = 0) or (CompareText(Name, 'cli\uoink.cmd') = 0);
 end;
 
 function BackupOf(const Kind, Name, Number: String): String;
@@ -2116,21 +2133,21 @@ var
   I: Integer;
 begin
   Result := '';
-  for I := 0 to 4 do
+  for I := 0 to 3 do
     if (I < Lines.Count) and (Pos(Name + '=', Lines[I]) = 1) then
       Result := Copy(Lines[I], Length(Name) + 2, Length(Lines[I]));
 end;
 
-{ The first 5 lines are the format, id, restart, number and "files". }
+{ The first 4 lines are the format, id, number and "files". }
 function ReadJournal(const Name: String; Lines: TStringList): Boolean;
 var
   I: Integer;
 begin
-  Result := ReadCheckedFile(AppPath(Name), Lines) and (Lines.Count >= 5);
+  Result := ReadCheckedFile(AppPath(Name), Lines) and (Lines.Count >= 4);
   if Result then
-    Result := (Lines[0] = 'uoink-update 1') and (Lines[4] = 'files') and
+    Result := (Lines[0] = 'uoink-update 1') and (Lines[3] = 'files') and
       (StrToIntDef(JournalValue(Lines, 'number'), 0) > 0);
-  for I := 5 to Lines.Count - 1 do
+  for I := 4 to Lines.Count - 1 do
     if Result then
       Result := (Lines[I] <> '') and (Pos(LineKind(Lines[I]), '=K+-') > 0) and PlainName(LineName(Lines[I]));
 end;
@@ -2208,7 +2225,7 @@ begin
   MoveRetriesLeft := 60;
   for Pass := 1 to 2 do
     if (Pass = 1) or (Result <> FILES_STUCK) then
-      for I := 5 to Lines.Count - 1 do
+      for I := 4 to Lines.Count - 1 do
       begin
         StillAlive(I);
         if StartsUoink(LineName(Lines[I])) = (Pass = 2) then
@@ -2221,14 +2238,16 @@ begin
 end;
 
 { After the commit. Running it again completes what is left. }
-function FinishSwap(Lines: TStringList): Boolean;
+function FinishSwap(Lines: TStringList): Integer;
 var
   I: Integer;
   Name: String;
+  Missing: Boolean;
 begin
-  Result := True;
+  Result := RESTORED;
+  Missing := False;
   MoveRetriesLeft := 60;
-  for I := 5 to Lines.Count - 1 do
+  for I := 4 to Lines.Count - 1 do
   begin
     Name := LineName(Lines[I]);
     if StartsUoink(Name) and (LineKind(Lines[I]) <> '-') then
@@ -2236,15 +2255,22 @@ begin
       begin
         if FileExists(AppPath(Name)) then
           if not KeepFile(Name, JournalValue(Lines, 'number')) then
-            Result := False;
+            Result := FILES_STUCK;
         if not MoveFile(Name + '.new', Name) then
-          Result := False;
+          Result := FILES_STUCK;
+      end
+      else if not FileExists(AppPath(Name)) then
+      begin
+        Log('Update: the new ' + Name + ' is gone');
+        Missing := True;
       end;
   end;
   if FileExists(AppPath('.installed-files.new')) then
     if not MoveFileEx(AppPath('.installed-files.new'), AppPath('.installed-files'), 9) then
-      Result := False;
-  if Result then
+      Result := FILES_STUCK;
+  if (Result = RESTORED) and Missing then
+    Result := FILES_MISSING
+  else if Result = RESTORED then
   begin
     { Only setup's own files are in these two. }
     DelTree(AppPath('.new-version'), True, True, True);
@@ -2282,8 +2308,7 @@ begin
 end;
 
 { Brings the folder back to one whole version: the old one before the commit, the new
-  one after it. Sets RestartWanted if the helper was running. Only for the setup or
-  uninstaller that holds the update lock. }
+  one after it. Only for the setup or uninstaller that holds the update lock. }
 function RecoverUpdate(): Integer;
 var
   Lines: TStringList;
@@ -2297,11 +2322,9 @@ begin
         Result := JOURNAL_DAMAGED
       else
       begin
-        RestartWanted := RestartWanted or (JournalValue(Lines, 'restart') = '1');
-        if FinishSwap(Lines) then
-          Log('Update: the new version is in place')
-        else
-          Result := FILES_STUCK;
+        Result := FinishSwap(Lines);
+        if Result = RESTORED then
+          Log('Update: the new version is in place');
       end;
     end
     else if FileExists(AppPath(JOURNAL)) or FileExists(AppPath(UNDOING)) then
@@ -2322,7 +2345,6 @@ begin
         Result := JOURNAL_DAMAGED
       else
       begin
-        RestartWanted := RestartWanted or (JournalValue(Lines, 'restart') = '1');
         Result := UndoSwap(Lines);
         if Result <> FILES_STUCK then
         begin
@@ -2502,7 +2524,6 @@ begin
   Result := '';
   ReleaseUpdateLock();  { a second try, perhaps for another folder }
   AppRoot := ExpandConstant('{app}\');
-  RestartWanted := False;
   BlockedPath := '';
   if not LoadPayload() then
   begin
@@ -2526,11 +2547,15 @@ begin
     Exit;
   end;
   { A version that is back whole can run during the copy. }
-  if RestartWanted and (State = RESTORED) then
+  if FileExists(AppPath(RESTART)) and (State = RESTORED) then
     StartInstalledHelper();
-  DeleteFile(AppPath(UNDOING));
-  DeleteFile(AppPath(FINISHED));
   ReleaseStopLock();
+  { An old record next to a new one would describe the wrong files. }
+  if not (Discard(UNDOING) and Discard(FINISHED)) then
+  begin
+    Result := RecoveryMessage(FILES_STUCK);
+    Exit;
+  end;
   DelTree(AppPath('.new-version'), True, True, True);
   DelTree(AppPath('.old-version'), True, True, True);
   if DirExists(AppPath('.new-version')) then
@@ -2564,9 +2589,9 @@ begin
      the default-checked finish page box. *)
   FreshInstall := (not FileExists(AppDir + '\uoink_supervisor.py')) and (not FileExists(AppDir + '\server.py'));
   RestartMarker := ExpandConstant('{tmp}\uoink-helper-restart.txt');
-  (* An update wrote down whether to restart the helper before it came here. *)
+  (* In an update the note outlives setup, until the helper answers again. *)
   if UpdatingInstall then
-    Params := StopPermission()
+    Params := StopPermission() + ' -RestartMarker "' + AppPath(RESTART) + '"'
   else
     Params := ' -RestartMarker "' + RestartMarker + '"';
 
@@ -2604,9 +2629,10 @@ begin
   end;
 
   (* The script writes the marker only when the old helper was answering
-     before the script stopped it. *)
+     before the script stopped it. An earlier update that was cut off can
+     have left one too. *)
   if UpdatingInstall then
-    HelperStartWanted := RestartWanted
+    HelperStartWanted := FileExists(AppPath(RESTART))
   else
     HelperStartWanted := FreshInstall or FileExists(RestartMarker);
   if HelperStartWanted then
@@ -2735,7 +2761,7 @@ var
   Name, Who: String;
 begin
   Held := TStringList.Create;
-  for I := 5 to Lines.Count - 1 do
+  for I := 4 to Lines.Count - 1 do
   begin
     StillAlive(I);
     Name := LineName(Lines[I]);
@@ -2800,7 +2826,7 @@ begin
   MoveRetriesLeft := 60;
   { Inno's logs first: an uninstaller that opened one in this moment stops the update here. }
   ReleaseUninstallLogs();
-  for I := 5 to Lines.Count - 1 do
+  for I := 4 to Lines.Count - 1 do
     if Result and (Pos('-unins', Lines[I]) = 1) then
       Result := MoveOldFile(Lines[I], Number);
   if not Result then
@@ -2814,7 +2840,7 @@ begin
     the bundled Python open, so stop what still runs before the rest. }
   for Pass := 1 to 2 do
   begin
-    for I := 5 to Lines.Count - 1 do
+    for I := 4 to Lines.Count - 1 do
     begin
       StillAlive(I);
       if Result and (StartsUoink(LineName(Lines[I])) = (Pass = 1)) then
@@ -2827,12 +2853,21 @@ begin
         UpdateFailure := 'Setup could not stop Uoink. Restart Windows, then run the update again.';
     end;
   end;
-  for I := 5 to Lines.Count - 1 do
+  for I := 4 to Lines.Count - 1 do
   begin
     StillAlive(I);
     if Result then
       Result := MoveNewFile(Lines[I], Number);
   end;
+  { The last look before the commit. After it there is no way back. }
+  for I := 4 to Lines.Count - 1 do
+    if Result and (LineKind(Lines[I]) <> '-') and StartsUoink(LineName(Lines[I])) then
+      if FileIdentity(AppPath(LineName(Lines[I]) + '.new')) <> AfterBar(Lines[I]) then
+      begin
+        UpdateFailure := 'The new ' + LineName(Lines[I]) + ' disappeared. If a security program removed it, allow Uoink, ' +
+          'then run the update again.';
+        Result := False;
+      end;
 end;
 
 procedure TrySwap();
@@ -2856,15 +2891,8 @@ begin
     while DirExists(AppPath('.old-version\' + IntToStr(I))) or DirExists(AppPath('kept-files\' + IntToStr(I))) do
       I := I + 1;
     UpdateId := GetDateTimeString('yyyymmddhhnnss', #0, #0) + IntToStr(Random(1000000000));
-    if not IsolatedInstall() then
-      if RunPrepScript('-ProbeOnly') = 10 then
-        RestartWanted := True;
     Lines.Add('uoink-update 1');
     Lines.Add('id=' + UpdateId);
-    if RestartWanted then
-      Lines.Add('restart=1')
-    else
-      Lines.Add('restart=0');
     Lines.Add('number=' + IntToStr(I));
     Lines.Add('files');
     if not PlanSwap(Lines, NewList) then
@@ -2934,11 +2962,8 @@ begin
     State := RecoverUpdate();
     if State >= FILES_STUCK then
       Failure := RecoveryMessage(State)
-    else
-    begin
-      DeleteFile(AppPath(UNDOING));
-      DeleteFile(AppPath(FINISHED));
-    end;
+    else if not (Discard(UNDOING) and Discard(FINISHED)) then
+      Failure := RecoveryMessage(FILES_STUCK);
     ReleaseStopLock();
   end;
   Result := Failure = '';
@@ -2954,7 +2979,7 @@ procedure DeinitializeUninstall();
 begin
   ReleaseUpdateLock();
   { Someone answered No after a repair. }
-  if RestartWanted and FileExists(AppPath('uoink_supervisor.py')) then
+  if FileExists(AppPath(RESTART)) and FileExists(AppPath('uoink_supervisor.py')) then
     StartInstalledHelper();
 end;
 
@@ -3003,6 +3028,7 @@ begin
   end;
   Names.Free;
   DeleteFile(AppPath('.installed-files'));
+  DeleteFile(AppPath(RESTART));
   DelTree(AppPath('.new-version'), True, True, True);
   DelTree(AppPath('.old-version'), True, True, True);
   ReleaseUpdateLock();
@@ -3081,14 +3107,21 @@ begin
     WriteCheckedFile(AppPath('.installed-files'), PayloadNames);
     Exit;
   end;
-  if RestartWanted and WizardSilent then
-    if not HelperAnswers(120) then
+  if FileExists(AppPath(RESTART)) then
+  begin
+    { With a window, the box on the last page decides. }
+    if not WizardSilent then
+      Discard(RESTART)
+    else if HelperAnswers(120) then
+      Discard(RESTART)
+    else
     begin
       ExitCode := 10;
       UpdateFailure := 'Uoink was updated, but it has not started yet. Open Uoink from the Start menu. ' +
         'If it does not open, run setup again.';
     end;
-  DeleteFile(AppPath(FINISHED));
+  end;
+  Discard(FINISHED);
 end;
 
 function GetCustomSetupExitCode(): Integer;
@@ -3119,13 +3152,15 @@ begin
     State := RecoverUpdate();
     if State < FILES_STUCK then
     begin
-      if RestartWanted then
+      if FileExists(AppPath(RESTART)) then
       begin
         StartInstalledHelper();
         Answers := HelperAnswers(60);
+        if Answers then
+          Discard(RESTART);
       end;
-      DeleteFile(AppPath(UNDOING));
-      DeleteFile(AppPath(FINISHED));
+      Discard(UNDOING);
+      Discard(FINISHED);
       DelTree(AppPath('.new-version'), True, True, True);
     end;
   end;
@@ -3139,6 +3174,8 @@ begin
   end
   else if State >= FILES_STUCK then
     Failure := RecoveryMessage(State)
+  else if Updated and (State = FILES_MISSING) then
+    Failure := 'Some of Uoink''s new files disappeared. If a security program removed them, allow Uoink, then run setup again.'
   else if Updated then
     Failure := 'Uoink was updated, but setup stopped before its last steps. Run setup again to finish them.'
   else if Prepared and CopyStarted then
