@@ -671,6 +671,45 @@ def test_one_queued_open_is_claimed_exactly_once(supervisor, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("last", ["readable", "taken"])
+def test_a_claim_waits_out_another_callers_rename(supervisor, monkeypatch, tmp_path, last):
+    """On Windows a losing caller can still hold the file for a moment. That isn't an empty request."""
+    supervisor.request_dashboard_later(tmp_path)
+    real, reads = supervisor.read_json, []
+
+    def read(path):
+        reads.append(path)
+        if len(reads) < 3:
+            raise PermissionError("held by another rename")
+        if last == "taken":
+            path.unlink()  # Their rename landed, so the request is theirs.
+        return real(path)
+    monkeypatch.setattr(supervisor, "read_json", read)
+    result = supervisor.take_dashboard_request(tmp_path)
+    assert (result is not None) is (last == "readable")
+    assert len(reads) == 3 and list(tmp_path.iterdir()) == []
+
+
+def test_a_claim_that_stays_unreadable_gives_up(supervisor, monkeypatch, tmp_path):
+    supervisor.request_dashboard_later(tmp_path)
+
+    def refuse(path):
+        raise PermissionError("held")
+    monkeypatch.setattr(supervisor, "read_json", refuse)
+    monkeypatch.setattr(supervisor, "CLAIM_WAIT", 0.02)
+    assert supervisor.take_dashboard_request(tmp_path) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_claimed_open_survives_a_cleanup_that_is_refused(supervisor, monkeypatch, tmp_path):
+    supervisor.request_dashboard_later(tmp_path)
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("held")
+    monkeypatch.setattr(supervisor.Path, "unlink", refuse)
+    assert supervisor.take_dashboard_request(tmp_path) is not None
+
+
 def test_resident_never_retries_admission_after_losing(supervisor, monkeypatch, tmp_path):
     runs = []
 

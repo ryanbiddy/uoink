@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import json
 import logging
@@ -28,6 +28,7 @@ UPGRADE_STOP = "upgrade"
 # A Darwin open asks the resident supervisor, the only consumer, through this file.
 DASHBOARD_REQUEST = "dashboard-request.json"
 REQUEST_WINDOW = 300
+CLAIM_WAIT = 1.0  # Seconds to wait while another caller's rename is landing.
 WINDOW = 600
 BACKOFF = (5, 15, 45)
 ACTION = "Run uoink doctor, check helper-output.log and server.log, then open Uoink to try again."
@@ -250,14 +251,26 @@ def take_dashboard_request(root: Path, *, session: str | None = None) -> float |
     except OSError:
         return None
     try:
-        request = read_json(claimed)
+        # Two callers can both rename the file on Windows. Whoever opened it first
+        # still holds it, so the read is refused until that rename lands: then the
+        # file is gone from here and theirs, or free to read and ours.
+        deadline = time.monotonic() + CLAIM_WAIT
+        while True:
+            try:
+                request = read_json(claimed)
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.005)
         if session is not None and request.get("session") != session:
             return None
         requested = request.get("requested_at")
     except (OSError, ValueError):
         requested = None
     finally:
-        claimed.unlink(missing_ok=True)
+        with suppress(PermissionError):  # A held file must not lose the open or stop recovery.
+            claimed.unlink(missing_ok=True)
     if isinstance(requested, (int, float)) and 0 <= time.monotonic() - requested < REQUEST_WINDOW:
         return float(requested)
     return None
