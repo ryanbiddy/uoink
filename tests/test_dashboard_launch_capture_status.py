@@ -435,11 +435,11 @@ def test_library_dismissals_survive_a_reload():
     assert result == [False, True, True]
 
 
-def test_the_changed_note_advice_reaches_the_library_whole():
-    # It ends with a warning, so the Library must not cut it short.
+def test_the_changed_note_message_reaches_the_library_whole():
+    # It ends with "Nothing was changed", so the Library must not cut it short.
     tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
     scope = {}
     exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
                                   and n.name == "_note_changed_error"], type_ignores=[]), "server.py", "exec"), scope)
-    advice = str(scope["_note_changed_error"]())
-    assert run_js(f"libraryFailureCopy({json.dumps({'error': advice, 'kind': 'retranscribe'})})")["reason"] == advice
+    message = str(scope["_note_changed_error"]())
+    assert run_js(f"libraryFailureCopy({json.dumps({'error': message, 'kind': 'retranscribe'})})")["reason"] == message
