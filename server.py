@@ -15873,14 +15873,15 @@ def repair_rolling_captions(video_id: str, *, dry_run=True) -> dict:
 
 
 def _note_changed_error(restore=None) -> ValueError:
-    """The note is not the one Uoink published. Uoink adds comments and
-    analysis to a note after saving it and can't yet tell those from a
-    person's edit, so it changes nothing. Kept under the 180 characters the
-    Library shows of a failure."""
-    what = "The note changed after it was saved, by you or by Uoink adding comments. "
-    return ValueError(what + ("The earlier transcript was not restored, and nothing was changed." if restore is not None
-                              else "The old transcript was kept. For a new one, copy out your own edits and save "
-                                   "the video again."))
+    """The note is not the one Uoink recorded at the last save. Uoink adds
+    comments and analysis later and can't yet tell those from a person's
+    edit, so it changes nothing. Each text fits the 180 characters the Library
+    shows of a failure. A light save would reuse the old words, hence "in full"."""
+    what = "Uoink can't tell its own later additions to this note from your edits, so it "
+    return ValueError(what + ("did not restore the earlier transcript. That copy is still in this item's folder."
+                              if restore is not None else
+                              "kept the old transcript. For a new one, copy out your edits and save the video "
+                              "again in full."))
 
 
 def _replace_transcript(video_id, model, folder, item, cancel_event, progress, restore):
@@ -15928,8 +15929,9 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
             raise ValueError("transcript.txt was edited after saving. Your edits were kept.")
     # The publisher refuses a changed note. Say so now, before the audio is
     # downloaded and transcribed for nothing.
-    published = (old_block.get("provenance") or {}).get("corpus_revision")
-    if published and published != hashlib.sha256(corpus).hexdigest():
+    provenance = old_block.get("provenance")
+    recorded = provenance.get("corpus_revision") if isinstance(provenance, dict) else None
+    if recorded != hashlib.sha256(corpus).hexdigest():
         raise _note_changed_error(restore)
     original_id = hashlib.sha256(original).hexdigest()
     backup_dir = folder / media.MEDIA_INPUTS_DIR
