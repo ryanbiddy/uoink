@@ -398,6 +398,7 @@ def test_inactive_child_fails_just_one_job(monkeypatch, tmp_path):
     import threading
     asr_worker.enable_offload(log_dir=tmp_path)
     try:
+        window = asr_worker._inactivity_seconds
         monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda *_: 0.25)
         # The fake child accepts the job and emits no progress. Keep the test bounded.
         real_send = asr_worker._send
@@ -419,6 +420,8 @@ def test_inactive_child_fails_just_one_job(monkeypatch, tmp_path):
         assert len(stalled) == 1 and stalled[0].returncode is not None
         assert asr_worker._slots["foreground"].child is None
         assert asr_worker.status()["last_exit"]["reason"] == "timeout"
+        # A busy computer can take longer than 0.25 s to start the next child.
+        monkeypatch.setattr(asr_worker, "_inactivity_seconds", window)
         assert asr_worker.call("ping", {})["pid"]
     finally:
         asr_worker.disable_offload()
@@ -592,11 +595,14 @@ def test_stalled_request_write_has_a_watchdog(monkeypatch, tmp_path):
             return
         return original(proc, message)
     monkeypatch.setattr(asr_worker, "_send", write)
+    window = asr_worker._inactivity_seconds
     monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda *_: 0.25)
     asr_worker.enable_offload(log_dir=tmp_path)
     try:
         with pytest.raises(asr_worker.WorkerCrashed, match="progress"):
             asr_worker.call("blocked_write", {})
+        # The next child gets the real window: it only has to start and answer.
+        monkeypatch.setattr(asr_worker, "_inactivity_seconds", window)
         assert asr_worker.call("ping", {})["pid"]
     finally:
         guard.set()
@@ -826,9 +832,11 @@ w._child_main([])
     asr_worker.enable_offload(log_dir=tmp_path)
     try:
         assert asr_worker.call("warm", {}) == "ok"
+        window = asr_worker._inactivity_seconds
         monkeypatch.setattr(asr_worker, "_inactivity_seconds", lambda *_: .6)
         with pytest.raises(asr_worker.WorkerCrashed, match="progress"):
             asr_worker.call("sleep", {})
+        monkeypatch.setattr(asr_worker, "_inactivity_seconds", window)
         assert asr_worker.call("next", {}) == "ok"
     finally:
         asr_worker.disable_offload()
@@ -923,6 +931,8 @@ def test_checkpoint_error_releases_model_for_deletion(fake_engine, tmp_path):
 
 def test_long_decode_renews_deadline_with_segments(fake_engine, monkeypatch):
     args, _ = fake_engine
+    # Start the child and load its modules first, so .8 s times only the decode.
+    assert asr_worker.call("segments", args) == 12
     durations = []
     def limit(duration):
         durations.append(duration)

@@ -66,5 +66,9 @@ def test_installer_finish_page_matches_what_a_first_save_does():
         # A first save keeps you on the page and shows a notice. It does not
         # open the dashboard, so the last install screen must not promise it.
         assert "opens the dashboard" not in labels["FinishedLabel"]
-    assert "walks you through adding the browser button" in labels["FinishedLabel"]
+    # The window that opens next asks for a link first. The button is optional.
+    splash = (ROOT / "assets" / "splash" / "index.html").read_text(encoding="utf-8")
+    assert "Paste a YouTube link" in labels["FinishedLabel"]
+    assert "Paste a YouTube link" in splash
+    assert splash.index('<section id="save"') < splash.index('<section id="button"')
     assert labels["FinishedLabel"].isascii()

@@ -98,7 +98,7 @@ test('web and phone fallback stays visible on an empty machine', async () => {
   const s=await screen([]);
   assert.ok(s.nodes.filter(n=>n.attributes.class==='app-row').every(n=>n.hidden));
   assert.match(s.el('ai').textContent,/claude\.ai, chatgpt\.com or a phone/);
-  assert.match(s.el('ai').textContent,/Copy for Claude or Copy for ChatGPT/);
+  assert.match(s.el('ai').textContent,/Open a save in the dashboard, choose Copy as Markdown/);
 });
 
 test('both editors use their install links', async () => {
@@ -130,6 +130,6 @@ test('receipt marker failures preserve live extension and AI evidence', async ()
 test('step labels separate the step number from the spoken name', async () => {
   const s = await screen();
   const labels = s.el('rail').children.map(li=>li.attributes['aria-label']);
-  assert.deepEqual(labels, ['Step 1, Add the button, complete','Step 2, Save something, complete','Step 3, Connect your AI, current']);
+  assert.deepEqual(labels, ['Step 1, Save a video, complete','Step 2, Add the button, complete','Step 3, Connect your AI, current']);
 });
 

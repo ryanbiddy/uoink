@@ -11,7 +11,7 @@ Uoink is the local corpus and agent layer for AI-native creators and the develop
 ## Pull requests
 
 1. **One PR, one thing.** Fixing a bug and adding a feature? That's 2 PRs.
-2. **Tests**: run `pytest tests/` before submitting. All tests must pass, and a new feature needs a test of its own.
+2. **Tests**: run `python scripts/run_tests.py` before submitting ([when to run everything](AGENTS.md#run-the-checks-that-cover-your-change)). All tests must pass, and a new feature needs a test of its own.
 3. **Linting**: linting is strict here. Run the CI workflow's static checks locally and catch issues before the bot does.
 
 ## Voice DNA (read this before writing any copy)

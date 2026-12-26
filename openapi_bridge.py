@@ -204,7 +204,7 @@ def build_spec(base_url: str, *, tool_registry: dict, version: str,
                         "description": "Request body does not match the tool input schema."
                     },
                     "403": {"description": "Missing or invalid X-Uoink-Token."},
-                    "404": {"description": "Unknown tool name."},
+                    "404": {"description": "Unknown tool name. The body has code unknown_tool."},
                 },
                 "security": [{"UoinkToken": []}],
             }

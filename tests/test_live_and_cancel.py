@@ -19,7 +19,7 @@ from unittest.mock import Mock
 import pytest
 
 from test_publication_truth import publication
-from test_unique_capture_folders import ROOT, URL_A, _load, _metadata, _snapshot, capture
+from test_unique_capture_folders import ROOT, URL_A, _load, _source_tree, _metadata, _snapshot, capture
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def retry(publication):
         "LIVE_BEHAVIOR_NOW", "_LIVE_BEHAVIORS", "_LIVE_RETRY_INTERVAL_SEC",
         "_RETRY_INITIAL_BACKOFF_SEC", "_RETRY_MAX_BACKOFF_SEC", "_RATE_LIMIT_BACKOFF_SEC",
     })
-    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8-sig"))
+    tree = _source_tree(ROOT / "server.py")
     cancelled = next(n for n in tree.body
                      if isinstance(n, ast.ClassDef) and n.name == "PlaylistJobCancelled")
     exec(compile(ast.Module(body=[cancelled], type_ignores=[]), "server.py", "exec"), scope)

@@ -73,6 +73,18 @@
     #manualCommand { margin-top:4px }
     select { max-width:100% }
     label { font-weight:600; margin-right:6px }
+    .paste { display:flex; gap:8px; margin:5px 0 8px }
+    .paste input { flex:1; min-width:0; min-height:42px; font:inherit; font-size:15px; color:var(--ink); background:var(--paper); border:1px solid var(--muted); border-radius:7px; padding:8px 12px }
+    .paste input::placeholder { color:var(--muted); opacity:1 }
+    .paste button { flex:none; min-height:42px; padding-inline:18px }
+    input:focus-visible { outline:2px solid var(--action); outline-offset:2px }
+    .text { background:transparent; border:0; border-radius:3px; min-height:24px; padding:0; color:var(--action); font-weight:600; text-decoration:underline; text-underline-offset:3px }
+    #saveError { color:var(--action); font-weight:600; margin:0 0 8px }
+    #saveSteps { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; margin:14px 0 10px }
+    #saveSteps i { height:6px; border-radius:3px; background:var(--line) }
+    #saveSteps i.on { background:var(--action) }
+    #savePhase { color:var(--ink); font-weight:600 }
+    #savedTitle { color:var(--ok); font-weight:600; font-size:16px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
     #feedback { margin:8px 0 0; color:var(--action) }
     #feedback:empty { display:none }
     footer { padding:7px 24px; min-height:48px; border-top:1px solid var(--line); background:var(--paper); flex-wrap:wrap; gap:4px 12px }
@@ -95,21 +107,37 @@
   <header class="pywebview-drag-region"><div class="brand"><strong>UOINK</strong><span>Setup</span></div><button id="dismiss" aria-label="Close setup">×</button></header>
   <div class="scroll"><main class="wrap">
     <ol id="rail" aria-label="Setup steps" hidden>
-      <li><span class="num">1</span>Add the button</li><li><span class="num">2</span>Save something</li><li><span class="num">3</span>Connect your AI</li>
+      <li><span class="num">1</span>Save a video</li><li><span class="num">2</span>Add the button</li><li><span class="num">3</span>Connect your AI</li>
     </ol>
     <section id="loading"><h1>Opening setup…</h1></section>
     <p id="feedback" role="status"></p>
     <section id="failure" hidden><h1>Uoink couldn't open setup</h1><p id="failureText"></p><div class="actions"><button class="primary" data-act="retry">Try again</button><button data-act="diagnostics">Open diagnostics</button></div></section>
-    <section id="button" hidden><h1>Add the Uoink button</h1><p id="browserCopy"></p>
+    <section id="save" hidden><h1 id="saveTitle">Save your first video</h1>
+      <div id="saveForm">
+        <p>Paste a YouTube link. Uoink puts the video's transcript and screenshots in your library, on this computer.</p>
+        <label for="firstLink">Video link</label>
+        <div class="paste"><input id="firstLink" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…" aria-describedby="saveError"><button id="saveLink" class="primary" data-act="save-link">Save it</button></div>
+        <p id="saveError" role="alert" hidden></p>
+        <p class="small">No link handy? <button class="text" data-act="example">Save a 19-second video</button> or <button class="text" data-act="youtube">open YouTube</button> and copy one.</p>
+      </div>
+      <div id="saving" hidden>
+        <div id="saveSteps" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <p id="savePhase" role="status"></p>
+        <p id="saveNote"></p>
+        <p id="tryAnother" class="small" hidden><button class="text" data-act="another">Try another link</button></p>
+      </div>
+      <div id="saved" hidden>
+        <p id="savedTitle"></p>
+        <p id="savedCopy"></p>
+        <div class="actions"><button class="primary" data-act="open-saved">Open it</button><button id="afterSave" data-act="after-save"></button></div>
+      </div>
+    </section>
+    <section id="button" hidden><p id="firstReceipt" class="receipt" hidden></p><h1>Add the Uoink button</h1><p id="browserCopy"></p>
       <div id="unpacked" hidden>
         <ol class="guide"><li>Open <code id="extensionsUrl"></code> and turn on <strong>Developer mode</strong>.</li><li>Click <strong>Load unpacked</strong> and select this folder.</li><li>In the Extensions menu, pin <strong>Uoink</strong> to your toolbar.</li></ol>
         <div class="box"><code id="folder"></code><button data-act="folder">Copy path</button></div>
       </div>
       <div class="actions"><button id="browserAction" class="primary" data-act="browser"></button><button id="advanced" class="quiet" data-act="advanced">Load unpacked instead</button></div>
-    </section>
-    <section id="save" hidden><p id="buttonReceipt" class="receipt" hidden>✓ Button connected</p><h1>Save your first video</h1>
-      <p>Open a video on YouTube and click <strong>Uoink</strong> below the player. When the save reaches your library, you'll see it here.</p>
-      <button class="primary" data-act="youtube">Open YouTube</button>
     </section>
     <section id="ai" hidden><p id="saveReceipt" class="receipt" hidden></p><h1 id="aiTitle">Connect your AI</h1>
       <p id="aiIntro"></p>
@@ -128,7 +156,7 @@
       <div class="ai-links"><button class="quiet" id="changeApp" data-act="choose" hidden>Choose another app</button>
         <a href="/dashboard#connect-ai" data-act="more">More apps</a>
         <details id="desktopOptions" hidden><summary>More options</summary><button id="bundle" class="quiet" data-act="bundle">Get Claude Desktop bundle (.mcpb)</button><button id="command" class="quiet" data-act="command">Copy Claude Code command</button></details></div>
-      <p class="small">On claude.ai, chatgpt.com or a phone? Those chats can’t reach your local library. After a save, choose <strong>Copy for Claude</strong> or <strong>Copy for ChatGPT</strong>.</p>
+      <p class="small">On claude.ai, chatgpt.com or a phone? Those chats can’t reach your local library. Open a save in the dashboard, choose <strong>Copy as Markdown</strong> and paste it into the chat.</p>
     </section>
     <section id="done" hidden><h1 id="doneTitle"></h1><p id="doneCopy"></p>
       <div class="actions"><button class="primary" data-act="dashboard">Open dashboard</button><button class="quiet" data-act="star">⭐ Star on GitHub</button></div>
@@ -145,9 +173,11 @@
     const skipped = new Set();
 
     // Pure transitions. Only evidence can earn a check. Skips last for this window.
-    function nextStep(data, skips) {
+    // The first save comes first: pasting a link needs no browser button.
+    // holdSave keeps the save step up until the person has seen its result.
+    function nextStep(data, skips, holdSave = false) {
+      if ((!data.saves.count || holdSave) && !skips.has("save")) return "save";
       if (!data.extension.seen && !skips.has("button")) return "button";
-      if (!data.saves.count && !skips.has("save")) return "save";
       return skips.has("ai") ? "done" : "ai";
     }
 
@@ -158,8 +188,8 @@
     }
 
     function browserGuidance(browser) {
-      return browser?.is_default ? `Add Uoink to ${browser.name} to save what you're watching.`
-        : "The button works in Chrome, Edge, Brave, Arc or Comet.";
+      return browser?.is_default ? `Optional. Add Uoink to ${browser.name} to save the video you're watching in one click.`
+        : "Optional. The button saves the video you're watching in one click. It works in Chrome, Edge, Brave, Arc or Comet.";
     }
     function nativeApi() {
       return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
@@ -215,7 +245,7 @@
       window.open(url, "_blank", "noopener");
     }
 
-    async function authFetch(path, body) {
+    async function authFetch(path, body, answer = false) {
       if (!token) {
         const response = await fetch("/token", {headers: {"X-Uoink-Client": "uoink-extension"}});
         if (!response.ok) throw Error("Couldn't reach the local helper.");
@@ -230,7 +260,7 @@
       const response = await fetch(path, init);
       if (response.status === 401 || response.status === 403) token = "";
       const data = await response.json();
-      if (!response.ok || data.ok === false) throw Error(data.error || "The helper couldn't finish that action.");
+      if (!response.ok || (data.ok === false && !answer)) throw Error(data.error || "The helper couldn't finish that action.");
       return data;
     }
 
@@ -244,6 +274,257 @@
       const heading = $(page).querySelector("h1");
       heading.tabIndex = -1;
       heading.focus({preventScroll:true});
+    }
+
+    // ---- the first save ----
+    const EXAMPLE_VIDEO = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+    // One item at a time here. Playlists and feeds have their own choices in the dashboard.
+    const SINGLE_SOURCES = ["youtube_video", "short_video", "reddit_thread", "hn_thread", "web_page"];
+    const WAITING = {
+      capture_busy:"Waiting for another save to finish", live_stream:"Waiting for the live stream to end",
+      youtube_rate_limit:"YouTube asked Uoink to slow down. It tries again by itself.",
+      youtube_bot_check:"YouTube asked for a bot check. It tries again by itself."
+    };
+    // Who owns the save step:
+    //   saving      this window's own save. Only its own reply, or its own queue
+    //               row, can finish or fail it.
+    //   savedItem   the result on screen. It stays until the person moves on.
+    //   stayOnSave  the box is in use (a failed save to read, a link being
+    //               typed), so saves made elsewhere leave it alone.
+    //   lostId      the video our save asked for when its answer never came, or
+    //               came without saying how it ended. Finding that item in the
+    //               library is its answer.
+    // /setup/status?item=<id> is the one place setup looks a save up. An item is
+    // always known by the id the helper gave for that save, never by its title,
+    // its link or being the latest one.
+    let saving = null, savedItem = null, justSaved = false, stayOnSave = false, lostId = "";
+    let liveCapture = null, hideLive = false, saveView = "";
+    let statusAsked = 0, statusShown = 0;
+
+    function savePhase(phase) {
+      const value = String(phase || "").toLowerCase();
+      if (/screenshot|thumb/.test(value)) return [4, "Saving screenshots"];
+      if (/writ|comment|classif|hook|entity|publish|index|save|done/.test(value)) return [4, "Adding it to your library"];
+      if (/transcri|caption|asr|whisper/.test(value)) return [3, "Getting the transcript"];
+      if (/download|video|media/.test(value)) return [2, "Downloading the video"];
+      if (/wait|queue|rate/.test(value)) return [1, "Waiting for its turn"];
+      return [0, "Getting the video's details"];
+    }
+
+    function savedLabel() {
+      const title = status.saves.latest?.title;
+      return status.saves.count === 1 ? (title ? `✓ Saved “${title}”` : "✓ First save in your library")
+        : `✓ ${status.saves.count.toLocaleString()} saves in your library`;
+    }
+
+    // Says only what the library holds. A page has no transcript, and a video
+    // can be saved without one.
+    function savedCopy(item) {
+      if (item?.transcript) return "Open it to read the transcript and search every word.";
+      if (item?.transcript === false && /video|episode/.test(item.source_kind)) return "This one saved without a transcript. Open it to see what's there.";
+      return "Open it to read what was saved.";
+    }
+
+    function saveError(message) {
+      $("saveError").textContent = message || "";
+      $("saveError").hidden = !message;
+    }
+
+    function renderSave() {
+      const running = isSaving();
+      const view = justSaved ? "saved" : running ? "saving" : "form";
+      $("saveForm").hidden = view !== "form";
+      $("saving").hidden = view !== "saving";
+      $("saved").hidden = view !== "saved";
+      $("saveTitle").textContent = {form:"Save your first video", saving:"Saving your video", saved:"It's in your library"}[view];
+      if (view === "saving") {
+        const queued = saving?.queued;
+        const [index, words] = queued ? [saving.running ? 2 : 1, queued] : savePhase(liveCapture?.phase);
+        Array.from($("saveSteps").children).forEach((el, i) => el.classList.toggle("on", i <= index));
+        if ($("savePhase").textContent !== words) $("savePhase").textContent = words;
+        // Never trap anyone behind a save they didn't start here.
+        $("tryAnother").hidden = Boolean(saving && !queued);
+        $("saveNote").textContent = queued ? "You can close this window. The video will show up in your library when it's done."
+          : "Most videos take under a minute. A long one can take a few minutes. It keeps going if you close this window.";
+      }
+      if (view === "saved") {
+        $("savedTitle").textContent = savedItem?.title ? `✓ Saved “${savedItem.title}”` : "✓ Saved to your library";
+        $("savedTitle").title = $("savedTitle").textContent;
+        $("savedCopy").textContent = savedCopy(savedItem);
+        $("afterSave").textContent = status.extension.seen ? "Next: connect your AI" : "Next: add the browser button";
+      }
+      if (view !== saveView) {
+        const moved = saveView !== "";
+        saveView = view;
+        if (view === "form") $("firstLink").focus({preventScroll:true});
+        else if (moved) { $("saveTitle").tabIndex = -1; $("saveTitle").focus({preventScroll:true}); }
+      }
+    }
+
+    // A link being typed or an error being read. Saves made elsewhere show only
+    // while the box is untouched.
+    const boxInUse = () => stayOnSave || Boolean($("firstLink").value.trim()) || Boolean($("saveError").textContent);
+    const watchLive = () => !status?.saves.count && !hideLive && !boxInUse();
+    const isSaving = () => Boolean(saving || (liveCapture && watchLive()));
+
+    // Same rule as the dashboard: the checked video ID, its format and a requested start time.
+    function captureRequestUrl(route, link) {
+      const canonical = route.canonical || link;
+      const id = videoId(canonical);
+      if (!id) return canonical;
+      const target = new URL(route.source === "short_video" ? "https://www.youtube.com/shorts/" + id : canonical);
+      try {
+        const query = new URL(link, "https://www.youtube.com").searchParams;
+        for (const key of ["t", "start"]) {
+          const pin = query.get(key);
+          if (pin && /^[0-9hms]{1,16}$/.test(pin)) target.searchParams.set(key, pin);
+        }
+      } catch (_) { /* The helper already supplied a clean link. */ }
+      return target.href;
+    }
+    const hostOf = link => {
+      try { return new URL(/^https?:\/\//i.test(link) ? link : "https://" + link).hostname; }
+      catch (_) { return ""; }
+    };
+    const videoId = url => /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{6,})$/.exec(url || "")?.[1] || "";
+
+    // Answers can overtake each other. An older one never replaces a newer one.
+    // With an id, the answer's item is that save, or null when the library
+    // doesn't hold it.
+    async function loadStatus(id) {
+      const asked = ++statusAsked;
+      const data = await authFetch("/setup/status" + (id ? "?item=" + encodeURIComponent(id) : ""));
+      if (asked < statusShown) return {...status, item:data.item};
+      statusShown = asked;
+      return data;
+    }
+
+    // The save on this step that the next look at the library is about.
+    const watchedId = () => page !== "save" ? "" : justSaved ? savedItem?.id : lostId;
+
+    function showSaved(item) {
+      savedItem = item;
+      justSaved = true;
+      stayOnSave = false;
+      lostId = "";
+      saveError("");
+    }
+
+    // A save is over. The library says what it holds. "certain" means the save
+    // itself reported success. Without that, only finding the item will do.
+    async function finishSave(run, item, certain) {
+      let found;
+      try {
+        const data = await loadStatus(item.id);
+        found = data.item;
+        if (saving === run) status = data;
+      } catch (_) {
+        if (!certain) return; /* The next poll looks again. */
+      }
+      if (saving !== run || stopped) return;
+      if (!found && (!certain || found === null)) {
+        failSave(run, Error("Uoink can't tell how that save ended. Look in the dashboard before you save it again."));
+        lostId = item.id;
+        return;
+      }
+      saving = liveCapture = null;
+      showSaved(found || item);
+      draw();
+    }
+
+    function failSave(run, error) {
+      if (saving !== run) return;
+      saving = liveCapture = null;
+      stayOnSave = true;
+      draw();
+      // The helper answers with Error. Anything else is the connection to it.
+      const lost = typeof error !== "string" && error?.name !== "Error";
+      lostId = lost && run.sent ? run.id : "";
+      // The machine details live in the dashboard's Activity tab, not here.
+      const text = !lost ? String(error?.message || error || "") : "Uoink stopped answering for a moment. " +
+        (!run.sent ? "Try again." : run.id ? "If the video doesn't show up here soon, save it again."
+          : "Look in the dashboard before you save it again.");
+      const words = text.trim().split("\n").pop().replace(/\s*Details are tucked below\.?/i, "");
+      saveError(/\s/.test(words) ? words : "Uoink couldn't save that video. Try another one.");
+      $("firstLink").focus();
+    }
+
+    // A queued save is followed by its own row, through to how it ended.
+    async function checkQueued(run) {
+      let row;
+      try { ({row} = await authFetch("/queue/status?pending_id=" + encodeURIComponent(run.pendingId))); }
+      catch (_) { return; /* The next poll asks again. */ }
+      if (saving !== run) return;
+      if (row?.status === "succeeded" && row.item) return finishSave(run, row.item, true);
+      // The record is gone, or names no item. Only the library can say.
+      if (!row || row.status === "succeeded") return finishSave(run, {id:run.id, title:run.title}, false);
+      if (row.status === "failed") return failSave(run, row.error || "");
+      if (row.status === "cancelled") return failSave(run, "That save was stopped before it finished. Try it again.");
+      run.running = row.status !== "pending";
+      run.queued = run.running ? "Saving it now" : run.waiting;
+    }
+
+    async function saveLink(raw) {
+      const link = raw.trim();
+      saveError("");
+      if (saving) return;
+      if (!link) {
+        saveError("Paste a video link first.");
+        $("firstLink").focus();
+        return;
+      }
+      const run = saving = {ref:"setup-" + Math.random().toString(36).slice(2, 12), queued:"", id:"", sent:false};
+      stayOnSave = false;
+      lostId = "";
+      liveCapture = null;
+      draw();
+      try {
+        // X turns away most apps that ask for a post, so a first save must not lean on it.
+        if (/^([\w-]+\.)*(x\.com|twitter\.com|t\.co)$/.test(hostOf(link))) throw Error("X links don't work in this box. Paste a YouTube link, or choose Save a 19-second video below.");
+        const route = await authFetch("/detect?url=" + encodeURIComponent(link), undefined, true);
+        if (!route.ok) throw Error(/^\S+\.\S+$/.test(link) ? route.note : "That doesn't look like a link. In YouTube, copy the address of the video's page and paste it here.");
+        if (!SINGLE_SOURCES.includes(route.source)) throw Error("That link holds more than one item. Start with one video here. You can add playlists and podcasts in the dashboard.");
+        if (route.needs_allow) throw Error("Uoink needs your OK to read that site. Paste the link in the dashboard to allow it, or start with a YouTube video here.");
+        run.id = videoId(route.canonical);
+        const body = {[route.payload_key]:captureRequestUrl(route, link)};
+        if (route.endpoint === "/extract") body.capture_ref = run.ref;
+        run.sent = true;
+        const result = await authFetch(route.endpoint, body);
+        if (saving !== run) return;
+        if (result.queued) {
+          run.pendingId = result.pending_id;
+          run.title = result.title;
+          run.waiting = run.queued = WAITING[result.reason] || result.message || "Waiting to try again";
+          draw();
+          return;
+        }
+        await finishSave(run, {id:result.item_id || result.video_id || "", title:result.title}, true);
+      } catch (error) {
+        failSave(run, error);
+      }
+    }
+
+    // With no save of its own going, the first save that lands while this step
+    // is up gets shown, whether the browser button or the dashboard made it.
+    function noteSave(before, after) {
+      if (page !== "save") return;
+      if (!after.saves.count) {
+        // The only save was removed again: back to the box.
+        if (before?.saves.count) { justSaved = false; savedItem = null; }
+        return;
+      }
+      if (saving || justSaved || !before || before.saves.count) return;
+      if (boxInUse()) { stayOnSave = true; return; }
+      showSaved(after.saves.latest);
+    }
+
+    async function refreshCapture() {
+      if (saving?.pendingId) await checkQueued(saving);
+      if (!saving && !watchLive()) { liveCapture = null; return; }
+      try {
+        const live = (await authFetch("/jobs")).live_captures || [];
+        liveCapture = (saving ? live.find(item => item.capture_ref === saving.ref) : watchLive() && live[0]) || null;
+      } catch (_) { /* Progress words only. The save itself reports its own failure. */ }
     }
 
     function setExtensionHint() {
@@ -313,8 +594,7 @@
       $("allow").textContent = "When " + label + " asks to use Uoink, choose Always allow.";
       $("finish").hidden = !reached;
       $("saveReceipt").hidden = !status.saves.count;
-      const savedTitle = status.saves.latest?.title;
-      $("saveReceipt").textContent = status.saves.count === 1 ? (savedTitle ? `✓ Saved “${savedTitle}”` : "✓ First save in your library") : `✓ ${status.saves.count.toLocaleString()} saves in your library`;
+      $("saveReceipt").textContent = savedLabel();
       $("saveReceipt").title = $("saveReceipt").textContent;
       return reached;
     }
@@ -322,11 +602,11 @@
 
     function draw() {
       if (!status || stopped) return;
-      showPage(nextStep(status, skipped));
-      const steps = ["button", "save", "ai"];
+      showPage(nextStep(status, skipped, justSaved || saving || stayOnSave));
+      const steps = ["save", "button", "ai"];
       const reached = page === "ai" ? renderAI() : null;
       const app = status.ai.detected.agents.find(item => item.name === activeClient);
-      const checks = [status.extension.seen, status.saves.count > 0,
+      const checks = [status.saves.count > 0, status.extension.seen,
         app ? Boolean(receiptFor(app)) : status.ai.seen.length > 0];
       $("rail").hidden = false;
       Array.from($("rail").children).forEach((el, i) => {
@@ -335,19 +615,22 @@
         else el.removeAttribute("aria-current");
         el.classList.toggle("done", checks[i]);
         el.querySelector(".num").textContent = checks[i] ? "✓" : String(i + 1);
-        const label = ["Add the button", "Save something", "Connect your AI"][i];
+        const label = ["Save a video", "Add the button", "Connect your AI"][i];
         el.setAttribute("aria-label", `Step ${i+1}, ${label}, ${checks[i] ? "complete" : skipped.has(step) ? "skipped" : page === step ? "current" : "upcoming"}`);
       });
-      $("skip").hidden = page === "done";
+      $("skip").hidden = page === "done" || (page === "save" && justSaved);
+      $("skip").textContent = page === "save" && isSaving() ? "Continue while it saves" : "Skip for now";
       $("finish").hidden = true;
-      $("hideSetup").hidden = !(page === "button" || (page === "done" && !checks.every(Boolean)));
-      $("buttonReceipt").hidden = !status.extension.seen;
+      $("hideSetup").hidden = !(page === "button" || (page === "save" && !justSaved && !saving) || (page === "done" && !checks.every(Boolean)));
+      $("firstReceipt").hidden = !status.saves.count;
+      $("firstReceipt").textContent = savedLabel();
       let signal;
       if (page === "button") {
         setExtensionHint();
         signal = "Waiting for the button to reach Uoink";
       } else if (page === "save") {
-        signal = "Waiting for your first save";
+        renderSave();
+        signal = justSaved ? "Saved to your library" : isSaving() ? "Saving" : status.saves.count ? "Your library has its first save" : "Waiting for your first save";
       } else if (page === "ai") {
         $("finish").hidden = !reached;
         signal = reached ? `${reached.label} reached Uoink` : "Waiting for your AI to reach Uoink";
@@ -356,20 +639,25 @@
         const complete = checks.every(Boolean);
         $("doneTitle").textContent = complete ? "Your library is ready" : "Continue in the dashboard";
         $("doneCopy").textContent = complete ? "Open your dashboard to revisit your saves and their transcripts." : "You can use your library now. Setup will pick up where you left off next time.";
+        if (!status.saves.count) $("doneCopy").textContent = "Nothing is saved yet. Paste a link at the top of the dashboard and it lands in your library.";
         signal = complete ? "Setup complete" : "Setup paused";
       }
       $("signal").textContent = signal;
-      $("signal").classList.toggle("verified", (page === "ai" && !$("finish").hidden) || (page === "done" && checks.every(Boolean)));
+      $("signal").classList.toggle("verified", (page === "save" && justSaved) || (page === "ai" && !$("finish").hidden) || (page === "done" && checks.every(Boolean)));
     }
 
     async function poll() {
       try {
         if (!options) options = await authFetch("/setup/options");
-        const data = await authFetch("/setup/status");
+        const data = await loadStatus(watchedId());
         if (stopped) return;
+        if (data.item && data.item.id === watchedId()) showSaved(data.item);
         const focus = wasWaiting && page === "button" && data.extension.seen;
         wasWaiting = !data.extension.seen;
+        noteSave(status, data);
         status = data;
+        if (page === "loading" || page === "save") await refreshCapture();
+        if (stopped) return;
         draw();
         if (focus) focusAfterExtension();
         if (data.extension.seen && !buttonMarked) {
@@ -476,6 +764,25 @@
         if (page === "ai") return completeFlow();
         skipped.add(page);
         draw();
+      } else if (action === "save-link") {
+        await saveLink($("firstLink").value);
+      } else if (action === "example") {
+        $("firstLink").value = EXAMPLE_VIDEO;
+        await saveLink(EXAMPLE_VIDEO);
+      } else if (action === "another") {
+        saving = liveCapture = null;
+        hideLive = true;
+        stayOnSave = status.saves.count > 0;
+        $("firstLink").value = "";
+        draw();
+      } else if (action === "open-saved") {
+        const id = savedItem?.id;
+        const path = "/dashboard" + (id ? "#item/" + encodeURIComponent(id) : "");
+        if (nativeApi()?.open_item) await callNative("open_item", id || "");
+        else openExternal(location.origin + path);
+      } else if (action === "after-save") {
+        justSaved = false;
+        draw();
       } else if (action === "finish") {
         await completeFlow();
       } else if (action === "hide") {
@@ -568,9 +875,24 @@
         runAction(button.dataset.act, button.dataset.client).catch(error => { $("feedback").textContent = error.message; });
       }
     });
+    $("firstLink").addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      runAction("save-link").catch(error => saveError(error.message));
+    });
+    $("firstLink").addEventListener("input", () => { saveError(""); lostId = ""; });
     $("dismiss").addEventListener("click", dismiss);
     document.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
     window.addEventListener("pagehide", () => { stopped = true; window.clearTimeout(pollTimer); });
+    // The Windows app windows allow the right-click menu for text only: Paste in
+    // a field, Copy on a selection. The Mac windows and a browser tab keep theirs.
+    const TEXT_FIELD = "textarea, [contenteditable]:not([contenteditable=false]), " +
+      "input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color], [type=image], [type=reset])";
+    document.addEventListener("contextmenu", (event) => {
+      if (!(window.chrome && window.chrome.webview)) return;
+      if (event.target.closest?.(TEXT_FIELD) || String(window.getSelection?.() || "")) return;
+      event.preventDefault();
+    });
     const query = new URLSearchParams(location.search);
     if (window.UOINK_SPLASH_BOOT_FAILED || [query.get("state"), query.get("status")].includes("failed")) {
       showPage("failure");

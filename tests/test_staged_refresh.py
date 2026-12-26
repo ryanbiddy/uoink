@@ -27,7 +27,7 @@ import uoink_reliability
 import yt_extract
 from uoink_core.storage import _atomic_write_text, read_checked_json
 
-from test_unique_capture_folders import ROOT, URL_A, _load, _metadata, _snapshot, capture
+from test_unique_capture_folders import ROOT, URL_A, _load, _source_tree, _metadata, _snapshot, capture
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def refresh(capture):
     scope = capture.scope
     scope["tempfile"] = tempfile
     scope["time"] = SimpleNamespace(sleep=Mock())
-    tree = ast.parse((ROOT / "server.py").read_text(encoding="utf-8-sig"))
+    tree = _source_tree(ROOT / "server.py")
     classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                and n.name in {"PlaylistJobCancelled", "ExtractionPhaseError"}]
     assert len(classes) == 2

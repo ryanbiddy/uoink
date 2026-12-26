@@ -32,6 +32,7 @@ def test_junction_alias_refuses_competing_session_before_first_lease(env):
         assert first.alive and not first._lease_written
         source = '''import json, os, sys
 import library_mirror as m
+m._WRITER_ADMISSION_MUTEX = sys.argv[2]
 session = None
 result = {"competitor_pid": os.getpid(), "started": False}
 try:
@@ -46,7 +47,7 @@ finally:
 print(json.dumps(result))
 '''
         child = subprocess.run(
-            [sys.executable, "-B", "-c", source, alias],
+            [sys.executable, "-B", "-c", source, alias, m._WRITER_ADMISSION_MUTEX],
             capture_output=True, text=True, timeout=12,
         )
         assert child.returncode == 0, child.stderr

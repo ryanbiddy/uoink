@@ -9198,13 +9198,23 @@
       if (haystack.includes("is live") || haystack.includes("premiere")) {
         return `${source} is still live. Try again once the broadcast becomes a replay.`;
       }
+      const missingProgram = haystack.match(/uoink can't find (yt-dlp|ffmpeg|ffprobe) on this machine/);
+      if (missingProgram) {
+        return `Uoink can't find ${missingProgram[1]} on this machine. Install it from https://uoink.app/install, then try again.`;
+      }
+      // Same list as _plain_error_from_text in server.py.
+      if (["getaddrinfo", "dns resolution failed", "failed to resolve", "name or service not known", "name resolution", "nodename nor servname",
+        "no address associated", "unable to connect to proxy", "network is unreachable", "no route to host",
+        "failed to establish a new connection", "actively refused it", "connection refused", "connection timed out"].some((text) => haystack.includes(text))) {
+        return `Uoink couldn't reach ${source.replace("The", "the")}. Check your internet connection, then try again.`;
+      }
       if (haystack.includes("ffmpeg")) {
         return "The source came down, but the local media step tripped. Details are tucked below.";
       }
       if (haystack.includes("whisperx") || haystack.includes("whisper")) {
         return "The local transcript step tripped. Details are tucked below.";
       }
-      if (haystack.includes("can't find yt-dlp") || haystack.includes("can't find ffmpeg") || haystack.includes("no such file")) {
+      if (haystack.includes("no such file")) {
         return "Uoink can't find a local media tool. Details are tucked below.";
       }
       if (source === "X" && (haystack.includes("http error 404") || haystack.includes("not all metadata or media") || haystack.includes("unable to download json metadata"))) {
@@ -9985,9 +9995,13 @@
 
     function readerReplayHtml(peaks) {
       if (!Array.isArray(peaks)) return "";
+      const shown = new Set();
       const times = peaks.slice(0, 5).map(peak => {
         const start = storedTime(peak?.start_seconds), end = storedTime(peak?.end_seconds);
         if (start === null || end === null || start >= end) return "";
+        // A very short video has several peaks inside one second.
+        if (shown.has(readerClock(start))) return "";
+        shown.add(readerClock(start));
         return `<button type="button" class="button ghost" data-reader-replay="${start}"
           aria-label="Read from ${readerClock(start)}" title="Read from ${readerClock(start)}">${readerClock(start)}</button>`;
       }).join("");
@@ -24059,6 +24073,15 @@
       });
       if (els.yoinkBack) els.yoinkBack.addEventListener("click", goBack);
       document.addEventListener("keydown", closeReaderOnEscape);
+      // The Windows app windows allow the right-click menu for text only: Paste in
+      // a field, Copy on a selection. The Mac windows and a browser tab keep theirs.
+      const TEXT_FIELD = "textarea, [contenteditable]:not([contenteditable=false]), " +
+        "input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file], [type=color], [type=image], [type=reset])";
+      document.addEventListener("contextmenu", (event) => {
+        if (!(window.chrome && window.chrome.webview)) return;
+        if (event.target.closest?.(TEXT_FIELD) || String(window.getSelection?.() || "")) return;
+        event.preventDefault();
+      });
       // switchTab places the scroll for every route (the Library's saved
       // place, else the top); the browser's own restore would undo it.
       const hist = window.history;

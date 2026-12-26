@@ -36,6 +36,7 @@ CLIPS_SHELF = "Clips"
 SHORT_CLIP_SECONDS = 90
 THIN_TEXT_WORDS = 25
 SHELF_NAME_MAX = 64
+SHELF_NAME_RULE = f"a name of 1 to {SHELF_NAME_MAX} characters that also works as a folder name"
 MOVE_LOG_BATCHES = 50
 HINT_CAP = 5000
 HINT_TTL_SECONDS = 45 * 24 * 3600
