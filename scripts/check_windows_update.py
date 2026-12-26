@@ -182,7 +182,8 @@ def main():
     check(setup(new_setup, '/VERYSILENT', 'blocked-update') != 0, 'a blocked update reports failure')
     holder.kill()
     check(program_files(new_files) == before, 'every file of the installed version is unchanged')
-    check(not [name for name in OUR_FILES if (APP / name).exists()], 'no update files are left')
+    left = [name for name in OUR_FILES if (APP / name).exists()]
+    check(not left, f'no update files are left {left}')
     now = health(120, old)
     check(now and now['pid'] == first['pid'], 'nothing was stopped')
     check(app.connected(old, 5), 'the AI app is still connected')
@@ -223,7 +224,8 @@ def main():
 
     # A second run removes what the other program still had loaded.
     check(setup(new_setup, '/SILENT', 'second-run') == 0, 'running setup again finished')
-    check(not [name for name in OUR_FILES if (APP / name).exists()], 'no update files are left')
+    left = [name for name in OUR_FILES if (APP / name).exists()]
+    check(not left, f'no update files are left {left}')
     check(health(120, new), 'the helper answers')
 
     app.stop()

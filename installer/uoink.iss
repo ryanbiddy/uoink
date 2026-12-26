@@ -2454,6 +2454,7 @@ begin
   ReleaseUninstallLogs();
   if UpdateLock = nil then
     Exit;
+  DeleteFile(AppPath('.update-stopping'));  { upgrade_prep.ps1 leaves it }
   UpdateLock.Free;
   UpdateLock := nil;
   DeleteFile(UpdateLockPath);
