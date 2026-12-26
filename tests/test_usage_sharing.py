@@ -8,10 +8,11 @@ import threading
 import time
 from types import SimpleNamespace
 import uuid
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
+import index
 import server
 import uoink_install_isolation as isolation
 import uoink_mcp_tools as tools
@@ -109,7 +110,7 @@ def test_schema_and_fuzzed_content_never_enter_counts(store):
     usage._queue.join()
     p = usage.disclosure()["next_payload"]
     assert set(p) == {"schema", "install_id", "report_id", "version", "os", "os_major", "arch",
-                      "install_kind", "period_hours", "mcp_clients", "transports", "tools", "captures", "searches"}
+                      "install_kind", "period_hours", "mcp_clients", "transports", "tools", "captures", "searches", "milestones"}
     assert p["schema"] == 1 and p["os"] in ("windows", "macos", "linux")
     assert p["captures"] == {"page": {"ok": 30, "failed": 30}}
     assert p["mcp_clients"] == {"other": 60, "claude-code": 1}
@@ -870,3 +871,90 @@ def test_expired_or_legacy_snapshot_is_not_recounted_under_new_id(store, monkeyp
     assert sent["report_id"] != first["report_id"]
     assert sent["searches"] == 2  # first snapshot's uncertain count is not sent twice
     assert usage.disclosure()["next_payload"]["searches"] == 0
+
+
+@usage.capture("page")
+def finished_save(ok=True):
+    return {"ok": ok}
+
+
+def save_on(day, *, ok=True):
+    """A save someone asked for on this day of a made-up month."""
+    noon = time.mktime((2030, 5, day, 12, 0, 0, 0, 0, -1))
+    with patch.object(usage.time, "time", lambda: noon), index.explicit_save():
+        finished_save(ok)
+    usage._queue.join()
+    return usage.disclosure()["next_payload"]["milestones"]
+
+
+def test_first_save_and_another_day_are_each_reported_once(store, monkeypatch):
+    assert enabled()["milestones"] == []
+    assert save_on(1, ok=False) == []
+    assert save_on(1) == save_on(1) == ["saved"]
+    monkeypatch.setenv("UOINK_USAGE_ENDPOINT", "https://usage-test.invalid/v1/ping")
+    sender = Mock(side_effect=[503, 204, 204, 204])
+    monkeypatch.setattr(usage, "_post", sender)
+    now = age()
+    assert not usage.send_due(now)
+    assert save_on(2) == ["saved"]  # The preview shows the report still waiting.
+    for days in (1, 2, 3):
+        assert usage.send_due(now + days * usage.DAY)
+        save_on(2 + days)
+    sent = [call.args[1] for call in sender.call_args_list]
+    assert [report["milestones"] for report in sent] == [["saved"], ["saved"], ["saved_another_day"], []]
+    assert sent[0]["report_id"] == sent[1]["report_id"]  # So the receiver counts it once.
+    # The day itself never leaves the computer.
+    assert all(b"2030" not in usage._encode(report) for report in sent)
+
+
+def test_saves_nobody_asked_for_reach_no_milestone(store):
+    enabled()
+    finished_save()  # A followed feed.
+    with index.explicit_save("2030-05-01T10:00:00"):  # The queue, which a watched playlist also fills.
+        finished_save()
+        with index.explicit_save():  # The worker saves through the tools an agent calls.
+            finished_save()
+        usage.capture("note")(lambda: {"ok": True})()  # A phone link kept as a note.
+    usage._queue.join()
+    payload = usage.disclosure()["next_payload"]
+    assert payload["captures"] == {"page": {"ok": 3, "failed": 0}, "note": {"ok": 1, "failed": 0}}
+    assert payload["milestones"] == []
+
+
+def test_an_earlier_date_is_not_a_return_visit(store):
+    enabled()
+    assert save_on(5) == save_on(4) == ["saved"]  # A flight west, or a corrected clock.
+    assert save_on(6) == ["saved", "saved_another_day"]
+
+
+@pytest.mark.parametrize("source", ["note", "image"])
+def test_a_note_or_image_added_on_the_dashboard_counts(store, source):
+    enabled()
+    usage.capture(source)(finished_save)()  # These routes carry no mark of their own.
+    usage._queue.join()
+    assert usage.disclosure()["next_payload"]["milestones"] == ["saved"]
+
+
+def test_milestones_need_consent_that_described_them(store):
+    enabled()
+    with usage._transaction() as state:
+        state.pop("milestones")  # Turned on in an app that did not have this field.
+    assert save_on(1) == save_on(2) == []
+    usage.set_enabled(False)
+    enabled()
+    assert save_on(3) == ["saved"]
+    usage.set_enabled(False)
+    assert b"2030-05" not in usage._path().read_bytes()
+
+
+def test_an_agent_save_carries_the_mark(store, monkeypatch):
+    enabled()
+
+    @usage.capture("page", response=True)
+    def handler(self, body):
+        self._send_json(200, {"ok": True, "video_id": "private-id"})
+    monkeypatch.setattr(server.Handler, "_handle_extract_any", handler)
+    monkeypatch.setattr(tools, "_b", lambda: server)
+    tools.call_tool("uoink_url", {"url": "https://private.invalid"})
+    usage._queue.join()
+    assert usage.disclosure()["next_payload"]["milestones"] == ["saved"]

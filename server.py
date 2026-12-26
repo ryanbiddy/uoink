@@ -17673,7 +17673,9 @@ def _relay_poll_once() -> dict:
             for link in links:
                 if _relay_stop.is_set():
                     break
-                outcome = _relay_handle_link(link, base, token, tools)
+                # Shared earlier, perhaps while this computer was off.
+                with explicit_save(_now_iso()):
+                    outcome = _relay_handle_link(link, base, token, tools)
                 outcomes.append(outcome)
                 if outcome == "deferred":
                     break

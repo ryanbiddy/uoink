@@ -613,6 +613,20 @@ def test_poll_inspects_at_most_one_hundred_links(poll_rig, monkeypatch):
     assert seen == links[:100]
 
 
+def test_a_phone_link_is_asked_for_but_not_right_now(poll_rig, monkeypatch):
+    from index import explicit_save, save_is_direct
+    poll_rig.relay.add(PAGE)
+    marks = []
+
+    def handle(*args):
+        with explicit_save():  # Every save tool sets its own mark.
+            marks.append(save_is_direct())
+        return "skipped"
+    monkeypatch.setattr(server, "_relay_handle_link", handle)
+    server._relay_poll_once()
+    assert marks == [False] and save_is_direct() is None
+
+
 @pytest.mark.parametrize("captured", [True, False])
 def test_note_rate_limit_pauses_poll_and_retries_only_the_note(poll_rig, captured):
     first = poll_rig.relay.add(PAGE, "Read later")

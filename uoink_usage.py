@@ -44,6 +44,7 @@ SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                     r"(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
                     r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
                     r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?")
+MILESTONES = ("saved", "saved_another_day")
 SOURCES = ("youtube", "x", "reddit", "page", "podcast", "image", "note", "other")
 CLIENTS = {
     "claude desktop": "claude-desktop", "claude-desktop": "claude-desktop",
@@ -154,7 +155,7 @@ def set_enabled(enabled):
             state.clear()
             now = time.time()
             state.update(install_id=str(uuid.uuid4()), report_id=str(uuid.uuid4()), since=now, enabled_at=now,
-                         last_attempt=last_attempt, counts={}, history=[])
+                         last_attempt=last_attempt, counts={}, history=[], milestones=[])
         elif not enabled:
             last_attempt = state.get("last_attempt", 0)
             state.clear()
@@ -176,7 +177,7 @@ def _label(group, label):
         return label if label in ("stdio", "http") else None
     if group == "captures":
         return label if label in SOURCES else "other"
-    return "count" if group == "searches" else None
+    return "count" if group in ("searches", "milestones") else None
 
 
 def _record(path, group, label, outcome, occurred):
@@ -187,6 +188,11 @@ def _record(path, group, label, outcome, occurred):
         if not state.get("install_id") or occurred < state.get("enabled_at", state["since"]):
             return
         counts = state.setdefault("counts", {})
+        if group == "milestones":
+            label = _new_milestone(state, occurred)
+            if label:
+                counts.setdefault(group, {})[label] = 1
+            return
         bucket = counts.setdefault(group, {})
         key = label + ":" + outcome if group == "captures" else label
         if group == "tools" and key not in bucket and len(bucket) >= MAX_TOOL_KEYS:
@@ -195,6 +201,22 @@ def _record(path, group, label, outcome, occurred):
         # the wire limit. Its acknowledged counts are subtracted separately.
         pending = _report_counts(state.get("pending") or {}).get(group, {}).get(key, 0)
         bucket[key] = min(MAX_COUNT + _counter(pending), bucket.get(key, 0) + 1)
+
+
+def _new_milestone(state, occurred):
+    """The milestone this save reached for the first time, or None.
+
+    Only someone who turned sharing on since it was described has the list."""
+    reached = state.get("milestones")
+    if not isinstance(reached, list):
+        return None
+    day = time.strftime("%Y-%m-%d", time.localtime(occurred))
+    first = state.setdefault("first_save_day", day)
+    label = "saved" if not reached else "saved_another_day" if day > first else None
+    if label is None or label in reached:
+        return None
+    reached.append(label)
+    return label
 
 
 def _drain():
@@ -318,6 +340,14 @@ def capture(source, *, response=False):
                 if not scope.get("skip"):
                     try:
                         count("captures", label, "ok" if scope["ok"] else "failed")
+                        if scope["ok"]:
+                            # Feeds, watched playlists and the queue save by
+                            # themselves, so they never look like a return visit.
+                            # The dashboard's note and image routes have no mark.
+                            import index
+                            direct = index.save_is_direct()
+                            if direct or direct is None and label in ("note", "image"):
+                                count("milestones")
                     except Exception:
                         pass  # Preserve the capture result or its original exception.
         return wrapped
@@ -377,7 +407,8 @@ def _sanitize_payload(payload):
                  mcp_clients=bucket("mcp_clients", set(CLIENTS.values()) | {"other"}, 9),
                  transports={"stdio": 0, "http": 0},
                  tools=bucket("tools", {n for n in _tool_names() if re.fullmatch(r"[a-z0-9_]{3,64}", n)}, MAX_TOOL_KEYS),
-                 captures={}, searches=_counter(payload.get("searches")))
+                 captures={}, searches=_counter(payload.get("searches")),
+                 milestones=[m for m in MILESTONES if m in (payload.get("milestones") or ())])
     clean["transports"].update(bucket("transports", {"stdio", "http"}, 2))
     captures = payload.get("captures")
     if isinstance(captures, dict):
@@ -399,7 +430,8 @@ def _payload(state, now):
     payload = dict(schema=1, install_id=state["install_id"], report_id=state.get("report_id", SAMPLE_ID), **_metadata(),
                    period_hours=round(max(0, now - state["since"]) / 3600, 2),
                    mcp_clients=counts.get("mcp_clients", {}), transports=counts.get("transports", {}),
-                   tools=counts.get("tools", {}), captures={}, searches=counts.get("searches", {}).get("count", 0))
+                   tools=counts.get("tools", {}), captures={}, searches=counts.get("searches", {}).get("count", 0),
+                   milestones=list(counts.get("milestones", {})))
     for source in SOURCES:
         values = counts.get("captures", {})
         if any(values.get(source + ":" + outcome, 0) for outcome in ("ok", "failed")):
@@ -498,6 +530,7 @@ def _report_counts(payload):
     values["captures"] = {s + ":" + o: _counter(n) for s, outcomes in bucket("captures").items()
                           if isinstance(outcomes, dict) for o, n in outcomes.items()}
     values["searches"] = {"count": _counter(payload.get("searches", 0))}
+    values["milestones"] = {m: 1 for m in payload.get("milestones") or ()}
     return values
 
 

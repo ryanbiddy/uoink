@@ -26,7 +26,8 @@ If enabled, Uoink sends at most one HTTPS request per 24 hours to
   "transports": {"stdio": 4, "http": 1},
   "tools": {"search_library": 3, "uoink_video": 2},
   "captures": {"youtube": {"ok": 1, "failed": 1}},
-  "searches": 3
+  "searches": 3,
+  "milestones": ["saved"]
 }
 ```
 
@@ -100,6 +101,33 @@ count once. A live stream queued for later is not a finished capture.
 Searches count requests without retaining their arguments. Opening the library
 or memory list without search text does not add a search. A library search that
 uses both item and clip indexes counts once.
+
+## Milestones
+
+`milestones` holds up to two words. `saved` means this install finished its
+first save since sharing was turned on. `saved_another_day` means it finished
+one on a later calendar day, by this computer's date.
+Each word is sent once. No date, count, source or link goes with it.
+
+Only a save that a person or their assistant is asking for right now can reach
+a milestone. Followed podcasts do not, and neither do repairs, links shared
+from a phone, or anything saved from the queue. Watched playlists, list imports
+and whole shows fill that queue, and it can finish days later. So the counts
+can be too low, and a link someone queued by hand is missed. Saves from before
+sharing was on are ignored.
+
+Like the other counts, a word waits for the first report, 24 hours or more
+after sharing was turned on. It is lost if no report gets through for seven
+days, because a later copy could be counted twice.
+
+The day of the first save stays in `usage-counts.sqlite3` and is never sent.
+Turning sharing off deletes it. Turning sharing on again starts over, so the
+same install can then send each word once more. People who turned sharing on
+before this field existed never send a milestone unless they turn sharing
+off and on again, because the card they answered did not mention it.
+
+The receiver has to accept this field before an app that sends it ships.
+It refuses reports with fields it does not know.
 
 ## Sending and failure handling
 
