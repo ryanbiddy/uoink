@@ -6435,7 +6435,7 @@
 
           <form class="setting-block hidden" id="usageOptInCard" aria-labelledby="usageOptInTitle">
             <h2 id="usageOptInTitle">Help improve Uoink with usage counts</h2>
-            <p class="setting-copy">Sharing is off by default. If you turn it on, Uoink sends daily counts of tools, known MCP clients, connections, captures and searches to usage.uoink.app, along with a random ID and app and system versions. It never sends content, URLs, titles, paths, search text or account details.</p>
+            <p class="setting-copy">Sharing is off by default. If you turn it on, Uoink sends daily counts of tools, known MCP clients, connections, captures and searches to usage.uoink.app, along with a random ID and app and system versions. It also says once when you have saved something, and once when you have saved again on another day. It never sends content, URLs, titles, paths, search text or account details.</p>
             <p class="setting-copy">You can see the exact data and change your choice in Settings. This card appears only once.</p>
             <div class="inline-row">
               <button class="button" type="submit" id="usageNoThanks">No thanks</button>
@@ -7751,9 +7751,9 @@
               <h2>Usage sharing</h2>
               <label class="inline-row"><input id="usageSharing" type="checkbox" aria-describedby="usageSharingCopy usageSharingSaveStatus"> Share anonymous usage counts</label>
               <div class="setting-feedback"><span class="setting-status" id="usageSharingSaveStatus" role="status" aria-live="polite" aria-atomic="true"></span><button class="button ghost setting-retry hidden" id="usageSharingSaveRetry" type="button" data-setting-retry="usageSharing">Retry save</button></div>
-              <p class="setting-copy" id="usageSharingCopy">Off by default. If enabled, Uoink sends counts to usage.uoink.app at most once every 24 hours: calls by tool name, known MCP client names, calls over stdio or HTTP, captures by source and result, and library searches. Each report includes a random install ID, a random report ID to prevent repeat counting, Uoink version, operating system and major version, processor type, install type and hours counted. No content, URLs, titles, paths, search text, account details, usernames or IP addresses are included in the report.</p>
+              <p class="setting-copy" id="usageSharingCopy">Off by default. If enabled, Uoink sends counts to usage.uoink.app at most once every 24 hours: calls by tool name, known MCP client names, calls over stdio or HTTP, captures by source and result, and library searches. It also says once when you have saved something, and once when you have saved again on another day. Each report includes a random install ID, a random report ID to prevent repeat counting, Uoink version, operating system and major version, processor type, install type and hours counted. No content, URLs, titles, paths, search text, account details, usernames or IP addresses are included in the report.</p>
               <p class="setting-copy" id="usageSharingOverride" role="status"></p>
-              <p class="setting-copy">Turning this off deletes the random ID, local counts and sent history. Turning it on again creates a new ID.</p>
+              <p class="setting-copy">Turning this off deletes the random ID, local counts, the date of your first save and sent history. Turning it on again creates a new ID.</p>
               <details id="usageDisclosure">
                 <summary>See what is sent</summary>
                 <p class="setting-copy" id="usagePayloadLabel">Sample payload. Sharing is off. Counts are zero and IDs are placeholders.</p>

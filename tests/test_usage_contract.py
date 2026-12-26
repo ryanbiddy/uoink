@@ -34,6 +34,7 @@ def payload_shapes(store):
             "transports": {name: usage.MAX_COUNT for name in ("stdio", "http")},
             "captures": {s + ":" + o: usage.MAX_COUNT for s in usage.SOURCES for o in ("ok", "failed")},
             "searches": {"count": usage.MAX_COUNT},
+            "milestones": {name: 1 for name in usage.MILESTONES},
         }
         shapes["max_counts"] = usage._payload(state, state["since"] + 1e10)
     return shapes
@@ -57,6 +58,11 @@ def contract_cases(base):
     legacy = copy.deepcopy(base)
     legacy.pop("report_id")
     cases.append((True, legacy))
+    older = copy.deepcopy(base)
+    older.pop("milestones")
+    cases.append((True, older))
+    cases.extend((True, {**base, "milestones": sent}) for sent in
+                 (["saved"], ["saved_another_day"], ["saved", "saved_another_day"]))
     for changes in (
         {"version": "1.2.3-rc.1+001", "os_major": "007", "arch": "other"},
         {"period_hours": 100000, "searches": 100000, "os_major": "unknown"},
@@ -82,6 +88,8 @@ def contract_cases(base):
         ("captures", [{"nytimes.com": {"ok": 1, "failed": 0}}, {"page": {"ok": 1}},
                       {"page": {"ok": 1, "failed": 0, "extra": 0}}, {"page": {"ok": True, "failed": 0}}]),
         ("searches", [True, -1, 100001, 1.5, "1"]),
+        ("milestones", [None, "saved", {"saved": 1}, ["saved", "saved"], ["2026-12-25"], ["saved", 1],
+                        ["saved_another_day", "saved"]]),
     ):
         cases.extend((False, {**base, field: value}) for value in invalid)
     cases.extend([(False, {**base, "private": "extra"}), (False, None), (False, []),

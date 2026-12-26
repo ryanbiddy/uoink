@@ -8,10 +8,11 @@ import threading
 import time
 from types import SimpleNamespace
 import uuid
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
+import index
 import server
 import uoink_install_isolation as isolation
 import uoink_mcp_tools as tools
@@ -109,7 +110,7 @@ def test_schema_and_fuzzed_content_never_enter_counts(store):
     usage._queue.join()
     p = usage.disclosure()["next_payload"]
     assert set(p) == {"schema", "install_id", "report_id", "version", "os", "os_major", "arch",
-                      "install_kind", "period_hours", "mcp_clients", "transports", "tools", "captures", "searches"}
+                      "install_kind", "period_hours", "mcp_clients", "transports", "tools", "captures", "searches", "milestones"}
     assert p["schema"] == 1 and p["os"] in ("windows", "macos", "linux")
     assert p["captures"] == {"page": {"ok": 30, "failed": 30}}
     assert p["mcp_clients"] == {"other": 60, "claude-code": 1}
@@ -807,13 +808,17 @@ def test_readers_never_write_or_create_usage_state(store, monkeypatch):
     assert usage._path().read_bytes() == before
 
 
-def test_pending_payload_is_revalidated_before_send(store, monkeypatch):
+@pytest.mark.parametrize("damaged, clean", [
+    (["private", "saved_another_day", "saved", "saved"], ["saved", "saved_another_day"]),
+    ("saved_another_day", []), (1, []), (None, []), ({"saved": 1}, [])])
+def test_pending_payload_is_revalidated_before_send(store, monkeypatch, damaged, clean):
     enabled()
     now = age()
     with usage._transaction() as state:
         payload = usage._payload(state, now)
         payload.update(private="secret", arch="PRIVATE path", os_major="PRIVATE user", install_kind="PRIVATE")
         payload["tools"] = {"search_library": 1, "private_tool": 9}
+        payload["milestones"] = damaged
         payload["mcp_clients"] = {"codex": 2, "private-client": 9}
         payload["transports"] = {"stdio": 1, "private": 9}
         payload["captures"] = {"page": {"ok": 1, "failed": 0, "private": 8}, "private-site": {"ok": 9}}
@@ -823,6 +828,7 @@ def test_pending_payload_is_revalidated_before_send(store, monkeypatch):
     assert usage.send_due(now)
     sent = usage._post.call_args.args[1]
     assert sent["tools"] == {"search_library": 1}
+    assert sent["milestones"] == clean
     assert sent["mcp_clients"] == {"codex": 2}
     assert sent["transports"] == {"stdio": 1, "http": 0}
     assert sent["captures"] == {"page": {"ok": 1, "failed": 0}}
@@ -870,3 +876,158 @@ def test_expired_or_legacy_snapshot_is_not_recounted_under_new_id(store, monkeyp
     assert sent["report_id"] != first["report_id"]
     assert sent["searches"] == 2  # first snapshot's uncertain count is not sent twice
     assert usage.disclosure()["next_payload"]["searches"] == 0
+
+
+@usage.capture("page")
+def finished_save(ok=True):
+    return {"ok": ok}
+
+
+def save_on(day, *, ok=True):
+    """A save someone asked for on this day of a made-up month."""
+    noon = time.mktime((2030, 5, day, 12, 0, 0, 0, 0, -1))
+    with patch.object(usage.time, "time", lambda: noon), index.explicit_save():
+        finished_save(ok)
+    usage._queue.join()
+    return usage.disclosure()["next_payload"]["milestones"]
+
+
+def test_first_save_and_another_day_are_each_reported_once(store, monkeypatch):
+    assert enabled()["milestones"] == []
+    assert save_on(1, ok=False) == []
+    assert save_on(1) == save_on(1) == ["saved"]
+    monkeypatch.setenv("UOINK_USAGE_ENDPOINT", "https://usage-test.invalid/v1/ping")
+    sender = Mock(side_effect=[503, 204, 204, 204])
+    monkeypatch.setattr(usage, "_post", sender)
+    now = age()
+    assert not usage.send_due(now)
+    assert save_on(2) == ["saved"]  # The preview shows the report still waiting.
+    for days in (1, 2, 3):
+        assert usage.send_due(now + days * usage.DAY)
+        save_on(2 + days)
+    sent = [call.args[1] for call in sender.call_args_list]
+    assert [report["milestones"] for report in sent] == [["saved"], ["saved"], ["saved_another_day"], []]
+    assert sent[0]["report_id"] == sent[1]["report_id"]  # So the receiver counts it once.
+    # The day itself never leaves the computer.
+    assert all(b"2030" not in usage._encode(report) for report in sent)
+
+
+def test_saves_nobody_asked_for_reach_no_milestone(store):
+    enabled()
+    finished_save()  # A followed feed.
+    with index.explicit_save("2030-05-01T10:00:00"):  # The queue, which a watched playlist also fills.
+        finished_save()
+        with index.explicit_save():  # The worker saves through the tools an agent calls.
+            finished_save()
+        usage.capture("note")(lambda: {"ok": True})()  # A phone link kept as a note.
+    usage._queue.join()
+    payload = usage.disclosure()["next_payload"]
+    assert payload["captures"] == {"page": {"ok": 3, "failed": 0}, "note": {"ok": 1, "failed": 0}}
+    assert payload["milestones"] == []
+
+
+def test_an_earlier_date_is_not_a_return_visit(store):
+    enabled()
+    assert save_on(5) == save_on(4) == ["saved"]  # A flight west, or a corrected clock.
+    assert save_on(6) == ["saved", "saved_another_day"]
+
+
+def post(path, body, monkeypatch, **replaced):
+    """One real POST through the helper's routes. Returns the status and what was counted."""
+    handler, replies = object.__new__(server.Handler), []
+    handler.path, handler.headers = path, {}
+    monkeypatch.setattr(server.Handler, "_require_token", lambda self: True)
+    monkeypatch.setattr(server.Handler, "_read_json_body", lambda self, **kwargs: body)
+
+    def send(self, status, payload):
+        usage.capture_result(payload)
+        replies.append(status)
+    monkeypatch.setattr(server.Handler, "_send_json", send)
+    for name, value in replaced.items():
+        monkeypatch.setattr(server.Handler, name, value)
+    handler.do_POST()
+    usage._queue.join()
+    payload = usage.disclosure()["next_payload"]
+    return replies, payload["captures"], payload["milestones"]
+
+
+@pytest.mark.parametrize("path", ["/extract", "/extract/any"])
+@pytest.mark.parametrize("reply, counted, reached", [
+    ({"ok": True}, {"ok": 1, "failed": 0}, ["saved"]),
+    ({"ok": False, "error": "no"}, {"ok": 0, "failed": 1}, []),
+    ({"ok": True, "queued": True}, None, [])])
+def test_a_video_from_the_browser_button_counts(store, monkeypatch, path, reply, counted, reached):
+    """The route answers through a stand-in _send_json, and the handler returns nothing."""
+    enabled()
+
+    @usage.capture("youtube", response=True)
+    def extract(self, body):
+        self._send_json(200, reply)
+    replies, captures, milestones = post(path, {"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw", "interval": 30},
+                                         monkeypatch, _handle_extract=extract, _handle_extract_any=extract)
+    assert replies == [200]
+    assert captures == ({"youtube": counted} if counted else {}) and milestones == reached
+
+
+def test_a_save_that_breaks_after_a_good_first_step_is_a_failure(store):
+    enabled()
+
+    @usage.capture("x", response=True)
+    def post_then_video():
+        usage.capture_result({"ok": True})  # The post was saved.
+        raise OSError("disk full")
+    with index.explicit_save(), pytest.raises(OSError):
+        post_then_video()
+    usage._queue.join()
+    payload = usage.disclosure()["next_payload"]
+    assert payload["captures"] == {"x": {"ok": 0, "failed": 1}} and payload["milestones"] == []
+
+
+@pytest.mark.parametrize("path, source, name", [("/notes", "note", "_handle_create_note"),
+                                                ("/images", "image", "_handle_create_image")])
+def test_a_note_or_image_added_on_the_dashboard_counts(store, monkeypatch, path, source, name):
+    enabled()
+
+    @usage.capture(source, response=True)
+    def handler(self, body=None):
+        return self._send_json(200, {"ok": True, "video_id": "x"})
+    _, captures, milestones = post(path, {"text": "hello"}, monkeypatch, **{name: handler})
+    assert captures == {source: {"ok": 1, "failed": 0}} and milestones == ["saved"]
+
+
+def test_a_milestone_in_a_report_nobody_took_is_not_sent_again(store, monkeypatch):
+    enabled()
+    save_on(1)
+    monkeypatch.setenv("UOINK_USAGE_ENDPOINT", "https://usage-test.invalid/v1/ping")
+    sender = Mock(side_effect=[503, 204])
+    monkeypatch.setattr(usage, "_post", sender)
+    now = age()
+    assert not usage.send_due(now)
+    assert usage.send_due(now + 7 * usage.DAY)  # The receiver may have counted it, and has forgotten the ID.
+    assert [call.args[1]["milestones"] for call in sender.call_args_list] == [["saved"], []]
+    assert save_on(2) == ["saved_another_day"]
+
+
+def test_milestones_need_consent_that_described_them(store):
+    enabled()
+    with usage._transaction() as state:
+        state.pop("milestones")  # Turned on in an app that did not have this field.
+    assert save_on(1) == save_on(2) == []
+    usage.set_enabled(False)
+    enabled()
+    assert save_on(3) == ["saved"]
+    usage.set_enabled(False)
+    assert b"2030-05" not in usage._path().read_bytes()
+
+
+def test_an_agent_save_carries_the_mark(store, monkeypatch):
+    enabled()
+
+    @usage.capture("page", response=True)
+    def handler(self, body):
+        self._send_json(200, {"ok": True, "video_id": "private-id"})
+    monkeypatch.setattr(server.Handler, "_handle_extract_any", handler)
+    monkeypatch.setattr(tools, "_b", lambda: server)
+    tools.call_tool("uoink_url", {"url": "https://private.invalid"})
+    usage._queue.join()
+    assert usage.disclosure()["next_payload"]["milestones"] == ["saved"]

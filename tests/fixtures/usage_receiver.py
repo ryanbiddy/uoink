@@ -38,8 +38,9 @@ def counters(value, maximum, allowed):
 
 
 def validate_ping(value):
+    # Older apps send neither report_id nor milestones.
     if (not isinstance(value, dict)
-            or set(value) != FIELDS | ({"report_id"} if "report_id" in value else set())):
+            or set(value) != FIELDS | {key for key in ("report_id", "milestones") if key in value}):
         raise ValueError("invalid_fields")
     rules = {
         "schema": lambda v: type(v) in (int, float) and v == 1,
@@ -59,6 +60,8 @@ def validate_ping(value):
             and all(count(n) for n in outcomes.values()) for s, outcomes in v.items())),
         "searches": count,
     }
+    if "milestones" in value:
+        rules["milestones"] = lambda v: v in ([], ["saved"], ["saved_another_day"], ["saved", "saved_another_day"])
     if "report_id" in value:
         rules["report_id"] = lambda v: matches(UUID4, v)
     for key, valid in rules.items():

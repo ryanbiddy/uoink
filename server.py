@@ -17673,7 +17673,9 @@ def _relay_poll_once() -> dict:
             for link in links:
                 if _relay_stop.is_set():
                     break
-                outcome = _relay_handle_link(link, base, token, tools)
+                # Shared earlier, perhaps while this computer was off.
+                with explicit_save(_now_iso()):
+                    outcome = _relay_handle_link(link, base, token, tools)
                 outcomes.append(outcome)
                 if outcome == "deferred":
                     break
@@ -20798,7 +20800,12 @@ def _handler_reply(handler, method, body: dict) -> tuple[int, dict]:
     replies = []
     had_own = "_send_json" in vars(handler)
     previous = vars(handler).get("_send_json")
-    handler._send_json = lambda status, payload: replies.append((status, payload)) or payload
+
+    def keep(status, payload):
+        uoink_usage.capture_result(payload)  # As the real _send_json does.
+        replies.append((status, payload))
+        return payload
+    handler._send_json = keep
     try:
         method(body)
     finally:
@@ -28786,7 +28793,8 @@ class Handler(BaseHTTPRequestHandler):
         # would 415 on the image Content-Type and 413 on the size). It reads
         # the raw body itself.
         if bare == "/images":
-            return self._handle_create_image()
+            with explicit_save():
+                return self._handle_create_image()
         if bare == "/workbench":
             # Requires the local UI's exact Origin in addition to the normal
             # token and Host checks. Native clients with the token could forge
@@ -28954,7 +28962,8 @@ class Handler(BaseHTTPRequestHandler):
         if bare == "/extract/reddit":
             return _serve_capture(self, self._handle_extract_reddit, body)
         if bare == "/notes":
-            return self._handle_create_note(body)
+            with explicit_save():
+                return self._handle_create_note(body)
         if bare in ("/import-list/preview", "/import-list", "/import-list/stage"):
             return self._handle_import_list(body, start=bare == "/import-list",
                                             stage=bare == "/import-list/stage")

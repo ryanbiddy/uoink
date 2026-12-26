@@ -21,7 +21,7 @@ The orchestrator updates the website separately. The following describes the
 new repository policy, not a verified change to the live website.
 
 - **File**: `<site-repo>/app/content/pages.ts` (under `privacy` section)
-- **Content**: Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details. Website analytics are separate from the local library and settings.
+- **Content**: Uoink sends no usage data by default. If you turn on "Share anonymous usage counts", it sends daily counts to usage.uoink.app: calls by tool name, known MCP clients, stdio or HTTP calls, captures by source and result, and library searches. It also says once when you have saved something, and once when you have saved again on another day. Reports include a random install ID, app version, operating system and major version, processor type, install type and hours counted. They never include content, URLs, titles, paths, search text, usernames, IP addresses or account details. Website analytics are separate from the local library and settings.
 - **Update Check Disclosure**: Plainly details that the manual "Check now" updates button queries the `api.github.com` endpoints to compare tags, sending no telemetry or library data.
 
 ### 4. Website Terms of Use

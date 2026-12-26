@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Added
+
+- If you turn on usage sharing, the daily report can say once that something was saved, and
+  once that something was saved on a later day. No date, count or link goes with it.
+  Sharing stays off by default, and people who turned it on earlier send neither.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added
