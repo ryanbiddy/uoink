@@ -39,6 +39,10 @@ SEND_DEADLINE = 4.0
 # time a final network attempt could take. Uncertain old counts are discarded.
 REPORT_RETENTION = 7 * DAY - SEND_DEADLINE
 FLUSH_DEADLINE = 1.0
+# The wall clock can stand still for 16 ms or step back a little. This close to
+# turning sharing on, order events by _tick, which every process here shares.
+CONSENT_EDGE = 60.0
+_tick = time.perf_counter_ns
 SAMPLE_ID = "00000000-0000-4000-8000-000000000000"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                     r"(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
@@ -154,6 +158,7 @@ def set_enabled(enabled):
             state.clear()
             now = time.time()
             state.update(install_id=str(uuid.uuid4()), report_id=str(uuid.uuid4()), since=now, enabled_at=now,
+                         enabled_tick=_tick(),
                          last_attempt=last_attempt, counts={}, history=[])
         elif not enabled:
             last_attempt = state.get("last_attempt", 0)
@@ -179,12 +184,19 @@ def _label(group, label):
     return "count" if group == "searches" else None
 
 
-def _record(path, group, label, outcome, occurred):
+def _before_consent(state, occurred, tick):
+    enabled_at, enabled_tick = state.get("enabled_at", state["since"]), state.get("enabled_tick")
+    if None not in (tick, enabled_tick) and abs(occurred - enabled_at) < CONSENT_EDGE:
+        return tick <= enabled_tick
+    return occurred < enabled_at  # Ticks start over at a restart, so not for older consent.
+
+
+def _record(path, group, label, outcome, occurred, tick=None):
     # Path is captured at enqueue time, so reconfiguration cannot redirect work.
     if forced_off() or _root is None or path != _path() or not path.exists():
         return
     with _transaction(path=path) as state:
-        if not state.get("install_id") or occurred < state.get("enabled_at", state["since"]):
+        if not state.get("install_id") or _before_consent(state, occurred, tick):
             return
         counts = state.setdefault("counts", {})
         bucket = counts.setdefault(group, {})
@@ -227,7 +239,7 @@ def count(group, label="count", outcome="ok"):
                     _worker = worker
             finally:
                 _worker_lock.release()
-        _queue.put_nowait((_path(), group, label, "ok" if outcome == "ok" else "failed", time.time()))
+        _queue.put_nowait((_path(), group, label, "ok" if outcome == "ok" else "failed", time.time(), _tick()))
     except Exception:
         log.debug("Usage count skipped")
 

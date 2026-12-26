@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   downloading the audio, and says that nothing was changed. It used to report
   `revision_unavailable` after transcribing.
 
+### Fixed
+
+- If you turned usage sharing off and on again on Windows, something from a few thousandths of a
+  second earlier could be counted. The two are now put in the right order.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added
