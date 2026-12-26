@@ -10,8 +10,8 @@ estimate how long the hands-on steps take.
 | 3 | [mcp.so and PulseMCP](#3-mcpso-and-pulsemcp) | 10 min | Ready |
 | 4 | [Glama score, then awesome-mcp-servers](#4-glama-then-awesome-mcp-servers) | 15 min | **Blocked** on Ryan running the Glama build |
 | 5 | [Raycast Store](#5-raycast-store) | 30 min | **Needs** Ryan's Raycast handle (author 404), then a test run on a Mac |
-| 6 | [Homebrew tap](#6-homebrew-tap) | 10 min | Existing tap, check the cask against 3.21.0 |
-| 7 | [winget](#7-winget) | 20 min | 3.21.0 validated locally, ready for a separate submission |
+| 6 | [Homebrew tap](#6-homebrew-tap) | 10 min | Existing tap, check the cask against 3.22.0 |
+| 7 | [winget](#7-winget) | 20 min | 3.22.0 validated locally, ready for a separate submission |
 | 8 | [Flow Launcher store](#8-flow-launcher-store) | 20 min | Ready after a test run on Windows |
 | 9 | [Edge Add-ons](#9-edge-add-ons) | 30 min | Ready; needs a helper release for the new ID |
 | 10 | [Alfred Gallery](#10-alfred-gallery) | later | Use the workflow for a while first |
@@ -45,7 +45,7 @@ Uoink is already in the official MCP Registry (`io.github.ryanbiddy/uoink`).
 Ask for onboarding in [discussion #1257](https://github.com/github/github-mcp-server/discussions/1257):
 
 > Hi! Could `io.github.ryanbiddy/uoink` be onboarded to the GitHub MCP Registry?
-> The official MCP Registry lists version 3.21.0. Uoink is a
+> The official MCP Registry lists version 3.22.0. Uoink is a
 > free, MIT, local-first research library: it saves YouTube videos, podcasts and
 > articles as Markdown with timestamped transcripts, and its stdio MCP server lets
 > agents search them and cite the exact moment. Repo:
@@ -114,7 +114,7 @@ brew install --cask ryanbiddy/uoink/uoink
 
 ## 7. winget
 
-The [3.21.0 manifests](../../packaging/winget/manifests/r/ReplayRyan/Uoink/3.21.0/)
+The [3.22.0 manifests](../../packaging/winget/manifests/r/ReplayRyan/Uoink/3.22.0/)
 passed local validation. Follow the [submission steps](../../packaging/README.md#winget-windows)
 for a separate Microsoft review.
 
