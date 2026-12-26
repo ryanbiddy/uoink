@@ -9629,7 +9629,8 @@ def _schedule_publication_retry(folder: Path, sidecar: dict, corpus_path: Path, 
         "sidecar": sidecar,
         "metadata_id": metadata.get("id"),
         "metadata": {key: value for key, value in metadata.items()
-                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles", "x_video_notice")
+                     if key not in ("formats", "requested_formats", "automatic_captions", "subtitles",
+                                    "x_video_id", "x_video_notice")
                      and not (sidecar.get("long_video_mode") == "agent_light" and key == "comments")},
         "sidecar_sha256": (None if missing_sidecar else
                            hashlib.sha256(sidecar_path.read_bytes()).hexdigest()),
@@ -10019,6 +10020,9 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
                 _transcript_backfill_apply(dict(row, folder=str(folder), url=url), entries, source,
                                            fallback, reason, kind, identity_held=True)
                 sidecar = read_checked_json(DESKTOP_ROOT, sidecar_path)
+                if entries and metadata.get("x_video_id"):  # whose words these now are
+                    sidecar["x_video_id"] = metadata["x_video_id"]
+                    _atomic_write_text(sidecar_path, json.dumps(sidecar, ensure_ascii=False, indent=2))
     comments = (sidecar.get("comments") or [])[:20] or _light_comments(metadata, url, cancel_event, reason)
     if comments:
         _atomic_write_text(checked_path(DESKTOP_ROOT, folder / "top-comments.json"),
@@ -10188,7 +10192,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         return _light_existing_capture(url, output_folder, existing, metadata, cancel_event,
                                        policy=policy if policy.special else None, shelf_hint=shelf_hint)
     previous_content = {}
-    was_light = False
+    was_light = other_video = False
     if existing:
         from library_lookup import is_light_capture
         was_light = is_light_capture(existing)
@@ -10198,9 +10202,12 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             previous_content = read_checked_json(DESKTOP_ROOT, Path(existing["sidecar_path"]))
             if highlights and previous_content.get("pending_transcript_review"):
                 raise ExtractionPhaseError("transcript", "Finish reviewing this transcript before adding highlights.")
-            if metadata.get("x_video_notice") and not previous_content.get("duration_seconds"):
-                # Through 3.22.0 an X post's videos were read as one, with no
-                # length. These words can be another video's: get them again.
+            other_video = bool(metadata.get("x_video_id")
+                               and previous_content.get("x_video_id") != metadata["x_video_id"])
+            if other_video:
+                # Through 3.22.0 an X post's videos were read as one, and the
+                # item doesn't say which. These words can be another video's:
+                # get them again.
                 for key in ("transcript", "transcript_source", "asr_fallback", "held_transcript_lines",
                             "caption_kind", "captions_skipped_reason"):
                     previous_content.pop(key, None)
@@ -10459,7 +10466,8 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         try:
             cached_metadata = {
                 key: value for key, value in metadata.items()
-                if key not in ("formats", "requested_formats", "automatic_captions", "subtitles", "x_video_notice")
+                if key not in ("formats", "requested_formats", "automatic_captions", "subtitles",
+                               "x_video_id", "x_video_notice")
                 and not (light and key in ("comments", "thumbnails", "requested_downloads"))
             }
             _atomic_write_text(asset_folder / "metadata.json",
@@ -10946,6 +10954,8 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "channel_follower_count": metadata.get("channel_follower_count"),
                 # 3.18.0: whether an X video's post text is whole (x_text_repair).
                 "x_text": metadata.get("x_text"),
+                # Which video of an X post with several this is.
+                **({"x_video_id": metadata["x_video_id"]} if metadata.get("x_video_id") else {}),
                 "video_id": video_id,
                 # Phase 6 (BC-2): every transcript row carries its actual stored
                 # link values, and the held chapter metadata travels with the
@@ -11051,7 +11061,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             previous = set(replacements)
             if replace_sheet and not light:
                 previous.add(Path(sheet_path.name))
-            if not light and not was_light:
+            if not light and (not was_light or other_video):
                 for pattern in ("video.*", "video-chunk-*.*", "screenshots/shot_*.jpg",
                                 "screenshots/chunk_*_shot_*.jpg", "transcript.txt"):
                     previous.update(p.relative_to(output_folder) for p in output_folder.glob(pattern))
