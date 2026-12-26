@@ -182,6 +182,12 @@
   }
 
   function pinnedMessage(data, message = "") {
+    // video_notice: an X post has more videos than the one that was saved.
+    if (data && typeof data.video_notice === "string" && data.video_notice) {
+      const { video_notice: note, ...rest } = data;
+      const saved = pinnedMessage(rest, message);
+      return saved ? `${saved}${saved.endsWith(".") ? "" : "."} ${note}` : note;
+    }
     const n = data && data.pinned_seconds;
     if (!Number.isInteger(n) || n < 0) return message;
     const prefix = message || "Saved.";

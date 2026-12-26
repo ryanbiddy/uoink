@@ -830,7 +830,7 @@ async function showSaveNotice(data, mode, copied) {
   }
   if (!id || !slug) return id;
   const map = await _readAfterSaveSession();
-  map[id] = { slug, at: Date.now() };
+  map[id] = { slug, at: Date.now(), ...(data.video_notice ? { video_notice: data.video_notice } : {}) };
   const ids = Object.keys(map).sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
   while (ids.length > AFTER_SAVE_KEEP) delete map[ids.shift()];
   await _writeAfterSaveSession(map);
@@ -854,7 +854,7 @@ async function handleAfterSaveButton(id, buttonIndex) {
   }
   const ok = await copyToClipboard(text);
   if (!ok) {
-    await notifyClipboardRetry(text);
+    await notifyClipboardRetry(text, note.video_notice);
     return;
   }
   await _forgetAfterSave(id);
@@ -863,8 +863,9 @@ async function handleAfterSaveButton(id, buttonIndex) {
   if (url) await chrome.tabs.create({ url, active: true });
 }
 
-async function notifyClipboardRetry(text) {
-  const id = await notify("Clipboard copy blocked", "Your uoink is ready. Click Try again to copy it.", {
+async function notifyClipboardRetry(text, note) {
+  const message = ["Your uoink is ready. Click Try again to copy it.", note].filter(Boolean).join(" ");
+  const id = await notify("Clipboard copy blocked", message, {
     buttons: [{ title: "Try again" }],
   });
   if (id) _clipboardRetryPayloads.set(id, text);
@@ -1581,8 +1582,8 @@ async function runExtractJob(job) {
     const message = data.title
       ? `Saved the video "${data.title}" to your library.`
       : "Saved the video to your library.";
-    notify("Uoinked ★", message);
-    await publishPopupResult(job, { ok: true, message });
+    notify("Uoinked ★", STC.pinnedMessage(data, message));
+    await publishPopupResult(job, { ok: true, message: STC.pinnedMessage(data, message) });
     return;
   }
 
@@ -1605,7 +1606,7 @@ async function runExtractJob(job) {
     await rememberClipboardBudget(data, data.corpus_md_paste || data.yoink_md);
     await STC.stashPickerCorpus(data);
     notify("Uoink ready",
-           [STC.pinnedMessage(data), "Click the Uoink icon to pick which screenshots to include."].filter(Boolean).join(". "));
+           [STC.pinnedMessage(data), "Click the Uoink icon to pick which screenshots to include."].filter(Boolean).join(". ").replace("one.. ", "one. "));
     await publishPopupResult(job, {
       ok: true, message: STC.pinnedMessage(data) || "Uoink ready. Pick screenshots in the popup.",
     });
@@ -1627,9 +1628,9 @@ async function runExtractJob(job) {
   await rememberClipboardBudget(data, clipboardText);
   const copied = await copyToClipboard(clipboardText);
   if (!copied) {
-    await notifyClipboardRetry(clipboardText);
+    await notifyClipboardRetry(clipboardText, data.video_notice);
     await publishPopupResult(job, {
-      ok: true, message: "Couldn't copy. Use the Try again notification.",
+      ok: true, message: ["Couldn't copy. Use the Try again notification.", data.video_notice].filter(Boolean).join(" "),
     });
     return;
   }

@@ -13922,6 +13922,11 @@
       return /^\d+$/.test(String(holder.id || "")) ? `https://x.com/i/status/${holder.id}` : url;
     }
 
+    // The helper's line for an X post with more videos than the one it saved.
+    function withVideoNotice(text, data) {
+      return data && data.video_notice ? `${text} ${data.video_notice}` : text;
+    }
+
     function xSavedLabel(data) {
       const count = Number(data && data.tweets_captured);
       return count > 0 ? `Saved ${count} post${count === 1 ? "" : "s"}` : "Saved it";
@@ -13958,7 +13963,8 @@
         method: "POST",
         body: JSON.stringify({ url: videoUrl, interval: dashboardScreenshotInterval() }),
       });
-      const videoDone = (reply) => reply && reply.queued ? "queued its video. Track it in Activity." : "captured its video.";
+      const videoDone = (reply) => reply && reply.queued ? "queued its video. Track it in Activity."
+        : withVideoNotice("captured its video.", reply);
       try {
         let data = null;
         let videoOnly = false;
@@ -13970,8 +13976,7 @@
         } catch (err) {
           // No text to save: try the link as a video instead.
           if (!isXPost || !xTextSkipped(err)) throw err;
-          await queueXVideo(url);
-          videoOnly = true;
+          videoOnly = await queueXVideo(url) || true;
         }
         // Text captures finish in this request. No later job will update
         // the Library when the user switches back from Sources.
@@ -13981,7 +13986,7 @@
           showToast(PODCAST_FEED_SAVED_COPY);
           await loadStandingSubscriptions();
         } else if (videoOnly) {
-          showToast("Uoinking the video from that X post. Track it in Activity.");
+          showToast(withVideoNotice("Uoinking the video from that X post. Track it in Activity.", videoOnly));
         } else if (isXPost) {
           const saved = xSavedLabel(data);
           const videoUrl = xPostVideoUrl(data, url);
@@ -16948,7 +16953,7 @@
       } else if (run.endpoint === "/playlist/start") {
         setLibraryCaptureNote("Playlist started. Its videos show under the box as Uoink captures them.");
       } else {
-        setLibraryCaptureNote(`Saved${data.title ? ` "${data.title}"` : ` that ${run.label.toLowerCase()}`}. It's at the top of the list.`);
+        setLibraryCaptureNote(withVideoNotice(`Saved${data.title ? ` "${data.title}"` : ` that ${run.label.toLowerCase()}`}. It's at the top of the list.`, data));
         loadResume();
         loadLibrary({ reset: true });
         loadLibraryFacets();

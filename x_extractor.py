@@ -153,6 +153,44 @@ def tweet_id_from_url(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+def video_args(url) -> list[str]:
+    """yt-dlp options that keep an X link to its first video. Without them a
+    post with several videos is a playlist, and every one is downloaded."""
+    return ["--playlist-items", "1"] if isinstance(url, str) and is_x_status_url(url) else []
+
+
+def first_video(metadata, *, light=False):
+    """The first video of an X post yt-dlp answered as a playlist, still under
+    the post's id and title, with a line in ``x_video_notice`` when X lists
+    more. Any other answer comes back as it is.
+
+    The line says what X lists. That can include a GIF, or the video of a post
+    this one quotes: yt-dlp's answer does not say whose each one is."""
+    if (not isinstance(metadata, dict) or metadata.get("_type") != "playlist"
+            or not str(metadata.get("extractor") or metadata.get("extractor_key") or "").lower().startswith("twitter")):
+        return metadata
+    entries = [e for e in metadata.get("entries") or [] if isinstance(e, dict) and e.get("id")]
+    if not entries:
+        return metadata
+    video = dict(entries[0], id=metadata.get("id") or entries[0]["id"],
+                 title=metadata.get("title") or entries[0].get("title"))
+    count = len({str(e["id"]) for e in entries})
+    if count > 1:
+        gif = any("/tweet_video/" in str(f.get("url")) for e in entries
+                  for f in e.get("formats") or [] if isinstance(f, dict))
+        video["x_video_notice"] = (f"X lists {count} videos{' and GIFs' if gif else ''} with this post. "
+                                   + ("This light save covers the first one." if light
+                                      else "Uoink saved the first one."))
+    return video
+
+
+def video_notice(metadata, result) -> dict:
+    """What a save answers when it took the first of a post's videos. A save
+    that found the item in the library took nothing, and says nothing."""
+    note = metadata.get("x_video_notice") if isinstance(metadata, dict) else None
+    return {"video_notice": note} if note and not result.get("reused") else {}
+
+
 def _js_base36(val: float) -> str:
     """JS Number.prototype.toString(36) for positive finite doubles.
     Port of yt-dlp's js_number_to_string digit emitter (jsinterp.py,
