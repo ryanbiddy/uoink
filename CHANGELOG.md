@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A Windows update needs free disk space for a second copy of the program (about 2.5 GB) while
   it runs. Python packages you added to Uoink's own Python are not carried over.
+- **Transcribe again** says why it can't replace a transcript when the note differs from the one
+  Uoink recorded, which includes the comments Uoink adds after a save. It now stops before
+  downloading the audio, and says that nothing was changed. It used to report
+  `revision_unavailable` after transcribing.
 
 ## [3.22.0] - 2026-12-25
 

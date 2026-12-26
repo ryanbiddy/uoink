@@ -15872,6 +15872,17 @@ def repair_rolling_captions(video_id: str, *, dry_run=True) -> dict:
         raise ValueError(f"Caption repair could not finish ({reason}).") from exc
 
 
+def _note_changed_error(restore=None) -> ValueError:
+    """The note is not the one Uoink recorded at the last save. Uoink adds
+    comments and analysis later and can't yet tell those from a person's
+    edit, so it changes nothing. It gives no way out: whether a new save gets
+    new words depends on how the item was saved and on how it is saved again.
+    Each text fits the 180 characters the Library shows of a failure."""
+    return ValueError("Uoink can't tell its own later additions to this note from your edits, so it "
+                      + ("did not restore the earlier transcript." if restore is not None
+                         else "stopped before saving a transcript.") + " Nothing was changed.")
+
+
 def _replace_transcript(video_id, model, folder, item, cancel_event, progress, restore):
     """Transcribe one saved video again and replace its transcript.
 
@@ -15915,6 +15926,13 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
                               if isinstance(r, dict)).strip()
         if saved_plain != old_plain:
             raise ValueError("transcript.txt was edited after saving. Your edits were kept.")
+    # The publisher refuses a changed note. Say so now, before the audio is
+    # downloaded and transcribed for nothing. A restore downloads nothing, and
+    # first says when its backup is gone.
+    provenance = old_block.get("provenance")
+    recorded = provenance.get("corpus_revision") if isinstance(provenance, dict) else None
+    if restore is None and recorded != hashlib.sha256(corpus).hexdigest():
+        raise _note_changed_error()
     original_id = hashlib.sha256(original).hexdigest()
     backup_dir = folder / media.MEDIA_INPUTS_DIR
     if backup_dir.is_symlink() or backup_dir.resolve().parent != folder.resolve():
@@ -16040,6 +16058,8 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
             idx.publish_media_snapshot(video_id, cues=plan["cues"], media_block=block,
                                        artifacts=artifacts, ticket=ticket)
     except media.MediaError as exc:
+        if exc.details.get("reason") == "corpus_edited":  # it changed during the transcription
+            raise _note_changed_error(restore) from exc
         reason = getattr(exc, "code", None) or str(exc)
         raise ValueError(f"The new transcript could not be saved ({reason}). "
                          "The old one was kept.") from exc
