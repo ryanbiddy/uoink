@@ -1,4 +1,4 @@
-"""Cross-file source-build version contract for v3.21.0.
+"""Cross-file source-build version contract for v3.22.0.
 
 Run: python -m pytest tests/test_release_version_v380.py
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPECTED = "3.21.0"
+EXPECTED = "3.22.0"
 
 
 def match(path: str, pattern: str) -> str:

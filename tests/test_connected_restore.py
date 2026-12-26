@@ -1,4 +1,8 @@
-"""One computer's index.db goes back to a backup. The pair keeps syncing."""
+"""One computer's index.db goes back to a backup. The pair keeps syncing.
+
+That is off in the app until it is decided which version should win after a restore.
+These tests turn it on. test_connected_restore_notes.py covers the app as it ships.
+"""
 import sqlite3
 
 import pytest
@@ -119,6 +123,11 @@ class Pair:
             assert b.sync()["received"] == a.sync()["received"] == 0
         assert before == [dict(row) for row in
                           a.catalog.idx._conn.execute("SELECT * FROM connected_events ORDER BY actor,seq")]
+
+
+@pytest.fixture(autouse=True)
+def sync_after_restore(monkeypatch):
+    monkeypatch.setattr(connected_store, "SYNC_AFTER_RESTORE", True)
 
 
 @pytest.fixture

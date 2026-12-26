@@ -12,12 +12,17 @@ working with the ID it already recognizes.
 For a future update, check **Status** first. If it says **Pending review**,
 Google has the submission. The current version stays available during review.
 
-## Identify the submitted package
+## Prepare the next submission
 
-The submitted `uoink-extension-3.21.0-cws.zip` came from `9467e31`.
-Its setup page offers the public desktop 3.20.0 installers for Windows
-and Apple silicon Macs. To reproduce that ZIP, run `python scripts/build_cws.py`
-at that revision and compare the result with [the receipt](VERIFICATION.md).
+Build `uoink-extension-3.22.0-cws.zip` with `python scripts/build_cws.py`.
+Check the package and its installer links before uploading it.
+
+## Identify the published package
+
+Google published Chrome 3.21.0 from `9467e31`. Its setup page offers the
+desktop 3.20.0 installers for Windows and Apple silicon Macs. To reproduce
+that ZIP, run `python scripts/build_cws.py` at that revision and compare the
+result with [the receipt](VERIFICATION.md).
 
 Desktop 3.21 bundles a copy with different installer links. Its setup page
 offers desktop **3.21.0**. A build from the desktop tag produces a different

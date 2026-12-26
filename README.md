@@ -130,7 +130,7 @@ On Windows, the stdio transport is tested with **Claude Desktop and Cursor**. Cl
 
 Already added Uoink from the Chrome Web Store? Keep that copy. Install or update the desktop app, open it and skip step 3. You can also paste a video link straight into the desktop app.
 
-1. **Download the installer.** Download `Uoink-Setup-3.21.0.exe` from the [v3.21.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.21.0). For Windows 10 or 11. The installer is unsigned. Before opening it, check the SHA-256 against the release page. If the values differ or Windows reports malware, stop. If SmartScreen says “Windows protected your PC”, choose **More info -> Run anyway** only if you trust the source and the file matches.
+1. **Download the installer.** Download `Uoink-Setup-3.22.0.exe` from the [v3.22.0 release](https://github.com/ryanbiddy/uoink/releases/tag/v3.22.0). For Windows 10 or 11. The installer is unsigned. Before opening it, check the SHA-256 against the release page. If the values differ or Windows reports malware, stop. If SmartScreen says “Windows protected your PC”, choose **More info -> Run anyway** only if you trust the source and the file matches.
 2. **Run it.** Defaults install to `%LOCALAPPDATA%\Uoink\` (no admin required). The finish page can launch the helper immediately, and an autostart entry runs it on each login.
 <!-- store-install:start -->
 3. **[Add to Chrome](https://chromewebstore.google.com/detail/uoink/jfboebelijdejhffkiklkfpikonmkfhi).** Open the store page and click **Add to Chrome**, then pin **Uoink** from Chrome's Extensions menu. Keep the Uoink helper app running.
@@ -143,7 +143,7 @@ On the one-time setup splash, click **Open extensions page** to open your browse
 </details>
 <!-- store-install:end -->
 
-**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.21.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. If you want the browser button and don’t already have the Chrome extension, load it from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
+**On a Mac** (Apple Silicon, macOS 15 or later; preview): download `Uoink-3.22.0-macos-arm64.dmg` from the same release, drag Uoink to Applications, eject the disk and open Uoink from Applications. The app is signed and notarized, so macOS only asks its usual question about apps downloaded from the internet. If you want the browser button and don’t already have the Chrome extension, load it from the setup window. In the Uoink menu bar, choose **Install the uoink command**. You can also run `/Applications/Uoink.app/Contents/Helpers/uoink connect claude-code --write` directly. See [docs/mac/INSTALL.md](docs/mac/INSTALL.md).
 
 The Chrome Web Store and the desktop app update separately. If Chrome offers an older desktop installer, use the release linked above. The desktop setup screen uses [store-config.json](extension/store-config.json) to decide whether to show **Add to Chrome**. Release maintainers can [check the submitted package](docs/store/SUBMIT-NOW.md).
 
