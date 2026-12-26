@@ -7386,13 +7386,19 @@ def _single_save_result(name, args, raw):
     partial = bool(result.get("ok") and isinstance(video, dict) and video.get("ok") is False
                    and not video.get("queued"))
     retryable = code in RETRYABLE_SAVE_CODES
-    if partial:
+    if result.get("ok") and not partial and (result.get("x_videos") or {}).get("queued"):
+        partial = True  # another video of this X post waits in the retry queue
+    elif partial:
         video_code = _save_failure_code(video)
         retryable = video.get("retryable", video_code in RETRYABLE_SAVE_CODES) is True
         result["video"] = dict(video, code=video_code, retryable=retryable)
         if "error" in video:
             result["video"]["error"] = _redact_error_paths(video["error"])
-        result["partial_reason"] = "The post text saved, but the video did not."
+        if result.get("x_videos"):  # several videos: the capture says how many saved
+            result["x_videos"] = dict(result["x_videos"], failed=[
+                dict(row, error=_redact_error_paths(row.get("error") or "")) for row in result["x_videos"]["failed"]])
+        else:
+            result["partial_reason"] = "The post text saved, but the video did not."
         if "retry_after_seconds" in video:
             result["retry_after_seconds"] = video["retry_after_seconds"]
         code = "video_failed"

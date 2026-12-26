@@ -38,6 +38,7 @@ import copy
 import json
 import math
 import re
+import subprocess
 import threading
 import time
 import urllib.error
@@ -151,6 +152,90 @@ def is_x_article_url(url: str) -> bool:
 def tweet_id_from_url(url: str) -> str | None:
     m = _STATUS_RE.match((url or "").strip())
     return m.group(1) if m else None
+
+
+# X shows at most four photos and videos in a post and numbers them together:
+# /status/<id>/video/3 is the third one. The post's own link stands for its
+# first video, so only a later number is a source of its own.
+POST_MEDIA_MAX = 4
+_LATER_VIDEO_RE = re.compile(r"/status(?:es)?/\d{1,25}/video/([2-4])/?", re.IGNORECASE)
+
+
+def later_video_number(url) -> int | None:
+    """N when an X link names one later video of a post (.../video/N)."""
+    text = url.strip() if isinstance(url, str) else ""
+    text = text if "://" in text else "https://" + text
+    if not is_x_status_url(text):
+        return None
+    path = urllib.parse.urlsplit(text).path
+    match = _LATER_VIDEO_RE.fullmatch(path, max(path.lower().rfind("/status"), 0))
+    return int(match[1]) if match else None
+
+
+def video_args(url) -> list[str]:
+    """yt-dlp options that keep one X link to one video. Without them a post
+    with several videos is a playlist, whichever link is given."""
+    if not isinstance(url, str) or not is_x_status_url(url):
+        return []
+    return ["--no-playlist"] if later_video_number(url) else ["--playlist-items", "1"]
+
+
+def video_link(url, number) -> str:
+    """The link of one later video of the post ``url`` names."""
+    path = urllib.parse.urlsplit(url).path.strip("/").split("/")
+    return f"https://x.com/{'/'.join(path[:3])}/video/{number}"
+
+
+def no_video_there(exc) -> bool:
+    """yt-dlp's answer when item N of a post is a photo, a GIF or missing."""
+    return isinstance(exc, subprocess.CalledProcessError) and bool(re.search(
+        r"(?:media|video) #\d{1,2} is (?:not a video|unavailable)", str(exc.stderr or ""), re.IGNORECASE))
+
+
+def first_video(metadata, url=None, look=None):
+    """The first video of an X post yt-dlp answered as a playlist. Any other
+    answer comes back as it is, except that yt-dlp numbers the title of
+    .../video/2 "#1", like the first.
+
+    ``x_post_videos`` then lists the post's own videos in order, each with X's
+    ``id`` and its ``number``. ``look(link)`` reads one .../video/N link. X
+    also lists a GIF or a quoted post's video, which no number of this post
+    reaches: ``x_videos_elsewhere`` counts those. A video whose number could
+    not be read stays listed, so the save knows it is missing."""
+    number = later_video_number(url)
+    if number and isinstance(metadata, dict) and isinstance(metadata.get("title"), str):
+        return dict(metadata, title=re.sub(r" #\d+$", f" #{number}", metadata["title"]))
+    if (not isinstance(metadata, dict) or metadata.get("_type") != "playlist"
+            or not str(metadata.get("extractor") or metadata.get("extractor_key") or "").lower().startswith("twitter")):
+        return metadata
+    entries = [e for e in metadata.get("entries") or [] if isinstance(e, dict) and e.get("id")]
+    if not entries:
+        return metadata
+    first, *waiting = dict.fromkeys(str(e["id"]) for e in entries)
+    videos, unread = [{"id": first, "number": 1}], []
+    for number in range(2, POST_MEDIA_MAX + 1):
+        if not waiting or look is None:
+            break
+        try:
+            found = str((look(video_link(url, number)) or {}).get("id"))
+        except (subprocess.SubprocessError, OSError, ValueError) as exc:
+            if not no_video_there(exc):
+                unread.append(number)
+            continue
+        if found in waiting:
+            waiting.remove(found)
+            videos.append({"id": found, "number": number})
+    while waiting and unread:
+        videos.append({"id": waiting.pop(0), "number": unread.pop(0)})
+    return dict(entries[0], x_post_videos=videos, x_videos_elsewhere=len(waiting))
+
+
+def post_videos_field(metadata) -> dict:
+    """What a saved video keeps about the other videos of its X post: every
+    id, so the library can tell when one of them was never saved
+    (library_lookup.mark_missing_videos)."""
+    videos = metadata.get("x_post_videos") or ()
+    return {"x_post_videos": [video["id"] for video in videos]} if len(videos) > 1 else {}
 
 
 def _js_base36(val: float) -> str:

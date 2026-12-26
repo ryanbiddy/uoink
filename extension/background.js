@@ -1559,7 +1559,9 @@ async function runExtractJob(job) {
     const count = Number(data.tweets_captured) || 1;
     const saved = `Saved ${count} post${count === 1 ? "" : "s"}`;
     const video = data.video;
-    const message = video.queued
+    const message = data.x_videos
+      ? xVideosMessage(data)
+      : video.queued
       ? `${saved}. Video: ${queuedMessage(video)}`
       : video.ok === false
         ? `${saved}. Video: ${STC.describeFailure(video) || video.error || "it didn't save."}`
@@ -1578,7 +1580,9 @@ async function runExtractJob(job) {
   // E1: the video half of an X post whose text the popup already saved. The
   // popup never copied that one or opened Claude for it, so neither do we.
   if (job.saveOnly) {
-    const message = data.title
+    const message = data.x_videos
+      ? xVideosMessage(data)
+      : data.title
       ? `Saved the video "${data.title}" to your library.`
       : "Saved the video to your library.";
     notify("Uoinked ★", message);
@@ -1883,6 +1887,16 @@ async function captureXArticleFromTab(tabId, pageUrl) {
   tryOpenPopup();
 }
 
+// An X post with two or more videos: each is saved as its own item, and the
+// helper's x_videos says how that went.
+function xVideosMessage(data) {
+  const { saved, failed, note } = data.x_videos;
+  // partial_reason names the videos that failed or wait in the retry queue.
+  let message = data.partial_reason || `Saved this post's ${saved.length === 1 ? "video" : `${saved.length} videos`}.`;
+  if (failed.length) message += ` ${STC.describeFailure(failed[0]) || failed[0].error || ""}`.trimEnd();
+  return note ? `${message} ${note}` : message;
+}
+
 // Fetches /settings on demand and returns true if the picker is enabled.
 // Cheap (local request) and called once per job, so we don't bother caching
 // here — the SW gets recycled often anyway.
@@ -1920,7 +1934,8 @@ async function runSessionAddJob(job) {
     return;
   }
   const sessionName = job.session_name || job.session_id;
-  const message = `${sessionName} · ${data.video_count} video${data.video_count === 1 ? "" : "s"}`;
+  const message = `${sessionName} · ${data.video_count} video${data.video_count === 1 ? "" : "s"}` +
+    (data.notice ? `. ${data.notice}` : "");
   notify("Added to session", STC.pinnedMessage(data, message));
 
   // Pull fresh active session state into local storage so popup + menu update.

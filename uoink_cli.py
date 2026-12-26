@@ -2185,7 +2185,7 @@ def human(payload, *, index=None):
     if payload.get("partial") is True and payload.get("code") == "video_failed":
         video = payload["video"]
         cause = error_text(video) if video.get("error") else video["code"]
-        return f"{payload['partial_reason']} {label(cause)}"
+        return f"{terminal_label(payload['partial_reason'])} {label(cause)}"
     def capture_limits(value):
         evidence = value.get("x_capture") if isinstance(value, dict) else None
         if not isinstance(evidence, dict):
@@ -2266,11 +2266,23 @@ def human(payload, *, index=None):
         if value.get("ok") is True:
             return "\nVideo: saved" + (f" in {label(value['folder'])}" if value.get("folder") else "")
         return "\nVideo: " + label(value.get("error") or "not saved")
+    def other_videos(value):
+        # An X post with two or more videos: each one after the first.
+        if not isinstance(value, dict):
+            return ""
+        lines = [f"\nAlso saved: {label(row.get('title') or row.get('url'))} [{label(row.get('video_id') or '')}]"
+                 for row in (value.get("saved") or [])[1:]]
+        lines += [f"\nVideo: queued in the retry queue (uoink queue shows #{label(row.get('pending_id'))})"
+                  for row in value.get("queued") or []]
+        lines += [f"\nNot saved: {label(row.get('url'))}: {label(row.get('error') or 'no reason given')}"
+                  for row in value.get("failed") or []]
+        return "".join(lines) + (f"\nNote: {label(value['note'])}" if value.get("note") else "")
     if isinstance(payload.get("x_text"), dict) and payload.get("folder"):
         # An X post with a video: the video save answers, x_text is its text.
         text = payload["x_text"]
         return (f"Saved the video: {label(payload.get('title') or '')} in {label(payload['folder'])}"
-                f"\nPost text: saved [{label(text.get('video_id') or '')}]")
+                f"\nPost text: saved [{label(text.get('video_id') or '')}]"
+                + other_videos(payload.get("x_videos")))
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
                 + ("\nNote: " + coverage_note(payload) if coverage_note(payload) else "")
@@ -2303,6 +2315,8 @@ def emit(payload, text=False, *, index=None):
         if not text:
             print(error_text(payload), file=sys.stderr)
         return EXIT_PENDING if pending else EXIT_FAILURE
+    if payload.get("partial") is True and (payload.get("x_videos") or {}).get("queued"):
+        return EXIT_PENDING  # one video of an X post waits in the retry queue
     if payload.get("partial") is True and "item_id" in payload and payload.get("code") == "video_failed":
         return EXIT_PENDING if payload.get("retryable") else EXIT_PARTIAL
     return EXIT_PENDING if pending else EXIT_SUCCESS

@@ -674,6 +674,20 @@ Since 2026-12-18 X answers HTTP 403 to every app that asks its public post looku
 
 X's public copy cuts long posts short. When X's lookup answers, it lists only the posts before the saved one. In Settings, Capture, `fxtwitter_enrichment_enabled` lets Uoink fetch cut-off text and Articles by post ID. A separate switch, `fxtwitter_thread_lookup`, sends every saved X post ID to FxTwitter to fetch the author's whole thread. It requires the first switch. Both default off, and upgrading leaves whole-thread lookup off. To save from X directly, open the post on X and click Uoink this post in the extension. Saving the link to a thread's last post brings the earlier ones only when X's lookup answers. An X Article link answers `x_login_wall` from `uoink_x`, `uoink_url` and `uoink_page`. Open it on X and click Uoink this article.
 
+A post with two or more videos saves each one as its own item. The answer is the first one that saved, and `x_videos` covers them all:
+
+| Field | Meaning |
+|---|---|
+| `in_post` | Number of videos X lists with the post. |
+| `saved` | Each saved video's `video_id`, `title`, `url` and `folder`. The first keeps the post's link. The others end in `/video/2` to `/video/4`, X's own numbering, which counts the post's photos too. |
+| `queued` | Videos waiting in the retry queue, with `url` and `pending_id`. One queue row holds the post's link and saves every video still missing. |
+| `failed` | Videos that did not save, with `url`, `error` and `code`. |
+| `note` | Present when X lists a video that has no number in this post, such as a GIF or the video of a quoted post. Save the quoted post to keep that one. |
+
+With a video in `failed` or `queued` the answer is `partial`, and `partial_reason` names the videos by X's number. Exit 4 means a video waits or can be retried, exit 5 that one failed for good. `has --complete` and the lookup tools then report every saved item of the link as `partial` with `missing: ["video"]`, also after an interrupted save, until all the videos are in the library. Removing one of them counts as missing it. Save the link again, or run `uoink queue add` on it, which fetches only what is missing.
+
+Any link to the post saves the whole post, including its `/video/2` link. A session keeps the first video of a post and says so in `notice`.
+
 Saving a link again updates the same item. If X cut the text short, Uoink keeps a fuller saved copy that starts with those words. When X's lookup answers, a short edit such as “Ok” replaces the old text. If X returns 404 for a parent, earlier saved posts stay. An explicit tombstone from X ends the chain. Later saved posts stay when Uoink could not check for them this time.
 
 A timeout returns `network`. Temporary server errors and a second save of the same post return `busy`. A rate limit returns `rate_limited` with `retry_after_seconds` when X supplies a wait. All three codes allow a retry. `not_found` means X has no public post at the link: it was deleted, or its account is protected or suspended. A tombstone or a refusal X does not explain returns `fetch_failed`.

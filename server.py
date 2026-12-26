@@ -3931,6 +3931,7 @@ def _replace_reliability_section(corpus_path: Path, reliability: dict) -> None:
 
 def _download_reliability_audio(url: str, tmp_dir: Path,
                                 cancel_event: threading.Event | None = None, *, light=False, original_audio=None) -> Path:
+    from x_extractor import video_args
     url = source_subscriptions.check_public_http_url(url)
     _platform.require_media()
     _run_subprocess(
@@ -3939,6 +3940,7 @@ def _download_reliability_audio(url: str, tmp_dir: Path,
             *(["--no-check-formats", "--no-write-thumbnail"] if light else []),
             # yt-dlp's repair step runs ffprobe with no limit on what it may read.
             *([] if _is_youtube_ytdlp_call([*YTDLP_CMD, url]) else ["--fixup", "never"]),
+            *video_args(url),
             "-f", (f"bestaudio[language={original_audio}][format_note*=original][format_note!*=dub]"
                    if original_audio else "bestaudio" if light else "bestaudio/best"),
             "-o", str(tmp_dir / "audio.%(ext)s"),
@@ -7668,6 +7670,9 @@ def _fetch_metadata(url: str, *,
         options.extend(["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error"])
         if _is_youtube_ytdlp_call([*YTDLP_CMD, url]):
             options.extend(["--extractor-args", "youtube:skip=hls,dash"])
+    from x_extractor import first_video, later_video_number, video_args
+    if later_video_number(url):
+        options.extend(video_args(url))
     cp = _run_subprocess(
         [*YTDLP_CMD, *options, "--dump-single-json", "--no-download", "--", url],
         cancel_event=cancel_event,
@@ -7678,7 +7683,8 @@ def _fetch_metadata(url: str, *,
         errors="replace",
         timeout=COMMENTS_TIMEOUT_SEC,
     )
-    return json.loads(cp.stdout)
+    return first_video(json.loads(cp.stdout), url,
+                       lambda link: _fetch_metadata(link, cancel_event=cancel_event, light=light))
 
 
 def _download_thumbnail(metadata: dict, output_folder: Path, *,
@@ -8923,6 +8929,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
     structured comment objects + a comments_status field. Never raises --
     failures leave the disabled/unavailable note + matching status.
     """
+    from x_extractor import video_args
     shaped_comments: list[dict] = []
 
     def _start_hook_after_comments():
@@ -8945,6 +8952,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
              "--skip-download",
              "--extractor-args",
              f"youtube:max_comments={max_comments},all,all,all",
+             *video_args(url),
              "-o", str(info_template),
              "--", url],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -9273,12 +9281,14 @@ def _fetch_video_subtitles(url: str, output_folder: Path, *,
         log.info("%s subtitle fetch skipped: %s", long_video_mode,
                  CAPTIONS_BOT_CHECK_COOLDOWN)
         return CAPTIONS_BOT_CHECK_COOLDOWN
+    from x_extractor import video_args
     try:
         url = source_subscriptions.check_public_http_url(url)
         options = (["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error",
                     "--extractor-args", "youtube:skip=hls,dash"]
                    if long_video_mode == "agent_light" else [])
-        cmd = [*YTDLP_CMD, *options, "--skip-download", *yt_extract.caption_args(track, text_only),
+        cmd = [*YTDLP_CMD, *options, *video_args(url), "--skip-download",
+               *yt_extract.caption_args(track, text_only),
                "-o", str(output_folder / f"{prefix}.%(ext)s"), "--", url]
         done = _run_subprocess(
             cmd,
@@ -9485,7 +9495,15 @@ def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
         # Only a miss needs the recorded-URL scan (older captures stored a
         # different ID). It parses every live row's metadata, so skip it on
         # the common path.
+        from x_extractor import later_video_number, tweet_id_from_url
+        x_post = tweet_id_from_url(url)
+        if x_post and not matches and not later_video_number(url):
+            # Through 3.22.0 a post with several videos was one item under its id.
+            row = idx.get_yoink(x_post)
+            matches = {x_post: row} if row and row.get("deleted_at") is None else {}
         for candidate in ([] if matches else idx.list_capture_sources()):
+            if x_post and str(candidate["video_id"]).startswith("x_"):
+                continue  # the post's saved words share its link; they are not its video
             try:
                 saved = json.loads(candidate.get("metadata_json") or "{}")
             except (ValueError, TypeError):
@@ -9525,7 +9543,9 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
     entries = list(folder.iterdir())
     if not entries:
         return
+    from x_extractor import later_video_number, tweet_id_from_url
     source = _video_capture_source(url)
+    x_post = tweet_id_from_url(source)
     video_id = video_id or _video_capture_id(url, metadata)
     verified = False
     for name in (".capture-source.json", f"{folder.name}.json", "yoink.json", "metadata.json"):
@@ -9550,6 +9570,15 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
         stored_urls = [stored_url for stored_url in stored_urls if stored_url]
         matches_source = any(_video_capture_source(stored_url) == source
                              for stored_url in stored_urls)
+        if x_post and stored_id and any(tweet_id_from_url(stored_url) == x_post for stored_url in stored_urls):
+            if (name == "metadata.json" and str(stored_id) == x_post and metadata.get("x_post_videos")
+                    and not later_video_number(source)):
+                # Through 3.22.0 a post with several videos was saved as one
+                # item under the post's id. This save repairs that item.
+                stored_id = expected_id
+            # The same post can be linked under another handle or /i/status/.
+            # X's id for the video settles it.
+            matches_source = matches_source or str(stored_id) == str(expected_id)
         if ((stored_urls and not matches_source)
                 or (stored_id and str(stored_id) != str(expected_id))):
             raise FileExistsError(f"capture folder belongs to another source: {folder}")
@@ -10022,6 +10051,9 @@ def _light_existing_capture(url, folder, row, metadata, cancel_event, *, policy=
     # Also index an older capture's newly verified facts on a re-save.
     from library_lookup import video_capture_facts
     facts = video_capture_facts(sidecar)
+    if metadata.get("x_post_videos"):  # null removes an earlier list
+        from x_extractor import post_videos_field
+        facts["x_post_videos"] = post_videos_field(metadata).get("x_post_videos")
     if comments:
         facts["has_supporting_content"] = True
     # json_patch drops a null member, and null records "checked, covered".
@@ -10463,6 +10495,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # Full mode downloads one low-res media file; chunked mode downloads
         # representative sections. Both fetch optional subtitles separately so
         # a caption failure cannot prevent the media download.
+        from x_extractor import video_args
         download_timeout = _ytdlp_timeout_for(processed_media_seconds or duration)
         media_cmd = [
             *YTDLP_CMD,
@@ -10474,6 +10507,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             "--retries", "10",
             "--fragment-retries", "10",
             "--socket-timeout", "30",
+            *video_args(url),
         ]
         if effective_long_video_mode == LONG_VIDEO_MODE_CHUNKED:
             for chunk in long_video_chunks:
@@ -10887,6 +10921,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # behavior. Consumers see `comments_status: "pending"` until the
         # worker either succeeds (`fetched`), finds none (`disabled`), or
         # fails (`unavailable`).
+        from x_extractor import post_videos_field
         try:
             sidecar = {
                 "schema_version": 2,  # bumped: structured screenshots + comments
@@ -10931,6 +10966,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
                 "channel_follower_count": metadata.get("channel_follower_count"),
                 # 3.18.0: whether an X video's post text is whole (x_text_repair).
                 "x_text": metadata.get("x_text"),
+                **post_videos_field(metadata),
                 "video_id": video_id,
                 # Phase 6 (BC-2): every transcript row carries its actual stored
                 # link values, and the held chapter metadata travels with the
@@ -12104,7 +12140,9 @@ def _normalize_video_url(raw: str) -> tuple[str | None, str | None]:
         return yt, PLATFORM_YOUTUBE
     tw = _normalize_twitter_url(raw)
     if tw:
-        return tw, PLATFORM_TWITTER
+        from x_extractor import later_video_number
+        number = later_video_number(raw)
+        return (f"{tw}/video/{number}" if number else tw), PLATFORM_TWITTER
     tt = _normalize_tiktok_url(raw)
     if tt:
         return tt, PLATFORM_TIKTOK
@@ -14275,6 +14313,131 @@ def _reports_live_extract(method):
             return method(self, body)
         finally:
             _live_extract_end()
+    wrapped.__name__ = method.__name__
+    wrapped.__doc__ = method.__doc__
+    return wrapped
+
+
+def _x_saved_video(item_id, reply: dict, url: str) -> dict:
+    row = {}
+    try:
+        row = (_get_index().get_yoink(item_id) if item_id
+               else _get_index().get_by_slug(reply.get("video_slug") or "")) or {}
+    except Exception:  # it is saved; only naming its row failed
+        log.warning("saved X video not read back", exc_info=True)
+    folder = reply.get("folder") or (str(Path(row["corpus_path"]).parent) if row.get("corpus_path") else None)
+    return {"video_id": row.get("video_id"), "title": reply.get("title") or row.get("title"),
+            "url": url, "folder": folder}
+
+
+def _save_x_post(handler, method, body: dict, post: str) -> tuple[int, dict]:
+    """Save every video of an X post, each as its own item: the first under
+    the post's link, the others under theirs (.../video/N). One that fails
+    never undoes one that saved, and never stops the next.
+
+    The answer is the first video that saved, with ``x_videos`` for them all."""
+    import capture_queue
+
+    def save(request, video=None):
+        # ``_x_video``: this call is for one video, so it does not start over
+        # with the whole post. A save that has to wait queues the post's link.
+        vars(handler).update(_x_video=video or {"post": post})
+        try:
+            return _handler_reply(handler, lambda b: method(handler, b), request)
+        except Exception as exc:
+            if video is None:
+                raise
+            return 500, {"ok": False, "error": friendly_error(exc)}
+        finally:
+            del handler._x_video
+
+    vars(handler).pop("_x_plan", None)
+    # A queued save adds what is missing. It leaves alone every video the
+    # library has, except those the queue asked to save again (``repair``).
+    repair = (getattr(capture_queue.local, "capture", None) or {}).get("repair")
+    held = {row["video_id"]: row for row in capture_queue.x_post_rows(sys.modules[__name__], post)
+            } if repair is not None else {}
+    kept = {item_id for item_id in held if item_id not in repair}
+    tweet_id = x_extractor.tweet_id_from_url(post)
+    status, reply = 200, None
+    if kept and capture_queue.x_post_ids(next(iter(held.values()))):
+        try:
+            plan = _fetch_metadata(post, light=getattr(handler, "agent_light", False))
+            if kept & {plan["x_post_videos"][0]["id"], tweet_id}:
+                reply = {"ok": True, "already_saved": True}
+                handler._x_plan = plan
+        except PlaylistJobCancelled:
+            return 200, {"ok": False, "code": "cancelled", "error": "Capture cancelled."}
+        except Exception as exc:  # the save below meets the same trouble and reports it in full
+            log.info("X post videos not read before a queued save: %s", friendly_error(exc))
+    if reply is None:
+        status, reply = save(body)
+    plan = vars(handler).pop("_x_plan", None) or {}
+    videos, elsewhere = plan.get("x_post_videos") or [], plan.get("x_videos_elsewhere") or 0
+    if len(videos) + elsewhere < 2 or reply.get("queued") or reply.get("code") == "cancelled":
+        return status, reply
+    replies, saved, queued, failed = [], [], [], []
+
+    def record(video, link, status, reply):
+        if reply.get("queued"):
+            queued.append({"url": link, **{k: reply[k] for k in ("pending_id", "reason", "message") if k in reply}})
+        elif reply.get("ok"):
+            item_id = reply.get("video_id") or reply.get("item_id")
+            if reply.get("already_saved") and not item_id:
+                item_id = video["id"] if video["id"] in held else tweet_id
+                reply = {**reply, "video_id": item_id}
+            row = _x_saved_video(item_id, reply, link)
+            saved.append(row)
+            replies.append((status, {**reply, "title": row["title"], "folder": row["folder"]}))
+        else:
+            failed.append({"url": link, "ok": False,
+                           **{k: reply[k] for k in ("error", "code", "retryable", "network_error",
+                                                    "retry_after_seconds", "failure_phase") if k in reply},
+                           **({"http_status": status} if status >= 400 else {})})
+
+    first = status, reply
+    record(videos[0], post, status, reply)
+    for video in videos[1:]:
+        link = f"{post}/video/{video['number']}"
+        if video["id"] in kept:
+            status, reply = 200, {"ok": True, "already_saved": True, "video_id": video["id"]}
+        elif queued:  # the waiting row saves everything the post still misses
+            status, reply = 200, queued[0] | {"queued": True}
+        else:
+            status, reply = save(dict(body, url=link), dict(video, post=post, videos=videos))
+            if reply.get("code") == "cancelled":
+                return status, reply
+        record(video, link, status, reply)
+    status, answer = replies[0] if replies else first
+    total = len(videos) + elsewhere
+    answer = dict(answer, x_videos={"in_post": total, "saved": saved, "queued": queued, "failed": failed})
+    if elsewhere:
+        answer["x_videos"]["note"] = (
+            f"X lists {total} videos with this post and Uoink can save {len(videos)} of them. "
+            "The rest is a GIF, or belongs to a post this one quotes. To keep that one, save the quoted post.")
+    if replies and (failed or queued):
+        answer["video"] = failed[0] if failed else dict(queued[0], ok=True, queued=True)
+        # X's own numbers. The queue strips links from its messages; x_videos has them.
+        def named(rows):
+            return ", ".join(f"video {x_extractor.later_video_number(row['url']) or 1}" for row in rows) + "."
+        answer["partial_reason"] = " ".join(
+            [f"Saved {len(saved)} of this post's {len(videos)} videos."]
+            + (["Did not save: " + named(failed)] if failed else [])
+            + (["Waiting in the retry queue: " + named(queued)] if queued else []))
+    return status, answer
+
+
+def _saves_every_x_video(method):
+    """Wraps the capture handler so any link of an X post saves the whole
+    post, each video as its own item. Every other link goes straight through."""
+    def wrapped(self, body):
+        url = body.get("url") if isinstance(body, dict) else None
+        post = _normalize_twitter_url(url.strip()) if isinstance(url, str) else None
+        if not post or "_x_video" in vars(self):
+            return method(self, body)
+        if x_extractor.later_video_number(url):
+            body = dict(body, url=post)
+        return self._send_json(*_save_x_post(self, method, body, post))
     wrapped.__name__ = method.__name__
     wrapped.__doc__ = method.__doc__
     return wrapped
@@ -19421,6 +19584,12 @@ def _retry_pending_one(source_class=None) -> bool:
     if not row.get("source") and (row.get("detail") == "captions" or
                                   (long_video_mode or "").startswith("save_")):
         row = dict(row, source="youtube_video", detail=options.detail)
+    # An X post can hold several videos. capture_queue.settle saves the ones
+    # the library misses and settles this row once for all of them.
+    import shelf_router
+    if not row.get("source") and (shelf_router.lookup_key(url) or "").startswith("x:"):
+        row = dict(row, source="x_video", detail="light" if long_video_mode == "agent_light" else "full",
+                   result_json=row.get("result_json") or json.dumps({"remaining_video_url": url}))
 
     import capture_queue
     cancel_event = (capture_queue.RowCancellation(idx, pending_id=pending_id)
@@ -30275,7 +30444,8 @@ class Handler(BaseHTTPRequestHandler):
         if shelf_error:
             return self._send_json(400, {"ok": False, "error": shelf_error})
 
-        retry_url = capture_url(body.get("__source_type"), url)
+        x_video = vars(self).get("_x_video") or {}
+        retry_url = x_video.get("post") or capture_url(body.get("__source_type"), url)
         pin = body.get("__moment")
         if not options.special and shelf and body.get("shelf") and pin is None and (saved := _reuse_capture_shelf(
                 body, ("video", "short_video"), light=long_video_mode == "agent_light")):
@@ -30396,6 +30566,12 @@ class Handler(BaseHTTPRequestHandler):
                 # slug here and re-used by _run_extraction (avoids a 2nd call).
                 metadata = (_fetch_metadata(url, light=True) if options.detail != "full" or options.original_language
                             else _fetch_metadata(url))
+                if x_video.get("id"):
+                    if str(metadata.get("id")) != x_video["id"]:
+                        raise RuntimeError("X answered with another video of this post. Save the post again.")
+                    metadata = dict(metadata, x_post_videos=x_video["videos"])
+                elif x_video and isinstance(metadata, dict) and metadata.get("x_post_videos"):
+                    self._x_plan = metadata
                 # v3.1 live stream handoff: route currently-broadcasting
                 # / scheduled URLs through the live branch BEFORE
                 # _run_extraction tries to download a half-stream.
@@ -30522,7 +30698,7 @@ class Handler(BaseHTTPRequestHandler):
                 if video_id:
                     retry_url = moments.citation_link(retry_url, pin, youtube=True, lead=0)
                 job = _record_single_extract_job(
-                    retry_url,
+                    url if x_video else retry_url,
                     started_at,
                     error=msg,
                     error_detail=detail,
@@ -30656,6 +30832,7 @@ class Handler(BaseHTTPRequestHandler):
                         **moments.add(_get_index(), video_id, pin)})
                 if not ownership.reused:
                     ownership.recheck(video_id, ownership.corpus_row(video_id), existed_before=False)
+            metadata = None
             try:
                 if ownership.completed_while_waiting and ownership.reused:
                     # AS-03 (run AT-4): the capture this request waited behind
@@ -30740,6 +30917,10 @@ class Handler(BaseHTTPRequestHandler):
         log.info("POST /session/add -> %s (%d shots, total videos=%d)",
                  result.get("status") or "ok", result["screenshot_count"], len(session["videos"]))
         result.update({"session_id": session_id, "video_count": len(session["videos"])})
+        x_videos = len((metadata or {}).get("x_post_videos") or ()) + ((metadata or {}).get("x_videos_elsewhere") or 0)
+        if x_videos > 1:
+            result["notice"] = (f"This post has {x_videos} videos and the session holds the first. "
+                                "Save the post by itself to keep each one.")
         self._send_json(200, result)
 
     # ---- /session/close ----
@@ -30860,6 +31041,11 @@ class Handler(BaseHTTPRequestHandler):
                 "recent": [{"title": v.get("title"), "url": v.get("url")} for v in recent],
             },
         })
+
+
+# Every caller of the capture handler gets it: the CLI, MCP, the dashboard and
+# the extension. Set here, once the method exists.
+Handler._handle_extract = _saves_every_x_video(Handler._handle_extract)
 
 
 # ---------------------------------------------------------------------------
