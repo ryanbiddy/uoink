@@ -257,6 +257,83 @@ def test_an_edited_transcript_file_is_never_overwritten(saved):
     assert _unchanged(saved)
 
 
+def _add_comments_section(saved):
+    """The Markdown as a save leaves it: an empty comments block, published."""
+    corpus, sidecar = saved.files["corpus"], saved.files["sidecar"]
+    corpus.write_text(corpus.read_text(encoding="utf-8")
+                      + f"\n## Top Comments\n\n{server.COMMENTS_START_MARK}\n*Fetching.*\n{server.COMMENTS_END_MARK}\n",
+                      encoding="utf-8")
+    server._publish_capture_media(saved.idx, saved.folder, json.loads(sidecar.read_text(encoding="utf-8")),
+                                  corpus, sidecar)
+
+
+@pytest.mark.parametrize("raw", [
+    [{"id": "c1", "author": "Viewer", "text": "Great clip", "like_count": 3}],
+    [],  # X: no comments to fetch, so the worker writes a line that says so
+])
+def test_comments_uoink_added_after_the_save_do_not_block_a_new_transcript(saved, monkeypatch, raw):
+    _add_comments_section(saved)
+    folder = saved.folder
+    side_path = saved.files["sidecar"]
+
+    def add_to_details(_folder, comments, status):  # this fixture names its details file differently
+        side = json.loads(side_path.read_text(encoding="utf-8"))
+        side_path.write_text(json.dumps(dict(side, comments=comments, comments_status=status)), encoding="utf-8")
+    monkeypatch.setattr(server, "_update_sidecar_comments", add_to_details)
+
+    def yt_dlp(cmd, **_kwargs):
+        (folder / "x_yoink_comments.info.json").write_text(json.dumps({"comments": raw}), encoding="utf-8")
+    monkeypatch.setattr(server, "_run_subprocess", yt_dlp)
+    monkeypatch.setattr(server.source_subscriptions, "check_public_http_url", lambda url, **_k: url)
+    monkeypatch.setattr(server, "_start_comment_intelligence_thread", lambda *a, **k: None)
+    server._comments_worker("https://x.com/example/status/1", folder, saved.files["corpus"])
+    added = saved.files["corpus"].read_text(encoding="utf-8")
+    line = "Great clip" if raw else "Comments are disabled"
+    assert line in added
+
+    assert server.retranscribe_item(VID, "small")["segments"] == 2
+    corpus = saved.files["corpus"].read_text(encoding="utf-8")
+    assert "new line one" in corpus and "old line one" not in corpus
+    assert line in corpus and corpus.startswith("Personal note")
+    assert len(json.loads(side_path.read_text(encoding="utf-8"))["comments"]) == len(raw)
+    # Everything outside the transcript is what it was.
+    assert corpus.split(server.COMMENTS_START_MARK)[1] == added.split(server.COMMENTS_START_MARK)[1]
+
+
+def test_your_note_beside_the_transcript_is_kept(saved):
+    corpus = saved.files["corpus"]
+    corpus.write_text("My own note, added later\n" + corpus.read_text(encoding="utf-8"), encoding="utf-8")
+    server.retranscribe_item(VID, "small")
+    text = corpus.read_text(encoding="utf-8")
+    assert text.startswith("My own note, added later\nPersonal note\n") and "new line one" in text
+
+
+def test_your_edit_inside_the_transcript_still_blocks_a_new_one(saved):
+    corpus = saved.files["corpus"]
+    corpus.write_text(corpus.read_text(encoding="utf-8").replace("old line one", "my corrected line"),
+                      encoding="utf-8")
+    saved.before["corpus"] = corpus.read_bytes()
+    with pytest.raises(ValueError, match="edits were kept"):
+        server.retranscribe_item(VID, "small")
+    assert _unchanged(saved)
+
+
+@pytest.mark.parametrize("name", ["corpus", "plain"])
+def test_an_edit_that_lands_just_before_the_save_is_kept(saved, monkeypatch, name):
+    begin = saved.idx.begin_media_publication
+
+    def begin_then_edit(*args, **kwargs):
+        ticket = begin(*args, **kwargs)
+        path = saved.files[name]
+        path.write_text(path.read_text(encoding="utf-8") + "\nMy late edit", encoding="utf-8")
+        saved.before[name] = path.read_bytes()
+        return ticket
+    monkeypatch.setattr(saved.idx, "begin_media_publication", begin_then_edit)
+    with pytest.raises(ValueError, match="old one was kept"):
+        server.retranscribe_item(VID, "small")
+    assert _unchanged(saved)
+
+
 def test_cancel_before_saving_keeps_the_old_transcript(saved):
     cancel = threading.Event()
     cancel.set()

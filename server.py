@@ -15993,6 +15993,10 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
     if read_checked_bytes(DESKTOP_ROOT, corpus_path) != corpus or _plain_transcript_bytes(folder) != plain_before:
         raise ValueError("The transcript changed while transcribing. Your edits were kept.")
     new = plan["markdown"].rstrip("\n").encode().replace(b"\n", newline)
+    # Only the transcript section changes, so the note may hold more than the
+    # last published snapshot: the comments Uoink adds after a save, or your own
+    # words. The publisher gets the exact bytes read here and refuses any other.
+    consumed_files = {corpus_path: corpus, plain: plain_before}
     corpus = corpus.replace(old, new, 1)
     head = corpus[:library_cards.CORPUS_READ_BYTES].decode("utf-8", "replace")
     row = media._merge_item(item)
@@ -16034,7 +16038,8 @@ def _replace_transcript(video_id, model, folder, item, cancel_event, progress, r
         with lock:
             if read_checked_bytes(DESKTOP_ROOT, side_path) != original or _plain_transcript_bytes(folder) != plain_before:
                 raise ValueError("The transcript changed while transcribing. Your edits were kept.")
-            ticket = idx.begin_media_publication(video_id, folder=folder, capture_binding=binding, root=DESKTOP_ROOT)
+            ticket = idx.begin_media_publication(video_id, folder=folder, capture_binding=binding,
+                                                 input_files=consumed_files, root=DESKTOP_ROOT)
             if ticket.base_media_revision != old_block.get("media_revision"):
                 raise ValueError("A newer capture replaced this transcript.")
             idx.publish_media_snapshot(video_id, cues=plan["cues"], media_block=block,
