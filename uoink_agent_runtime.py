@@ -5,6 +5,7 @@ Semantic search uses the resident helper after its process identity is checked.
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -82,22 +83,38 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
                           fallback_reason=reason)
         return result
 
-    def late():
-        # The helper counts a search when it starts. One it never got to start
-        # goes uncounted, which is better than counting the others twice.
-        with registry.uoink_usage.search_already_counted():
-            return keyword(LATE_HELPER)
-
-    def can_answer():
+    def stand_in(reason):
+        """Search here instead of in the helper, or return None if that isn't possible."""
         # An MCP search_library request has two seconds in all, too few for a second
         # search. It keeps asking the helper, and reports a deadline when that is late.
-        # With no library here yet, a search of our own would create an empty one.
         from library_resources import current_transport_scope
-        return current_transport_scope() is None and (Path(backend.DATA_ROOT) / "index.db").is_file()
+        if current_transport_scope() is not None:
+            return None
+        with registry.existing_library_only():
+            try:
+                # Open it instead of checking for it. The file can move after a check,
+                # and this open is read-only, so it can't create an empty library.
+                backend._get_existing_index()
+            except (OSError, sqlite3.Error):
+                return None
+            return keyword(reason)
 
-    if settings.get("paused") is True and can_answer():
+    def late(error):
+        # The helper counts a search when it starts. One it never got to start
+        # goes uncounted, which is better than counting the others twice.
+        try:
+            with registry.uoink_usage.search_already_counted():
+                result = stand_in(LATE_HELPER)
+        except Exception:
+            result = None
+        return result if result is not None and result.get("ok") is True else error
+
+    if settings.get("paused") is True:
         # The helper would run this same keyword search.
-        return keyword("Semantic search is paused. Resume it in Settings.")
+        result = stand_in("Semantic search is paused. Resume it in Settings.")
+        if result is not None:
+            return result
+    too_late = None
     try:
         if running() if running is not None else helper_running(backend):
             # The HTTP transport wraps the registry result. Allow the tool's
@@ -111,8 +128,9 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
             for response in (result, envelope):
                 if (isinstance(response, dict) and isinstance(response.get("error"), dict)
                         and response["error"].get("code") == "deadline_exceeded"):
-                    return late() if can_answer() else response
-            if (isinstance(result, dict) and result.get("ok") is True
+                    too_late = response
+                    break
+            if (too_late is None and isinstance(result, dict) and result.get("ok") is True
                     and (not args.get("skip_sponsors") or result.get("skip_sponsors") is True)
                     and result.get("search_mode") in ("keyword", "semantic", "hybrid")):
                 # A 3.20 helper has no completeness fields. Preserve the ranked
@@ -130,12 +148,12 @@ def dispatch_search(name, arguments, backend, local, *, running=None):
                         ]}
                 return result
     except TimeoutError:
-        if can_answer():
-            return late()
         from library_resources import ResourceError
-        return ResourceError("deadline_exceeded").envelope()
+        too_late = ResourceError("deadline_exceeded").envelope()
     except Exception:
         pass
+    if too_late is not None:
+        return late(too_late)
     return keyword("The semantic search helper is unavailable. Open Uoink and retry. Keyword search still works.")
 
 

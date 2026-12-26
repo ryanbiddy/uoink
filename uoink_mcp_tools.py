@@ -28,7 +28,8 @@ import sqlite3
 import subprocess
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
@@ -672,6 +673,19 @@ def _item_pins(idx, video_id):
     return read(video_id) if read and video_id else []
 
 
+_EXISTING_LIBRARY_ONLY = ContextVar("uoink_existing_library_only", default=False)
+
+
+@contextmanager
+def existing_library_only():
+    """Saved reads in this block fail if there is no library. They never create one."""
+    token = _EXISTING_LIBRARY_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _EXISTING_LIBRARY_ONLY.reset(token)
+
+
 def _saved_read_index():
     # A 3.20 helper may still be running. Leave its schema alone when
     # reading locally, even if we later refuse a large reply.
@@ -679,6 +693,8 @@ def _saved_read_index():
     try:
         return getattr(backend, "_get_existing_index", backend._get_index)()
     except FileNotFoundError:
+        if _EXISTING_LIBRARY_ONLY.get():
+            raise
         return backend._get_index()  # Normal first-use setup for an empty profile.
 
 

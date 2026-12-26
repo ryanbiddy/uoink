@@ -194,7 +194,8 @@ def stdio_budget():
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_stdio_does_not_retry_helper_deadline(tmp_path, monkeypatch, wrapped, stdio_budget):
     error = {"ok": False, "error": {"code": "deadline_exceeded", "retryable": True}}
-    backend = SimpleNamespace(DATA_ROOT=tmp_path,
+    (tmp_path / "index.db").touch()
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
         _call_http_registry_tool=lambda *a, **k: {"ok": True, "result": error} if wrapped else error)
     monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
     result = uoink_agent_runtime.dispatch_search("search_library", {}, backend,
@@ -205,7 +206,9 @@ def test_stdio_does_not_retry_helper_deadline(tmp_path, monkeypatch, wrapped, st
 def test_stdio_does_not_retry_transport_timeout(tmp_path, monkeypatch, stdio_budget):
     def timeout(*args, **kwargs):
         raise TimeoutError()
-    backend = SimpleNamespace(DATA_ROOT=tmp_path, _call_http_registry_tool=timeout)
+    (tmp_path / "index.db").touch()
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
+                              _call_http_registry_tool=timeout)
     monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
     # search_library is the one search an MCP request gives a time budget.
     result = uoink_agent_runtime.dispatch_search("search_library", {}, backend,
@@ -224,7 +227,8 @@ def test_a_late_helper_still_gets_a_keyword_answer(dense, monkeypatch, tool, row
         if kind == "no reply":
             raise TimeoutError()
         return {"ok": True, "result": error} if kind == "helper gave up" else error
-    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_index=lambda: dense, _jobs={},
+    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_existing_index=lambda: dense, _jobs={},
+                              _get_index=lambda: pytest.fail("used the open that can create a library"),
                               _call_http_registry_tool=helper)
     monkeypatch.setattr(uoink_mcp_tools, "_backend", backend)
     monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
@@ -244,7 +248,8 @@ def test_a_late_helper_does_not_count_the_search_twice(dense, monkeypatch):
     def helper(name, arguments, *, timeout):
         assert uoink_mcp_tools.call_tool(name, arguments)["ok"]
         raise TimeoutError()
-    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_index=lambda: dense, _jobs={},
+    backend = SimpleNamespace(DATA_ROOT=dense._path.parent, _get_existing_index=lambda: dense, _jobs={},
+                              _get_index=lambda: pytest.fail("used the open that can create a library"),
                               _call_http_registry_tool=helper)
     monkeypatch.setattr(uoink_mcp_tools, "_backend", backend)
     monkeypatch.setattr(ls.LocalSearch, "settings_at", lambda root: {"enabled": True})
@@ -269,9 +274,8 @@ def test_a_helper_that_answers_in_time_is_used_as_is(tmp_path, monkeypatch, tool
 
 
 def test_paused_semantic_search_does_not_wait_for_the_helper(tmp_path):
-    (tmp_path / "index.db").touch()
     (tmp_path / "search-settings.json").write_text('{"enabled": true, "paused": true}', encoding="utf-8")
-    backend = SimpleNamespace(DATA_ROOT=tmp_path,
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
         _call_http_registry_tool=lambda *a, **k: pytest.fail("asked the helper"))
     result = uoink_agent_runtime.dispatch_search("search_library", {"mode": "hybrid"}, backend,
         lambda: {"ok": True, "hits": []}, running=lambda: pytest.fail("looked for the helper"))
@@ -284,7 +288,7 @@ def test_a_budgeted_search_still_asks_a_paused_helper(tmp_path, stdio_budget):
     (tmp_path / "index.db").touch()
     (tmp_path / "search-settings.json").write_text('{"enabled": true, "paused": true}', encoding="utf-8")
     reply = {"ok": True, "search_mode": "keyword", "hits": []}
-    backend = SimpleNamespace(DATA_ROOT=tmp_path,
+    backend = SimpleNamespace(DATA_ROOT=tmp_path, _get_existing_index=lambda: None,
                               _call_http_registry_tool=lambda *a, **k: {"ok": True, "result": reply})
     assert uoink_agent_runtime.dispatch_search("search_library", {}, backend,
         lambda: pytest.fail("opened the library here"), running=lambda: True) == reply

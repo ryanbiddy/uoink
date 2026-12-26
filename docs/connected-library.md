@@ -67,9 +67,12 @@ Tailscale must be running on the phone. The phone can search, read, copy and
 open media. It can't change shelves, notes, pins or hidden saves, and it never
 sees hidden saves. Pairing a new phone replaces the old one.
 
-**Remove phone** on the computer stops that phone's access right away. It also
-works while sharing is paused. On its next request after sharing is on, the
-phone clears its key and its offline copies.
+**Remove phone** on the computer stops that phone's access right away. A
+request the phone had already sent gets no library data, and an answer on its
+way is cut off. Pausing, disconnecting and quitting Uoink do the same for
+every paired device. **Remove phone** also works while sharing is paused. On
+its next request after sharing is on, the phone clears its key and its
+offline copies.
 
 ## What crosses the connection
 
@@ -199,12 +202,51 @@ Uoink doesn't try to catch the two computers up on its own. A change from the
 backup would look newer than it is, and could replace a newer one on both
 computers. Which version should win after a restore is still to be decided.
 
+## What the reader promises
+
+Two things hold whenever access changes, however busy Uoink is at that moment.
+
+1. **Nothing more is sent.** From the moment you remove or replace a device,
+   pause, disconnect or quit, Uoink hands no library data to the network for a
+   request that was already under way. A request still waiting is refused. An
+   answer being sent is cut off.
+2. **One reader at work.** Uoink runs one private reader for a library at a
+   time. Nothing a reader does to the things it shares (the pairing file, the
+   library index, port 5386, an answer to a device) happens after another
+   reader of the same library has started on them. Work that could still do
+   so is counted, and the next reader waits for the count. While it waits it
+   leaves all four alone.
+
+What this does not cover:
+
+- A part of an answer that the system had already taken for sending can still
+  arrive. Answers leave in pieces of 64 KB, so that is at most the piece on its
+  way and what the system holds.
+- A request that was running when a reader closes gets time to end. That is
+  usually at once. On Windows a wait on a device that has stopped responding
+  ends after 12 seconds, and a lookup of the other computer's name can take as
+  long as the system takes to answer. Until then Uoink doesn't open another
+  reader for that library, and doesn't open its pairing file. The dashboard
+  says the library is still open elsewhere in Uoink, or that it is restarting,
+  and to try again. Port 5386 may still be in use for that long. A change you
+  had already asked for, such as a note, may still finish. One you ask for in
+  that moment is refused, so make it again afterwards.
+- Two copies of Uoink running on the same data folder are not kept apart.
+- If Uoink is interrupted at the instant a reader is starting (Ctrl+C in a run
+  from source), the reader can be left half started. Restart Uoink.
+- For developers: two `Service` objects are one library when they share an
+  index object or a folder. If the folders can't be compared just now, they
+  count as one and the newcomer waits. Two built by hand under different
+  spellings of a folder that does not exist yet are not recognised as one.
+
 ## When something fails
 
 | Message | What to do |
 | --- | --- |
 | The other computer didn't answer | Wake that computer and check Tailscale there. Words it already sent stay searchable. |
 | The private reader port is busy | Close what is using port 5386, then choose Try again. The pairing is safe. |
+| The private reader could not start | Choose **Resume sharing** to try again. The pairing is safe. |
+| The connected library is restarting, or is still open elsewhere in Uoink | A request from before is still ending. Try again in a few seconds. |
 | That link has expired or was already used | Make a new invitation on the other computer. Each link works once and expires after five minutes. |
 | This connection needs a valid invitation or device key | Create a new link. Links expire after five minutes and work once. |
 | Could not read the private pairing settings | Restore `connected/device.json` in the Uoink data folder from a backup, then choose Resume sharing. |

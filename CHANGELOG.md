@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Transcribe again** says why it can't replace a transcript when the note differs from the one
+  Uoink recorded, which includes the comments Uoink adds after a save. It now stops before
+  downloading the audio, and says that nothing was changed. It used to report
+  `revision_unavailable` after transcribing.
+
 ### Fixed
 
 - `uoink search`, `search_uoinks` and `search_clips` answer when your computer is busy. With semantic
@@ -18,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of 2. An assistant's `search_library` call still has 2 seconds and can time out.
 - While semantic search is paused, those searches go straight to keyword results instead of
   waiting for the helper.
-- `uoink search --text` says when keyword results replace the search you asked for.
+- `uoink search --text` says when you got keyword results because the helper was slow.
 
 ## [3.22.0] - 2026-12-25
 
@@ -87,6 +94,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to your terminal.
 - A paired phone keeps its access and offline copies when the second computer refuses a file request.
 - You can remove a paired phone while sharing is paused.
+- Removing a phone, pausing sharing, disconnecting or quitting Uoink also stops requests
+  from a paired device that are already under way. A request still waiting gets no library
+  data, even if sharing is back on by then, and an answer being sent is cut off. Both used
+  to finish.
+- A private reader that could not start, or is still closing, no longer leaves work running
+  beside the next one. Until its last request has ended, the dashboard says the library is
+  still open or restarting, and to try again.
 - You can tag sponsor reads in lines past a podcast feed's stated length.
 - Downloaded podcast audio and video are read only as media files. A feed or site can no longer
   pass off a playlist or manifest as a recording.

@@ -542,9 +542,30 @@ def test_initial_empty_search_creates_a_library(tool, tmp_path, monkeypatch, pro
 @pytest.mark.parametrize("reply", ["no reply", "helper gave up", "refused"])
 @pytest.mark.parametrize("paused", [False, True])
 @pytest.mark.parametrize("tool", ["search_library", "search_uoinks", "search_clips"])
-def test_a_late_helper_does_not_create_a_library(tool, paused, reply, tmp_path, monkeypatch, product):
+@pytest.mark.parametrize("gone", ["never there", "before the open", "during the open"])
+def test_a_late_helper_does_not_create_a_library(gone, tool, paused, reply, tmp_path, monkeypatch, product):
     """Only the helper knows why there is no library. Report the delay and leave the folder alone."""
-    _, _, server, runtime = product
+    index, _, server, runtime = product
+    path, moved = tmp_path / "index.db", tmp_path / "moved.db"
+    if gone != "never there":
+        # Somebody moves a real library between any check for it and the open.
+        index.Index.open(path).close()
+        real_get, real_open = server._get_existing_index, index.Index.open_existing
+
+        def move():
+            if path.exists():
+                path.rename(moved)
+
+        def get(timeout_s=None):
+            if gone == "before the open":
+                move()
+            return real_get(timeout_s)
+
+        def open_existing(where):
+            move()
+            return real_open(where)
+        monkeypatch.setattr(server, "_get_existing_index", get)
+        monkeypatch.setattr(index.Index, "open_existing", open_existing)
     monkeypatch.setattr(server, "DATA_ROOT", tmp_path)
     monkeypatch.setattr(server, "DESKTOP_ROOT", tmp_path / "output")
     monkeypatch.setattr(server, "INDEX_PATH", tmp_path / "index.db")
@@ -559,10 +580,12 @@ def test_a_late_helper_does_not_create_a_library(tool, paused, reply, tmp_path, 
             raise TimeoutError()
         return {"ok": True, "result": error} if reply == "helper gave up" else error
     monkeypatch.setattr(server, "_call_http_registry_tool", late)
-    before = sorted(p.name for p in tmp_path.iterdir())
+    before = sorted(p.name.replace("index.db", "moved.db") for p in tmp_path.iterdir())
+    saved = path.read_bytes() if path.exists() else None
     result = runtime.call_tool(tool, {"query": "tidal"}, server, running=lambda: True)
     assert result["error"]["code"] == "deadline_exceeded"
     assert sorted(p.name for p in tmp_path.iterdir()) == before
+    assert (moved.read_bytes() if moved.exists() else None) == saved
 
 
 @pytest.fixture

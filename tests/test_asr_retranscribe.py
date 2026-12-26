@@ -471,6 +471,77 @@ def test_existing_edit_refused_before_audio_download(saved, monkeypatch):
         server.retranscribe_item(VID, "small")
 
 
+def _note_changes(saved, how):
+    note = saved.files["corpus"]
+    if how == "comments":  # what the comments worker does after every full save
+        note.write_text(note.read_text(encoding="utf-8")
+                        + f"\n{server.COMMENTS_START_MARK}\npending\n{server.COMMENTS_END_MARK}\n", encoding="utf-8")
+        server._replace_comments_section(note, "**Ada** (3 likes)\n> Great video")
+    elif how == "hook analysis":
+        server._replace_hook_analysis_section(note, "A question opens it.")
+    elif how == "no recorded revision":
+        side = json.loads(saved.files["sidecar"].read_text(encoding="utf-8"))
+        side["media_depth"]["provenance"]["corpus_revision"] = None
+        saved.files["sidecar"].write_text(json.dumps(side), encoding="utf-8")
+        saved.before["sidecar"] = saved.files["sidecar"].read_bytes()
+    else:
+        note.write_text("My own note\n" + note.read_text(encoding="utf-8"), encoding="utf-8")
+    saved.before["corpus"] = note.read_bytes()
+
+
+@pytest.mark.parametrize("how", ["comments", "hook analysis", "a person's edit", "no recorded revision"])
+def test_a_note_that_changed_is_kept_and_the_job_says_so(saved, job_queue, monkeypatch, how):
+    _note_changes(saved, how)
+    monkeypatch.setattr(server, "_download_reliability_audio", lambda *a: pytest.fail("fetched for nothing"))
+    payload, _status = server.queue_retranscribe({"video_id": VID, "model": "small"})
+    server._run_retranscribe_job(payload["job_id"])
+    job = server._jobs[payload["job_id"]]
+    assert job["state"] == "failed" and "unchanged" in job["message"]
+    # True of every case above: it names no culprit and promises nothing.
+    assert job["error"] == ("Uoink can't tell its own later additions to this note from your edits, so it "
+                            "stopped before saving a transcript. Nothing was changed.")
+    assert _unchanged(saved)
+
+
+def test_a_note_that_changes_during_transcription_gets_the_same_words(saved, monkeypatch):
+    transcribe = server.uoink_reliability.transcribe_media
+
+    def edited_meanwhile(path, **kwargs):
+        begin = saved.idx.begin_media_publication
+
+        def edit_first(*args, **kw):  # after this save's own last look at the note
+            _note_changes(saved, "a person's edit")
+            return begin(*args, **kw)
+        monkeypatch.setattr(saved.idx, "begin_media_publication", edit_first)
+        return transcribe(path, **kwargs)
+    monkeypatch.setattr(server.uoink_reliability, "transcribe_media", edited_meanwhile)
+    with pytest.raises(ValueError, match="stopped before saving a transcript. Nothing was changed"):
+        server.retranscribe_item(VID, "small")
+    assert _unchanged(saved)
+
+
+@pytest.mark.parametrize("backup_copy, answer", [
+    ("whole", "did not restore the earlier transcript. Nothing was changed"),
+    ("gone", "The previous transcript is unavailable"),
+    ("damaged", "The previous transcript backup has changed"),
+])
+def test_a_restore_into_a_changed_note_says_nothing_was_restored(saved, monkeypatch, backup_copy, answer):
+    monkeypatch.setattr(server.uoink_reliability, "transcribe_media", lambda path, **kw: [(0.0, 1.0, "hi")])
+    assert server.retranscribe_item(VID, "small")["shorter"] is True
+    backup = json.loads(saved.files["sidecar"].read_text(encoding="utf-8"))["transcript_backup"]
+    saved.before.update({name: path.read_bytes() for name, path in saved.files.items()})
+    _note_changes(saved, "comments")
+    copies = list(saved.files["sidecar"].parent.rglob(f"transcript-before-{backup[:16]}.json"))
+    assert len(copies) == 1
+    if backup_copy == "gone":
+        copies[0].unlink()
+    elif backup_copy == "damaged":
+        copies[0].write_bytes(b"{}")
+    with pytest.raises(ValueError, match=answer):
+        server.retranscribe_item(VID, "", restore=backup)
+    assert _unchanged(saved)
+
+
 def test_deleted_legacy_turbo_reports_real_size(models_root, monkeypatch):
     from tests.test_asr_worker import _make_snapshot
     old = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
