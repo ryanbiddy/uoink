@@ -1881,6 +1881,7 @@ const
   UNDOING = '.update-undo';          { it is being undone, and may not stop anything any more }
   FINISHED = '.update-finished';     { the new version is in place }
   RESTART = '.update-restart';       { an update stopped the helper, and it has not answered since }
+  OWN_FOLDER = '\.made-by-setup';
   RESTORED = 0;
   FILES_MISSING = 1;                 { a file is gone, most likely removed by a security program }
   FILES_STUCK = 2;                   { run setup again when no program uses them }
@@ -2237,6 +2238,36 @@ begin
       end;
 end;
 
+{ .new-version and .old-version hold copies of setup's own files. OWN_FOLDER inside says
+  that setup made them. Someone can have a folder of their own with that name. }
+procedure RemoveOwnFolder(const Name: String);
+begin
+  if not FileExists(AppPath(Name + OWN_FOLDER)) then
+    Exit;
+  DelTree(AppPath(Name), True, True, True);
+  { A program can still use a file in it. A later run removes the rest. }
+  if DirExists(AppPath(Name)) then
+    SaveStringToFile(AppPath(Name + OWN_FOLDER), 'uoink', False);
+end;
+
+function MakeOwnFolder(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  if DirExists(AppPath(Name)) and not FileExists(AppPath(Name + OWN_FOLDER)) then
+  begin
+    I := 1;
+    while DirExists(AppPath('kept-files\' + IntToStr(I))) do
+      I := I + 1;
+    ForceDirectories(AppPath('kept-files\' + IntToStr(I)));
+    Result := RenameFile(AppPath(Name), AppPath('kept-files\' + IntToStr(I) + '\' + Name));
+    Log('Update: moved a folder that setup did not make to kept-files');
+  end;
+  if Result then
+    Result := ForceDirectories(AppPath(Name)) and SaveStringToFile(AppPath(Name + OWN_FOLDER), 'uoink', False);
+end;
+
 { The list of setup's files replaces the old one. False while a program holds it: the
   new version works, and the record stays so that the next run of setup tries again. }
 function PublishList(): Boolean;
@@ -2300,9 +2331,8 @@ begin
     Result := FILES_MISSING
   else if Result = RESTORED then
   begin
-    { Only setup's own files are in these two. }
-    DelTree(AppPath('.new-version'), True, True, True);
-    DelTree(AppPath('.old-version'), True, True, True);
+    RemoveOwnFolder('.new-version');
+    RemoveOwnFolder('.old-version');
     if DirExists(AppPath('.old-version')) then
       Log('Update: a program still uses files of the old version. A later update removes them.');
   end;
@@ -2378,7 +2408,7 @@ begin
         begin
           Log('Update: the previous version is back in place');
           DeleteFile(AppPath('.installed-files.new'));
-          DelTree(AppPath('.old-version'), True, True, True);
+          RemoveOwnFolder('.old-version');
         end;
       end;
     end;
@@ -2585,11 +2615,11 @@ begin
     Result := RecoveryMessage(FILES_STUCK);
     Exit;
   end;
-  DelTree(AppPath('.new-version'), True, True, True);
-  DelTree(AppPath('.old-version'), True, True, True);
-  if DirExists(AppPath('.new-version')) then
-    Result := 'A program is using files from an earlier update in ' + AppPath('.new-version') +
-      '. Restart Windows, then run setup again.'
+  RemoveOwnFolder('.new-version');
+  RemoveOwnFolder('.old-version');
+  if DirExists(AppPath('.new-version')) or not MakeOwnFolder('.new-version') or not MakeOwnFolder('.old-version') then
+    Result := 'A program is using files in ' + AppPath('.new-version') + ' or .old-version, or setup cannot write there. ' +
+      'Restart Windows, then run setup again.'
   else if not HoldUninstallLogs() then
     Result := 'Uoink''s uninstaller is open. Close it, then run setup again.';
 end;
@@ -2659,9 +2689,9 @@ begin
 
   (* The script writes the marker only when the old helper was answering
      before the script stopped it. An earlier update that was cut off can
-     have left one too. *)
+     have left one too. A first install that was cut off counts as fresh. *)
   if UpdatingInstall then
-    HelperStartWanted := FileExists(AppPath(RESTART))
+    HelperStartWanted := FreshInstall or FileExists(AppPath(RESTART))
   else
     HelperStartWanted := FreshInstall or FileExists(RestartMarker);
   if HelperStartWanted then
@@ -3068,8 +3098,8 @@ begin
   Names.Free;
   DeleteFile(AppPath('.installed-files'));
   DeleteFile(AppPath(RESTART));
-  DelTree(AppPath('.new-version'), True, True, True);
-  DelTree(AppPath('.old-version'), True, True, True);
+  RemoveOwnFolder('.new-version');
+  RemoveOwnFolder('.old-version');
   ReleaseUpdateLock();
   RemoveDir(ExpandConstant('{app}'));
 end;
@@ -3222,7 +3252,8 @@ begin
       end;
       Discard(UNDOING);
       DiscardFinished();
-      DelTree(AppPath('.new-version'), True, True, True);
+      RemoveOwnFolder('.new-version');
+      RemoveOwnFolder('.old-version');
     end;
   end;
   ReleaseUpdateLock();

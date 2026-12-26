@@ -170,7 +170,7 @@ class Install:
                 for path in self.app.rglob('*') if path.is_file()
                 and path.relative_to(self.app).parts[0] not in skip
                 and not re.fullmatch(r'unins.*|is-\w+\.tmp', path.name) and path.name not in (
-                    'isolated-install.json', 'index.db', 'topics.json', '.installed-files', '.update-lock')}
+                    'isolated-install.json', 'index.db', 'topics.json', '.installed-files', '.update-lock', '.made-by-setup')}
 
     def previous(self):
         """The tree while a copy is running beside it."""
@@ -458,6 +458,9 @@ def staged_swap(installed, mine=(), log=True):
     """A checked copy of 2.0.0 in the staging folder, the record, and its renames."""
     clean = installed.setups['clean 2.0.0']
     app, staged = installed.app, installed.app / '.new-version'
+    for folder in ('.new-version', '.old-version'):
+        (app / folder).mkdir(exist_ok=True)
+        (app / folder / '.made-by-setup').write_text('uoink')
     names = [line.split('|')[0] for line in (clean / '.installed-files').read_text().splitlines()[:-1]]
     for name in names:
         (staged / name).parent.mkdir(parents=True, exist_ok=True)
@@ -485,6 +488,7 @@ def stop_after_repair(installed):
     # Setup removes its staging folder right after the repair. An open file there stops it.
     held = installed.app / '.new-version/held.txt'
     held.parent.mkdir(exist_ok=True)
+    (held.parent / '.made-by-setup').write_text('uoink')
     held.write_text('')
     holder = hold('import sys; f = open(sys.argv[1])', held)
     try:
@@ -656,9 +660,12 @@ def test_files_someone_keeps_in_a_program_folder_survive(installed, updated):
     for name, content in {**mine, 'python/Lib/only-in-2.0.0.txt': b'my own'}.items():
         (app / name).parent.mkdir(exist_ok=True)
         (app / name).write_bytes(content)
+    # Their own backup, under the name setup uses for its own.
+    (app / '.old-version').mkdir()
+    (app / '.old-version/backup.txt').write_text('mine')
     assert installed.run('2.0.0') == 0
-    # The last one has the name of a new file, so it moved aside.
-    kept = {**mine, 'kept-files/1/python/Lib/only-in-2.0.0.txt': b'my own'}
+    # It moved aside, and so did the last file, which has the name of a new one.
+    kept = {**mine, 'kept-files/1/.old-version/backup.txt': b'mine', 'kept-files/2/python/Lib/only-in-2.0.0.txt': b'my own'}
     assert installed.tree() == {**updated, **kept}
     assert installed.leftovers() == []
     assert installed.run('2.0.0') == 0
