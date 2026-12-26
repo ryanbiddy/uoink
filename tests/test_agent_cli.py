@@ -428,7 +428,7 @@ def test_installer_path_ownership_isolation_and_exact_removal():
         "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
         "procedure VerifyInstalledHelper();"))
     removals = []
-    scope = dict(usuninstall='confirmed', false=False, isolatedinstall=lambda: False,
+    scope = dict(usuninstall='confirmed', uspostuninstall='files-gone', false=False, isolatedinstall=lambda: False,
                  unregisterhelperrecovery=lambda _: True,
                  removeagentpath=lambda: removals.append('path'))
     for step in ('before-confirmation', 'confirmed', 'post-uninstall', 'done'):
