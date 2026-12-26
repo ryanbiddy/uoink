@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   downloading the audio, and says that nothing was changed. It used to report
   `revision_unavailable` after transcribing.
 
+### Fixed
+
+- On Windows, a request to show the dashboard could be dropped if two parts of Uoink picked it up at
+  the same moment, or if another program was holding the file. Uoink now waits up to a second for it.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added
