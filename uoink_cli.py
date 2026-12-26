@@ -2266,14 +2266,15 @@ def human(payload, *, index=None):
         if value.get("ok") is True:
             return "\nVideo: saved" + (f" in {label(value['folder'])}" if value.get("folder") else "")
         return "\nVideo: " + label(value.get("error") or "not saved")
+    first_video = "\nNote: " + terminal_label(payload["video_notice"]) if payload.get("video_notice") else ""
     if isinstance(payload.get("x_text"), dict) and payload.get("folder"):
         # An X post with a video: the video save answers, x_text is its text.
         text = payload["x_text"]
         return (f"Saved the video: {label(payload.get('title') or '')} in {label(payload['folder'])}"
-                f"\nPost text: saved [{label(text.get('video_id') or '')}]")
+                f"\nPost text: saved [{label(text.get('video_id') or '')}]" + first_video)
     if "video_id" in payload and "title" in payload:
         return (f"Saved: {label(payload['title'])} [{label(payload['video_id'])}]"
-                + ("\nNote: " + coverage_note(payload) if coverage_note(payload) else "")
+                + ("\nNote: " + coverage_note(payload) if coverage_note(payload) else "") + first_video
                 + capture_video(payload.get("video"))
                 + capture_limits(payload.get("metadata") or payload))
     if "path" in payload:

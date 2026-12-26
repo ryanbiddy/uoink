@@ -3931,6 +3931,7 @@ def _replace_reliability_section(corpus_path: Path, reliability: dict) -> None:
 
 def _download_reliability_audio(url: str, tmp_dir: Path,
                                 cancel_event: threading.Event | None = None, *, light=False, original_audio=None) -> Path:
+    from x_extractor import video_args
     url = source_subscriptions.check_public_http_url(url)
     _platform.require_media()
     _run_subprocess(
@@ -3939,6 +3940,7 @@ def _download_reliability_audio(url: str, tmp_dir: Path,
             *(["--no-check-formats", "--no-write-thumbnail"] if light else []),
             # yt-dlp's repair step runs ffprobe with no limit on what it may read.
             *([] if _is_youtube_ytdlp_call([*YTDLP_CMD, url]) else ["--fixup", "never"]),
+            *video_args(url),
             "-f", (f"bestaudio[language={original_audio}][format_note*=original][format_note!*=dub]"
                    if original_audio else "bestaudio" if light else "bestaudio/best"),
             "-o", str(tmp_dir / "audio.%(ext)s"),
@@ -7644,7 +7646,7 @@ def _extract_generic_transcript(metadata: dict) -> list[dict]:
 
 def _fetch_metadata(url: str, *,
                     cancel_event: threading.Event | None = None,
-                    resolve_url=None, light=False) -> dict:
+                    resolve_url=None, light=False, later_x_video=False) -> dict:
     """Single yt-dlp call that returns the full metadata blob without
     downloading the video. Used to derive the folder slug, fill the corpus
     header, and seed the thumbnail URL. resolve_url is a test injection.
@@ -7656,7 +7658,8 @@ def _fetch_metadata(url: str, *,
     # probe that keeps its full path and query, is admitted like a generic URL.
     url = url.partition("#")[0]
     strict_url, strict_platform = _normalize_video_url(url)
-    strict_platform_url = strict_url == url and strict_platform in (
+    # later_x_video: first_video built this .../video/N link from a strict one.
+    strict_platform_url = later_x_video or strict_url == url and strict_platform in (
         PLATFORM_TWITTER, PLATFORM_TIKTOK, PLATFORM_INSTAGRAM)
     if not _is_youtube_ytdlp_call([*YTDLP_CMD, url]) and not strict_platform_url:
         url = (resolve_url or source_subscriptions.resolve_public_http_url)(
@@ -7668,6 +7671,9 @@ def _fetch_metadata(url: str, *,
         options.extend(["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error"])
         if _is_youtube_ytdlp_call([*YTDLP_CMD, url]):
             options.extend(["--extractor-args", "youtube:skip=hls,dash"])
+    from x_extractor import first_video
+    if later_x_video:
+        options.append("--no-playlist")
     cp = _run_subprocess(
         [*YTDLP_CMD, *options, "--dump-single-json", "--no-download", "--", url],
         cancel_event=cancel_event,
@@ -7678,7 +7684,10 @@ def _fetch_metadata(url: str, *,
         errors="replace",
         timeout=COMMENTS_TIMEOUT_SEC,
     )
-    return json.loads(cp.stdout)
+    if later_x_video:
+        return json.loads(cp.stdout)
+    return first_video(json.loads(cp.stdout), url, lambda link: _fetch_metadata(
+        link, cancel_event=cancel_event, light=light, later_x_video=True))
 
 
 def _download_thumbnail(metadata: dict, output_folder: Path, *,
@@ -8923,6 +8932,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
     structured comment objects + a comments_status field. Never raises --
     failures leave the disabled/unavailable note + matching status.
     """
+    from x_extractor import video_args
     shaped_comments: list[dict] = []
 
     def _start_hook_after_comments():
@@ -8945,6 +8955,7 @@ def _comments_worker(url: str, output_folder: Path, yoink_path: Path,
              "--skip-download",
              "--extractor-args",
              f"youtube:max_comments={max_comments},all,all,all",
+             *video_args(url),
              "-o", str(info_template),
              "--", url],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -9273,12 +9284,14 @@ def _fetch_video_subtitles(url: str, output_folder: Path, *,
         log.info("%s subtitle fetch skipped: %s", long_video_mode,
                  CAPTIONS_BOT_CHECK_COOLDOWN)
         return CAPTIONS_BOT_CHECK_COOLDOWN
+    from x_extractor import video_args
     try:
         url = source_subscriptions.check_public_http_url(url)
         options = (["--no-check-formats", "--no-write-thumbnail", "--ignore-no-formats-error",
                     "--extractor-args", "youtube:skip=hls,dash"]
                    if long_video_mode == "agent_light" else [])
-        cmd = [*YTDLP_CMD, *options, "--skip-download", *yt_extract.caption_args(track, text_only),
+        cmd = [*YTDLP_CMD, *options, *video_args(url), "--skip-download",
+               *yt_extract.caption_args(track, text_only),
                "-o", str(output_folder / f"{prefix}.%(ext)s"), "--", url]
         done = _run_subprocess(
             cmd,
@@ -9477,6 +9490,7 @@ def _video_capture_folder(parent: Path, url: str, metadata: dict) -> Path:
 
 def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
     """Find one live, verified destination without guessing from its title."""
+    from x_extractor import tweet_id_from_url
     try:
         idx = _get_index()
         source = _video_capture_source(url)
@@ -9485,6 +9499,10 @@ def _indexed_video_capture(url: str, metadata: dict) -> dict | None:
         # Only a miss needs the recorded-URL scan (older captures stored a
         # different ID). It parses every live row's metadata, so skip it on
         # the common path.
+        if metadata.get("x_post_playlist") and not matches:
+            # Through 3.22.0 a post with several videos was one item under its id.
+            old = idx.get_yoink(tweet_id_from_url(url) or "")
+            matches = {old["video_id"]: old} if old and old.get("deleted_at") is None else {}
         for candidate in ([] if matches else idx.list_capture_sources()):
             try:
                 saved = json.loads(candidate.get("metadata_json") or "{}")
@@ -9525,7 +9543,9 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
     entries = list(folder.iterdir())
     if not entries:
         return
+    from x_extractor import tweet_id_from_url
     source = _video_capture_source(url)
+    x_post = tweet_id_from_url(source) if metadata.get("x_post_playlist") else None
     video_id = video_id or _video_capture_id(url, metadata)
     verified = False
     for name in (".capture-source.json", f"{folder.name}.json", "yoink.json", "metadata.json"):
@@ -9550,6 +9570,11 @@ def _verify_video_capture_folder(folder: Path, url: str, metadata: dict,
         stored_urls = [stored_url for stored_url in stored_urls if stored_url]
         matches_source = any(_video_capture_source(stored_url) == source
                              for stored_url in stored_urls)
+        if x_post and stored_id and any(tweet_id_from_url(stored_url) == x_post for stored_url in stored_urls):
+            if name == "metadata.json" and str(stored_id) == x_post:
+                stored_id = expected_id  # the one item 3.22.0 made of the post; this save repairs it
+            # The post can be linked under another handle or /i/status/.
+            matches_source = matches_source or str(stored_id) == str(expected_id)
         if ((stored_urls and not matches_source)
                 or (stored_id and str(stored_id) != str(expected_id))):
             raise FileExistsError(f"capture folder belongs to another source: {folder}")
@@ -10463,6 +10488,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
         # Full mode downloads one low-res media file; chunked mode downloads
         # representative sections. Both fetch optional subtitles separately so
         # a caption failure cannot prevent the media download.
+        from x_extractor import video_args
         download_timeout = _ytdlp_timeout_for(processed_media_seconds or duration)
         media_cmd = [
             *YTDLP_CMD,
@@ -10474,6 +10500,7 @@ def _run_extraction(url: str, interval: int, output_folder: Path,
             "--retries", "10",
             "--fragment-retries", "10",
             "--socket-timeout", "30",
+            *video_args(url),
         ]
         if effective_long_video_mode == LONG_VIDEO_MODE_CHUNKED:
             for chunk in long_video_chunks:
@@ -30426,6 +30453,7 @@ class Handler(BaseHTTPRequestHandler):
                                           **(options.fields() if options.special else {}),
                                           phase_callback=phase_cb,
                                           shelf_hint=shelf)
+                result.update(x_extractor.video_notice(metadata))
                 if video_id and result.get("ok"):
                     result.update(moments.add(_get_index(), video_id, pin))
             except BaseException as e:
@@ -30693,6 +30721,7 @@ class Handler(BaseHTTPRequestHandler):
                                               pending_id=pending_id,
                                               **({"source_type": body["__source_type"]}
                                                  if body.get("__source_type") else {}))
+                    result.update(x_extractor.video_notice(metadata))
             except BaseException as e:
                 if isinstance(e, capture_queue.PacerWait) and e.reason in ("rate_limited", "bot_check"):
                     if pending_id:

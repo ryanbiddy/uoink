@@ -1581,8 +1581,8 @@ async function runExtractJob(job) {
     const message = data.title
       ? `Saved the video "${data.title}" to your library.`
       : "Saved the video to your library.";
-    notify("Uoinked ★", message);
-    await publishPopupResult(job, { ok: true, message });
+    notify("Uoinked ★", STC.pinnedMessage(data, message));
+    await publishPopupResult(job, { ok: true, message: STC.pinnedMessage(data, message) });
     return;
   }
 
@@ -1605,7 +1605,7 @@ async function runExtractJob(job) {
     await rememberClipboardBudget(data, data.corpus_md_paste || data.yoink_md);
     await STC.stashPickerCorpus(data);
     notify("Uoink ready",
-           [STC.pinnedMessage(data), "Click the Uoink icon to pick which screenshots to include."].filter(Boolean).join(". "));
+           [STC.pinnedMessage(data), "Click the Uoink icon to pick which screenshots to include."].filter(Boolean).join(". ").replace("one.. ", "one. "));
     await publishPopupResult(job, {
       ok: true, message: STC.pinnedMessage(data) || "Uoink ready. Pick screenshots in the popup.",
     });

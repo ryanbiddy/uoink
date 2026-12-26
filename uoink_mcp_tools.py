@@ -445,6 +445,8 @@ def uoink_video(args: dict[str, Any]) -> dict[str, Any]:
                     url, interval, folder, metadata=metadata, topic=topic,
                     phase_callback=phase_cb, **({"source_type": b.SOURCE_TYPE_SHORT_VIDEO} if short else {}),
                     **({"long_video_mode": mode} if light else {}))
+                from x_extractor import video_notice
+                result.update(video_notice(metadata))
         except BaseException as e:
             import capture_queue
             if isinstance(e, capture_queue.PacerWait):

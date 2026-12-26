@@ -450,7 +450,7 @@ def settle(server, idx, row):
     receipt = {k: result[k] for k in ("ok", "already_saved", "item_id", "title", "url", "shelf", "source_type",
                                         "detail", "original_language", "highlights", "caption_language",
                                         "contact_sheet", "highlight_frames", "transcript_source", "completeness",
-                                        "missing", "caption_coverage", "shelves", "files_not_updated", "x_text", "partial",
+                                        "missing", "caption_coverage", "shelves", "files_not_updated", "x_text", "video_notice", "partial",
                                         "partial_reason", "code", "retryable", "queued") if k in result}
     video = result.get("video") or {}
     if video:

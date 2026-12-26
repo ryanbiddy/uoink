@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 > Those historical entries are left unchanged. The product was renamed to
 > **Uoink** in 2.1.0; see below.
 
+## [Unreleased]
+
+### Fixed
+
+- An X post with two or more videos now saves its first video whole, with its real length,
+  screenshots and a transcript if it has speech. The save says "This post has 2 videos. Uoink saved
+  the first one." It used to make one item with no length and no transcript. Saving such a post
+  again in full, not through the queue, repairs the old item.
+
 ## [3.22.0] - 2026-12-25
 
 ### Added
