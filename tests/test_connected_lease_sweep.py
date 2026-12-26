@@ -8,8 +8,8 @@ This is the test that would show the design wrong. At every line:
   the connection it has just accepted.
 - After close() returned, no library data is handed to the network.
 - While the stopped thread still counts as working for the closed reader, the
-  dashboard gets a reader that only reports: its status says "unavailable", an
-  action is refused, and it has no port.
+  dashboard gets a reader that only says so: its status says "unavailable", an
+  action is refused, it has no port, and it does not open the pairing file.
 - Nothing the closed reader does to the pairing file or the port comes after
   the first thing another reader does to them.
 - When the stopped thread goes on, it finishes, the closed reader's count
@@ -206,6 +206,20 @@ def effects(monkeypatch):
     return done
 
 
+@pytest.fixture
+def opened(monkeypatch):
+    """Each time the pairing file is opened to read, and by which reader's thread."""
+    times, read = [], connected.storage.read_checked_bytes
+
+    def recorded(root, path, **options):
+        if getattr(path, "name", "") == "device.json":
+            times.append(time.monotonic())
+        return read(root, path, **options)
+
+    monkeypatch.setattr(connected.storage, "read_checked_bytes", recorded)
+    return times
+
+
 def _out_of_turn(effects):
     """A reader did something after another reader had started doing things."""
     order = []
@@ -298,7 +312,7 @@ def _lines_of(tmp_path, action, answer):
         world.end()
 
 
-def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects):
+def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects, opened):
     """Everything that was wrong when the reader closed beside a thread stopped at `where`."""
     world, wrong = _World(tmp_path / ("%s-%d" % (action, number)), action in STARTS_PAUSED, action == "promotion"), []
     reader = world.reader
@@ -319,8 +333,11 @@ def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects
             # count says. If the count is wrong and a reader opens here, what
             # the stopped thread does next shows up below as out of turn.
             counted = not reader._lease.drained()
+            del opened[:]
             status, reply = _ask(world.backend, "status")
             waiting = workbench._reader
+            if counted and opened:
+                wrong.append("a reader that was only waiting for the profile opened the pairing file")
             if counted:
                 # The stopped thread still counts as working for the closed reader.
                 if (status, reply.get("warning_code"), reply.get("enabled")) != (200, "unavailable", False) \
@@ -359,14 +376,14 @@ def _stopped_at(tmp_path, number, action, where, answer, library_writes, effects
 
 
 @pytest.mark.parametrize("action", ["pause", "revoke_phone", "resume", "disable", "sync", "promotion", "search", "accept"])
-def test_closing_beside_a_thread_stopped_at_any_line(action, tmp_path, monkeypatch, library_writes, effects):
+def test_closing_beside_a_thread_stopped_at_any_line(action, tmp_path, monkeypatch, library_writes, effects, opened):
     answer = _Answer(monkeypatch)
     places = _lines_of(tmp_path, action, answer)
     assert len(places) > 10, "the sweep found too few lines to mean anything"
     failures = []
     for number, where in enumerate(places):
         del library_writes[:], effects[:]
-        for problem in _stopped_at(tmp_path, number, action, where, answer, library_writes, effects):
+        for problem in _stopped_at(tmp_path, number, action, where, answer, library_writes, effects, opened):
             failures.append("%s line %d: %s" % (where[0].co_name, where[1], problem))
     print("\n%s: closed beside a thread stopped at each of %d lines" % (action, len(places)))
     assert not failures, "\n".join(failures)

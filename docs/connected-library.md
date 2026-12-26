@@ -197,7 +197,8 @@ Two things hold whenever access changes, however busy Uoink is at that moment.
    time. Nothing a reader does to the things it shares (the pairing file, the
    library index, port 5386, an answer to a device) happens after another
    reader of the same library has started on them. Work that could still do
-   so is counted, and the next reader waits for the count.
+   so is counted, and the next reader waits for the count. While it waits it
+   leaves all four alone.
 
 What this does not cover:
 
@@ -206,17 +207,20 @@ What this does not cover:
   way and what the system holds.
 - A request that was running when a reader closes gets time to end. That is
   usually at once. On Windows a wait on a device that has stopped responding
-  ends after 12 seconds. Until then Uoink doesn't open another reader for that
-  library. The dashboard says the library is still open elsewhere in Uoink, or
-  that it is restarting, and to try again. Port 5386 may still be in use for
-  that long, and a change you had already asked for, such as a note, may still
-  finish. Nothing is lost.
+  ends after 12 seconds, and a lookup of the other computer's name can take as
+  long as the system takes to answer. Until then Uoink doesn't open another
+  reader for that library, and doesn't open its pairing file. The dashboard
+  says the library is still open elsewhere in Uoink, or that it is restarting,
+  and to try again. Port 5386 may still be in use for that long. A change you
+  had already asked for, such as a note, may still finish. One you ask for in
+  that moment is refused, so make it again afterwards.
 - Two copies of Uoink running on the same data folder are not kept apart.
 - If Uoink is interrupted at the instant a reader is starting (Ctrl+C in a run
   from source), the reader can be left half started. Restart Uoink.
 - For developers: two `Service` objects are one library when they share an
-  index object or a folder. Two built by hand under different spellings of a
-  folder that does not exist yet are not recognised as one.
+  index object or a folder. If the folders can't be compared just now, they
+  count as one and the newcomer waits. Two built by hand under different
+  spellings of a folder that does not exist yet are not recognised as one.
 
 ## When something fails
 

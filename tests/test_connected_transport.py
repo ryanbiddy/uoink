@@ -607,7 +607,8 @@ def test_a_closed_reader_stops_its_answers_and_no_other_opens_until_it_is_done(m
     try:
         # The helper opens the same profile again. It has to wait for the old reader.
         again.boot()
-        assert again.status()["warning_code"] == "unavailable" and again.status()["phone"] and not again.port
+        assert again.status()["warning_code"] == "unavailable" and not again.port
+        assert not again.status()["configured"]  # It has not opened the pairing file.
         with pytest.raises(LinkError) as refused:
             again.manage("revoke_phone", {})
         assert refused.value.code == "unavailable"

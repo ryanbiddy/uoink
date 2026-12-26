@@ -1,8 +1,12 @@
-"""One reader per profile, counting every thread that works for it."""
+"""One reader at work for a profile: the lease that counts work, and what a profile is."""
+import os
 import random
 import select
+from contextlib import contextmanager
+from pathlib import Path
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -26,28 +30,68 @@ def _code(call):
     return caught.value.code
 
 
-def test_a_second_reader_on_an_open_profile_only_reports(machines, linked):
+def test_a_second_reader_on_an_open_profile_only_says_so(machines, linked, monkeypatch):
     a, _, proxy = linked
     token = _phone_key(a, proxy)
     saved = a._statefile.read_bytes()
+    opened, read = [], connected.storage.read_checked_bytes
+
+    def recorded(root, path, **options):
+        if Path(path) == a._statefile:
+            opened.append(threading.current_thread().name)
+        return read(root, path, **options)
+
+    monkeypatch.setattr(connected.storage, "read_checked_bytes", recorded)
     again = _another(machines[0], proxy)
     try:
         again.boot()  # Not waited for: the first reader is open, not closing.
         status = again.manage("status", {})
-        assert status["warning_code"] == "unavailable" and status["phone"] and status["address"] == A
+        # It knows nothing of the pairing. The pairing file is the first reader's to open.
+        assert status["warning_code"] == "unavailable" and not status["configured"] and not status["phone"]
         assert not again.port and again.catalog is None
-        for action, data in (("pause", {}), ("revoke_phone", {}), ("disable", {"confirm": True}), ("sync", {})):
+        for action, data in (("pause", {}), ("revoke_phone", {}), ("disable", {"confirm": True}), ("sync", {}),
+                             ("enable", {"address": A, "confirm": True})):
             assert _code(lambda: again.manage(action, data)) == "unavailable"
         assert _code(again.sync) == "unavailable"
+        assert not opened, "a reader without the profile opened the pairing file"
         assert a._statefile.read_bytes() == saved and proxy.request(A, "/api/search", {}, token)[0] == 200
-        # The first reader removes the phone and closes. The second reads the file again before it acts.
+        # The first reader removes the phone and closes. The second reads the file once it has the profile.
         a.manage("revoke_phone", {})
         assert a.close() is True
         status = again.manage("status", {})
-        assert status["enabled"] and not status["phone"] and not status["warning_code"]
+        assert status["enabled"] and not status["phone"] and not status["warning_code"] and opened
         proxy.hosts[A] = again
         assert proxy.request(A, "/api/search", {}, token)[0] == 403
     finally:
+        again.close()
+
+
+def test_a_waiting_reader_cannot_get_in_the_way_of_a_save(machines, linked, monkeypatch):
+    """On Windows a file that is open for reading cannot be replaced. A waiting
+    reader that read the pairing file, and stalled there, made the save of the
+    reader that had the profile fail."""
+    a, _, proxy = linked
+    opening, held, go = connected.storage.open_regular, threading.Event(), threading.Event()
+
+    @contextmanager
+    def stalled(root, path, **options):
+        with opening(root, path, **options) as stream:
+            if Path(path) == a._statefile and threading.current_thread().name == "waiting":
+                held.set()
+                go.wait(10)
+            yield stream
+
+    monkeypatch.setattr(connected.storage, "open_regular", stalled)
+    again = _another(machines[0], proxy)
+    booting = threading.Thread(target=again.boot, name="waiting", daemon=True)
+    try:
+        booting.start()
+        booting.join(5)
+        assert not booting.is_alive() and not held.is_set(), "the waiting reader opened the pairing file"
+        a.manage("pause", {})
+        assert a.status()["paused"]
+    finally:
+        go.set()
         again.close()
 
 
@@ -423,42 +467,68 @@ def test_another_spelling_of_the_folder_is_the_same_profile(spelling, machines, 
         again.close()
 
 
-@pytest.mark.parametrize("trouble", ["the folder is not there yet", "the folder cannot be looked at for a moment",
-                                     "it cannot be looked at, and the second reader spells it differently"])
-def test_a_profile_is_the_same_profile_whenever_it_is_asked(trouble, machines, tmp_path, monkeypatch):
-    """What a profile is, is asked each time and never kept from an earlier
-    look. A first look that fails must not make two profiles of one folder."""
-    m = machines[0]
-    root, other, stat, failed = m.root, m.root, connected.os.stat, []
-    if trouble == "the folder is not there yet":
-        root = other = tmp_path / "later"
-    elif "spells it differently" in trouble:
-        other = m.root / "output" / ".."
-        assert str(other) != str(root) and other.samefile(root)
-
-    def once(path, *args, **kwargs):
-        if str(path) == str(root) and not failed:
-            failed.append(path)
-            raise OSError("The drive is not ready.")
-        return stat(path, *args, **kwargs)
-
-    with monkeypatch.context() as broken:
-        if trouble != "the folder is not there yet":
-            broken.setattr(connected.os, "stat", once)
-        # Not even the same index object as the second reader.
-        first = Service(None if root is not m.root else m.idx, root, m.roots, port=0, auto=False)
-    again = None
+def _link(link, folder):
+    """Make `link` another way into `folder`. False where that is not allowed."""
     try:
+        if os.name == "nt":  # A junction needs no special rights.
+            made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(folder)], capture_output=True)
+            return made.returncode == 0
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("trouble", ["the folder is not there yet", "the folders cannot be compared for a moment"])
+def test_a_profile_is_the_same_profile_whenever_it_is_asked(trouble, machines, tmp_path, monkeypatch):
+    """What a profile is, is asked each time two readers meet and never kept
+    from an earlier look. Trouble looking must not make two profiles of one
+    folder. Neither case has an index object in common to settle it."""
+    m = machines[0]
+    root = other = tmp_path / "later"  # Nothing is there when the first reader is built.
+    failed = []
+    if trouble != "the folder is not there yet":
+        # One folder, reached two ways. The second way is made after its
+        # reader is built, so the two readers hold different paths.
+        root, other = m.root, tmp_path / "another-way-in"
+        same = connected.os.path.samefile
+
+        def not_ready(one, two):
+            if not failed:
+                failed.append((one, two))
+                raise PermissionError("The drive is not ready.")
+            return same(one, two)
+
+        monkeypatch.setattr(connected.os.path, "samefile", not_ready)
+    first = Service(None, root, m.roots, port=0, auto=False)
+    again = Service(None, other, m.roots, port=0, auto=False)
+    try:
+        if other is not root and not _link(other, root):
+            pytest.skip("Another way into the folder cannot be made here.")
         root.mkdir(exist_ok=True)
         first.boot()
         assert not first._passive
-        again = Service(None, other, m.roots, port=0, auto=False)
         again.boot()
         assert again._passive and again.port is None
+        if other is not root:
+            assert failed and again._lease.path != first._lease.path, "the comparison was never made to fail"
+        # Once they can be compared, they are still one profile.
+        assert _code(lambda: again.manage("pause", {})) == "unavailable"
     finally:
-        if again:
-            again.close()
+        again.close()
         first.close()
+
+
+def test_a_folder_that_is_not_there_is_not_another_that_is(machines, tmp_path):
+    a = Service(None, machines[0].root, machines[0].roots, port=0, auto=False)
+    b = Service(None, tmp_path / "nowhere", machines[0].roots, port=0, auto=False)
+    try:
+        a.boot()
+        b.boot()
+        assert not a._passive and not b._passive
+    finally:
+        b.close()
+        a.close()
 
 
 def test_a_name_lookup_counts_as_the_reader_until_the_resolver_returns(machines, linked, monkeypatch):

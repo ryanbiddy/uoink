@@ -23,9 +23,9 @@ every step World.check() holds the run against the two rules, clause by clause:
 2. One reader at work. Nothing a reader does to its shared things (the pairing
    file, the index, the port, an answer) happens after another reader of the
    same profile has started on them.
-   2a. Readers never take turns: once a second reader has written the pairing
-       file, read or written the index, taken the port or written to a
-       connection, the first does none of those again.
+   2a. Readers never take turns: once a second reader has read or written
+       the pairing file, read or written the index, taken the port or
+       written to a connection, the first does none of those again.
    2b. Work that could still do so is counted, and the next reader waits for
        it: at the moment a reader does any of those things, no thread another
        reader started is alive, and no owner call is still inside another
@@ -419,6 +419,7 @@ class Catalog:
         return [{"seq": 1, "observed": 0, "item_id": "a", "field": "source", "value": MARK.decode()}] if not cursor else []
 
     def cursor(self, actor):
+        self._reads_index()
         return 0
 
     def refresh(self, cancel=None):
@@ -430,7 +431,7 @@ class Catalog:
         return {"item_id": key, "updated": True}
 
     def forget(self):
-        if self.world.fails("index clear"):
+        if self.world.fails("index clear", 5):  # Often enough to be seen: few runs disconnect.
             raise OSError("The index is busy.")
         self._changes_index("forget")
         self.world.leftovers = False
@@ -452,7 +453,10 @@ class Catalogs:
         return Catalog(self.world, self.world.doing("starting"), device)
 
     def leftovers(self, idx):
-        return self.world.leftovers
+        world = self.world
+        world.sched.point("index: read")
+        world.did(world.doing("managing"), "index read")
+        return world.leftovers
 
     def clear_leftovers(self, idx, root):
         world = self.world
@@ -469,6 +473,14 @@ class Storage:
 
     def __getattr__(self, name):
         return getattr(self.real, name)
+
+    def read_checked_bytes(self, root, path, **options):
+        world = self.world
+        if Path(path).name == "device.json":
+            # Opening the pairing file is something a reader does to it, even to read.
+            world.sched.point("read the pairing file")
+            world.did(world.doing("reading"), "file read")
+        return self.real.read_checked_bytes(root, path, **options)
 
     def atomic_output(self, path, **options):
         world = self.world
@@ -525,6 +537,7 @@ class World:
         patch(connected, "_HOLDERS", [])
         patch(Service, "_save", self._watched(Service._save, "writer"))
         patch(Service, "_start", self._watched(Service._start, "starting"))
+        patch(Service, "_configuration", self._watched(Service._configuration, "reading"))
         patch(Service, "manage", self._watched(Service.manage, "managing"))
         for name in ("_manage", "_boot", "_sync"):  # Where a calling thread is at work for a reader.
             patch(Service, name, self._inside(getattr(Service, name)))

@@ -141,6 +141,9 @@ class _Lease:
     behind until Uoink restarts. Two readers built by hand under different
     spellings of a folder that does not exist yet, with different indexes,
     are not seen as one profile.
+
+    A reader that does not have the profile does nothing to the shared
+    things. It does not open the pairing file, even to read it.
     """
 
     def __init__(self, root, index=None):
@@ -151,13 +154,18 @@ class _Lease:
         """Both are for one profile: the same index, or the same folder.
 
         Asked each time and never kept. A folder that could not be looked at
-        a moment ago may be there now, and a path can be spelled many ways."""
+        a moment ago may be there now, and a path can be spelled many ways.
+        If the folders cannot be told apart just now, they count as the same,
+        so the newcomer waits. A folder that does not exist is not another
+        one that does."""
         if self.index is not None and self.index is other.index or self.path == other.path:
             return True
         try:
             return os.path.samefile(self.root, other.root)
-        except OSError:
+        except FileNotFoundError:
             return False
+        except OSError:
+            return True
 
     def _holder(self):
         """The lease that has this profile now, if any. Call with _PROFILES_LOCK held."""
@@ -166,8 +174,8 @@ class _Lease:
                 return lease
         return None
 
-    def _holds(self):
-        """Take the profile if it is free. Call with _PROFILES_LOCK held."""
+    def _taking(self):
+        """Take the profile if it is free, and say who has it now. Call with _PROFILES_LOCK held."""
         holder = self._holder()
         if holder is not self and (holder is None or holder.sealed and not holder.count):
             for gone in (holder, self):
@@ -175,7 +183,10 @@ class _Lease:
                     _HOLDERS.remove(gone)
             _HOLDERS.append(self)
             holder = self
-        return holder is self
+        return holder
+
+    def _holds(self):
+        return self._taking() is self
 
     def enter(self, wait=None):
         """Count the calling thread in. False if this reader has closed, or if
@@ -186,10 +197,11 @@ class _Lease:
             with _PROFILES_LOCK:
                 if self.sealed:
                     return False
-                if self._holds():
+                holder = self._taking()  # Asked once, so one answer decides both lines below.
+                if holder is self:
                     self.count += 1
                     return True
-                if not self._holder().sealed:
+                if not holder.sealed:
                     return False
             until = _clock() + (_SETTLE if wait is None else wait) if until is None else until
             if _clock() >= until:
@@ -486,15 +498,17 @@ class Service:
         self._closed = False
         self._listener = self._worker = None
         self._lease = _Lease(root, idx)
-        # A reader that could not get the profile only shows what the pairing
-        # file says. It reads the file again before it acts on anything.
+        # A reader that could not get the profile only says so. The pairing
+        # file is one of the things readers share, so it is not opened, not
+        # even to read, until this reader has the profile.
         self._passive, self._restored = False, False
         self.catalog = None
         self._last, self._error, self._code = {}, None, None
 
     @property
     def port(self):
-        return self._listener.server_port if self._listener else None
+        listener = self._listener  # Read once. A stop can take it away between two looks.
+        return listener.server_port if listener else None
 
     @property
     def address(self):
@@ -548,7 +562,6 @@ class Service:
         return cfg
 
     def boot(self, *, restored=False):
-        self._restored = restored
         if not self._lease.enter():
             with self._lock:
                 if self._lease.sealed or self.catalog is not None:
@@ -556,18 +569,16 @@ class Service:
                 # Asked again under the lock, where a waiting reader is
                 # started. The answer cannot change before the lines below.
                 if not self._lease.enter(0):
-                    # Another reader has this profile.
-                    self._passive = True
-                    try:
-                        self._cfg = self._configuration()
-                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-                        self._cfg = {}
+                    # Another reader has this profile. This one waits, and
+                    # knows nothing of the pairing until it has the profile.
+                    self._passive, self._restored, self._cfg = True, restored, {}
                     self._error = "This library is still open elsewhere in Uoink. Try again shortly."
                     self._code = "unavailable"
                     return
         try:
             with self._lock:
                 if self.catalog is None and not self._listener:  # Not started already.
+                    self._restored = restored
                     self._boot()
         finally:
             self._lease.leave()
@@ -734,8 +745,8 @@ class Service:
             try:
                 self.sync(stop)
             except Exception:
-                if self._lease.sealed:
-                    return  # The reader closed meanwhile. That is not a failed update.
+                if self._lease.sealed or stop.is_set():
+                    return  # The reader closed or paused meanwhile. That is not a failed update.
                 self._error = "Could not update the connected library. Check the devices and retry."
                 self._code = "sync_failed"
             if stop.is_set():
