@@ -30453,7 +30453,8 @@ class Handler(BaseHTTPRequestHandler):
                                           **(options.fields() if options.special else {}),
                                           phase_callback=phase_cb,
                                           shelf_hint=shelf)
-                result.update(x_extractor.video_notice(metadata))
+                from x_extractor import video_notice
+                result.update(video_notice(metadata))
                 if video_id and result.get("ok"):
                     result.update(moments.add(_get_index(), video_id, pin))
             except BaseException as e:
@@ -30721,7 +30722,8 @@ class Handler(BaseHTTPRequestHandler):
                                               pending_id=pending_id,
                                               **({"source_type": body["__source_type"]}
                                                  if body.get("__source_type") else {}))
-                    result.update(x_extractor.video_notice(metadata))
+                    from x_extractor import video_notice
+                    result.update(video_notice(metadata))
             except BaseException as e:
                 if isinstance(e, capture_queue.PacerWait) and e.reason in ("rate_limited", "bot_check"):
                     if pending_id:
