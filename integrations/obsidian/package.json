@@ -18,7 +18,7 @@
 		"esbuild": "0.28.2",
 		"eslint": "^9.39.4",
 		"eslint-plugin-obsidianmd": "^0.6.0",
-		"globals": "^17.14.0",
+		"globals": "^17.15.1",
 		"jiti": "^2.6.1",
 		"obsidian": "1.14.4",
 		"typescript": "^5.8.3",
